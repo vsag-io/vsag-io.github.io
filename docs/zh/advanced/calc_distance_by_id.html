@@ -165,7 +165,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-be17c006.js";
+            window.path_to_searchindex_js = "../searchindex-32794163.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-35b608f1.js"></script>
@@ -379,20 +379,44 @@ CalcDistancesById(const DatasetPtr&amp; query,
 </div>
 <p>SINDI immutable 存储也支持单 ID 和批量距离，包括反序列化后的索引。WARP/SIMQ 使用与搜索距离后端一致的多向量聚合，不经过粗排候选选择。普通 float 指针不能表示稀疏或多向量 query。</p>
 <p>N 行 query、每行 <code>count</code> 个候选 ID 时，必须按行优先提供 N × count 个 ID（<code>ids[q * count + j]</code>），不会隐式广播一份候选列表。新代码推荐使用 <code>CalcDistancesById</code>；<code>CalDistanceById</code> 保留为兼容别名。</p>
-<p>缺失 label 返回 <code>-1</code>，但有效内积距离也可能为负数（包括 <code>-1</code>）。top-k 根据 label 是否有效判断排序优先级，而不是根据距离的符号或数值判断。</p>
+<p>缺失 label 指索引中不存在或已被标记删除的 ID，在查询时判定。批量结果通过
+<code>Dataset::GetValids()</code> 返回的逐项有效性标记告知缺失项，其距离为 <code>NaN</code>。距离值不再是 <code>-1</code>，
+也不能用来判断 ID 是否缺失。top-k 根据 label 是否有效判断排序优先级，而不是根据距离的符号或数值判断。</p>
 <p>IVF PQFS 支持单 ID 和批量距离，复用整桶扫描所用的打包编码查表。单 ID 查询会读取所在的 32 向量数据包并取出对应结果，因此工作量可能高于标量量化的单 ID 查询，磁盘存储下尤其如此。</p>
 <p>PQFS 可用于 IVF 基础桶编码，但不能用于 flat 重排编码，因为该存储不维护 PQFS 数据包。非法 PQFS 重排配置会在创建索引时被拒绝；请选用 FP32 等受支持的精确量化类型。</p>
 <h3 id="返回值含义"><a class="header" href="#返回值含义">返回值含义</a></h3>
 <ul>
-<li>单 ID 重载返回 <code>float</code> 距离值。</li>
+<li>单 ID 重载返回 <code>float</code> 距离值。如果 ID 不存在或已被删除，所有索引类型都返回错误（<code>tl::unexpected</code>，
+<code>ErrorType::INVALID_ARGUMENT</code>），不再返回 <code>-1</code>。</li>
+<li>批量结果携带逐项有效性标记：由 <code>Dataset::Valids(const bool*)</code> 写入，通过公开的
+<code>const bool* Dataset::GetValids() const</code> 访问器读取。<code>GetValids()[i] == false</code> 表示该 ID 在查询时
+不存在（或已删除），对应距离为 <code>NaN</code>（<code>std::numeric_limits&lt;float&gt;::quiet_NaN()</code>）。判断 ID 是否缺失
+必须使用 <code>GetValids()</code>，不能依赖距离值。</li>
 <li><code>topk == -1</code> 时，裸指针批量重载返回一行 <code>count</code> 个距离；<code>DatasetPtr</code> 重载返回
-<code>NumElements()</code> 行、每行 <code>count</code> 个距离。两者都保持输入顺序，且不返回 ID。</li>
+<code>NumElements()</code> 行、每行 <code>count</code> 个距离。两者都保持输入顺序，且不返回 ID。<code>GetValids()</code> 每个请求的
+ID 对应一个标记，顺序与输入 ID 一致（多查询时为 row-major），因此该模式下标记数量等于
+<code>NumElements() * Dim()</code>。</li>
 <li><code>topk &gt; 0</code> 时，批量重载每个 query 返回按距离升序排列的最小 <code>min(topk, count)</code> 个
-距离，<code>GetIds()</code> 包含对应 ID。缺失 ID（距离为 <code>-1</code>）排在所有有效距离之后，不受有效距离的符号影响，仅在有效 ID
-不足时才出现在结果中。</li>
+距离，<code>GetIds()</code> 包含对应 ID。<code>GetValids()</code> 每个返回的距离对应一个标记，即每个 query 行
+<code>min(topk, count)</code> 个标记。
+缺失 ID 排在所有有效距离之后，不受有效距离的符号影响，仅在有效 ID 不足 <code>topk</code> 时才出现在结果中，
+其距离为 <code>NaN</code>、<code>Valids</code> 为 false。</li>
+<li>两种模式下 <code>GetValids()</code> 的条目数都与 <code>GetDistances()</code> 一致，即 <code>NumElements() * Dim()</code> 个；
+批量结果总是填充 <code>NumElements()</code>/<code>Dim()</code>。<code>topk &gt; 0</code> 时每行的标记数是截断后的
+<code>min(topk, count)</code>，而不是请求的 ID 数量。</li>
 <li>距离的语义由建索引时设置的 <code>metric_type</code>（IP / L2 / cosine）决定，参见
 <a href="../resources/metric_semantics.html">度量语义</a>。</li>
 </ul>
+<h2 id="缺失-id-的处理"><a class="header" href="#缺失-id-的处理">缺失 ID 的处理</a></h2>
+<pre><code class="language-cpp">auto result = index-&gt;CalcDistancesById(query, ids, count).value();
+const float* dists = result-&gt;GetDistances();
+const bool* valids = result-&gt;GetValids();
+for (int64_t i = 0; i &lt; count; ++i) {
+    if (!valids[i]) { /* id not found or removed; dists[i] is NaN */ }
+}
+auto single = index-&gt;CalcDistanceById(query, missing_id);
+if (!single.has_value()) { /* single.error().type == vsag::ErrorType::INVALID_ARGUMENT */ }
+</code></pre>
 <h2 id="基本用法"><a class="header" href="#基本用法">基本用法</a></h2>
 <pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
@@ -411,9 +435,10 @@ std::vector&lt;int64_t&gt; ids = { 1, 2, 3, 4, 5 };
 auto result = index-&gt;CalcDistancesById(query_vector.data(), ids.data(), ids.size());
 if (result.has_value()) {
     const float* dists = result.value()-&gt;GetDistances();
-    for (size_t i = 0; i &lt; ids.size(); ++i) {
-        if (dists[i] == -1.0f) {
-            std::cout &lt;&lt; ids[i] &lt;&lt; " -&gt; 无效 ID" &lt;&lt; std::endl;
+    const bool* valids = result.value()-&gt;GetValids();
+    for (int64_t i = 0; i &lt; ids.size(); ++i) {
+        if (!valids[i]) {
+            std::cout &lt;&lt; ids[i] &lt;&lt; " -&gt; 无效 ID（距离为 NaN）" &lt;&lt; std::endl;
         } else {
             std::cout &lt;&lt; ids[i] &lt;&lt; " -&gt; " &lt;&lt; dists[i] &lt;&lt; std::endl;
         }
@@ -451,8 +476,9 @@ if (index-&gt;CheckFeature(vsag::SUPPORT_BATCH_CALC_DISTANCE_BY_ID)) {
 }
 </code></pre>
 <p><code>topk == -1</code> 时，<code>GetDim()</code> 等于 <code>count</code>，位置 <code>q * count + j</code> 对应输入 ID
-<code>ids[q * count + j]</code>。<code>topk</code> 为正数时，行跨度为 <code>GetDim()</code>；每行先放最近的有效候选，
-只有有效 ID 少于 <code>topk</code> 时才会在行尾保留无效 ID。</p>
+<code>ids[q * count + j]</code>。<code>topk</code> 为正数时，行跨度为 <code>GetDim()</code>，每行先放最近的有效候选，
+只有有效 ID 少于 <code>topk</code> 时才会在行尾保留无效 ID。两种模式下 <code>GetValids()</code> 的布局都与
+<code>GetDistances()</code> 一致；请逐项检查 <code>GetValids()</code> 而不是比较距离值，因为无效项的距离是 <code>NaN</code>。</p>
 <p>可运行的完整示例见
 <a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/306_feature_calculate_distance_by_id.cpp"><code>examples/cpp/306_feature_calculate_distance_by_id.cpp</code></a>。</p>
 <h2 id="稀疏向量"><a class="header" href="#稀疏向量">稀疏向量</a></h2>
@@ -484,6 +510,9 @@ auto d = index-&gt;CalcDistanceById(query, /*id=*/42);
 <ul>
 <li>稠密重载中，查询向量的维度必须与索引维度一致。</li>
 <li>批量重载存在默认实现：循环调用单 ID 接口；部分索引会重写以做批量优化。</li>
+<li>Python、Node.js 绑定只暴露批量接口（<code>calc_distances_by_id</code> / <code>calcDistancesById</code>），返回结果
+只有距离、没有有效性标记，因此缺失或已删除的 ID 表现为 <code>NaN</code> 距离（可用 <code>numpy.isnan</code> /
+<code>Number.isNaN</code> 判断），而不是抛出错误；错误只在参数非法（如 query 长度不匹配）或索引不支持时出现。</li>
 <li>与 VSAG 其他只读接口一样，这些方法可以与 <code>KnnSearch</code> 等只读操作并发调用。</li>
 </ul>
 

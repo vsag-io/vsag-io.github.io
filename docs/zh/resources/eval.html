@@ -165,7 +165,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-be17c006.js";
+            window.path_to_searchindex_js = "../searchindex-32794163.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-35b608f1.js"></script>
@@ -330,8 +330,9 @@ cmake --build build-release -j
     --topk 10
 </code></pre>
 <p>常用参数还包括 <code>--search_mode</code>（<code>knn</code> / <code>range</code> / <code>knn_filter</code> / <code>range_filter</code>）、
-<code>--search-query-count</code>、<code>--delete-index-after-search</code>，以及一系列用于关闭单项指标的
-<code>--disable_*</code> 开关。参考模板 <code>tools/eval/eval_template.yaml</code> 展示了完整的 YAML 结构。</p>
+<code>--search-query-count</code>、<code>--recall_target</code>、<code>--delete-index-after-search</code>，以及一系列用于
+关闭单项指标的 <code>--disable_*</code> 开关。参考模板 <code>tools/eval/eval_template.yaml</code> 展示了完整的
+YAML 结构。</p>
 <h3 id="2-配置文件模式适合批量对比"><a class="header" href="#2-配置文件模式适合批量对比">2. 配置文件模式（适合批量对比）</a></h3>
 <p>YAML 文件作为位置参数直接传入（不需要 <code>--config</code> 标志）：</p>
 <pre><code class="language-bash">./build-release/tools/eval/eval_performance my_eval.yaml
@@ -358,15 +359,36 @@ eval_case1:
   search_params: '{"hgraph":{"ef_search":60}}'
   index_path: /tmp/vsag_eval/hgraph_fp32
   topk: 10
+  recall_target: 0.9
 </code></pre>
 <p>注意：<code>global.exporters</code> 下每一项都是<strong>具名</strong>的导出器（即 YAML map），并不是数组。</p>
 <h2 id="支持的评估维度"><a class="header" href="#支持的评估维度">支持的评估维度</a></h2>
 <ul>
 <li><strong>效率</strong>：QPS、TPS</li>
-<li><strong>效果</strong>：平均召回率、分位召回率（P0/P10/P50/P90…）</li>
+<li><strong>效果</strong>：平均召回率、分位召回率（P0/P10/P50/P90…）与可选的单查询召回覆盖率</li>
 <li><strong>延迟</strong>：平均延迟、P50/P95/P99 延迟</li>
 <li><strong>资源</strong>：峰值内存占用</li>
 </ul>
+<h3 id="单查询召回覆盖率"><a class="header" href="#单查询召回覆盖率">单查询召回覆盖率</a></h3>
+<p>通过可选的 YAML 字段 <code>recall_target</code> 或 CLI 参数 <code>--recall_target</code> 设置 <code>[0, 1]</code> 范围内
+的有限数值。工具会输出单次 <code>recall@k</code> 达到目标的查询执行占比。</p>
+<p><code>recall_target</code> 仅支持当前能够产生逐查询 <code>recall@k</code> 的 <code>knn</code> 与 <code>knn_filter</code> 搜索模式；
+与 <code>range</code> 或 <code>range_filter</code> 组合时会拒绝该配置。</p>
+<p>当 <code>topk: k</code> 时，目标 <code>R</code> 要求单次查询至少有 <code>ceil(R * k)</code> 个正确结果。单查询结果沿用
+当前评估所选的基于距离或基于 ID 的 recall 语义。<code>query_count</code> 统计 recall monitor 阶段的
+查询执行次数；当 <code>search_query_count</code> 大于数据集查询数时，重复执行也会计入，因此它不是
+去重后的 query ID 数量。</p>
+<p>JSON 导出会新增以下对象：</p>
+<pre><code class="language-json">{
+  "query_coverage": {
+    "recall_target": 0.9,
+    "reached_queries": 950,
+    "query_count": 1000,
+    "rate": 0.95
+  }
+}
+</code></pre>
+<p>未配置 target 时不会输出 <code>query_coverage</code>，原有输出保持不变。</p>
 <h3 id="搜索指标计量语义"><a class="header" href="#搜索指标计量语义">搜索指标计量语义</a></h3>
 <ul>
 <li><strong>延迟</strong>是每次被测 <code>Index::KnnSearch</code> 调用的墙钟耗时，使用单调时钟
@@ -410,11 +432,67 @@ eval_case1:
 <h2 id="数据集"><a class="header" href="#数据集">数据集</a></h2>
 <p>可使用 <a href="https://github.com/erikbern/ann-benchmarks">ann-benchmarks</a> 提供的 HDF5 格式数据集
 （如 <code>sift-128-euclidean.hdf5</code>、<code>gist-960-euclidean.hdf5</code>）。</p>
+<h2 id="准备校准与验证输入"><a class="header" href="#准备校准与验证输入">准备校准与验证输入</a></h2>
+<p><code>tools/eval/prepare_query_split.py</code> 用于准备参数校准和独立查询验证所需的输入。
+它支持<a href="dataset_format.html">数据集格式</a>中不带过滤条件的稠密 HDF5：向量为 float32 或 int8，
+包含 <code>train</code>、<code>test</code>、<code>neighbors</code> 和 <code>distances</code> 四个数据集。
+与 <code>eval_performance</code> 一致，<code>neighbors</code> 可以使用任意整数类型存储（如 ann-benchmarks 文件中的 int32），
+但每个 ID 都必须是 <code>train</code> 中的有效行号。稀疏、多向量及带过滤字段的数据集会被拒绝。</p>
+<p>在运行工具的 Python 环境中安装 NumPy 和 h5py，再指定两个子集使用的原始查询行号。例如：</p>
+<pre><code class="language-bash">python3 -m pip install numpy h5py
+cat &gt; query_rows.json &lt;&lt;'JSON'
+{
+  "calibration": [0, 2, 4],
+  "validation": [1, 3, 5]
+}
+JSON
+python3 tools/eval/prepare_query_split.py \
+  /path/to/sift-128-euclidean.hdf5 query_rows.json /tmp/sift-query-split
+</code></pre>
+<p>实际使用时应选择能代表工作负载的查询，上面的短列表只演示输入格式。两个列表均须非空。
+工具拒绝重复行号及跨组的相同查询向量；查询比较采用精确向量值，正零与负零视为相同。
+同一组内不同原始行上的相同向量保留其行权重，未列出的查询行不进入输出。</p>
+<p>新输出目录包含 <code>calibration.hdf5</code>、<code>validation.hdf5</code>，以及记录源文件路径和行号映射的
+<code>query_rows.json</code>。查询向量与对应真值按指定顺序复制，保留类型和属性。两个 HDF5 文件
+通过相对外部链接引用原文件的 <code>/train</code>，保留库向量行号且不重复复制库向量。
+源文件应保持不变，移动时保留这些文件的相对位置。工具不会覆盖已有输出目录。</p>
+<p>选参时将 <code>calibration.hdf5</code> 作为 <code>datapath</code>，冻结参数后再使用 <code>validation.hdf5</code> 验证。
+使用原库向量构建的索引可以供两个文件复用。</p>
+<h2 id="python-使用pyvsageval"><a class="header" href="#python-使用pyvsageval">Python 使用（<code>pyvsag.eval</code>）</a></h2>
+<p>同一套测量内核也可以通过 <code>pyvsag</code> 在 Python 中使用。HDF5 与 YAML 支持为可选依赖：</p>
+<pre><code class="language-bash">pip install "pyvsag[eval]"   # 额外安装 h5py 与 pyyaml
+</code></pre>
+<h3 id="编程接口"><a class="header" href="#编程接口">编程接口</a></h3>
+<pre><code class="language-python">import pyvsag
+from pyvsag.eval import EvalDataset, evaluate_build, evaluate_search, num_threads_building
+
+dataset = EvalDataset.from_hdf5("sift-128-euclidean.hdf5")      # 或 EvalDataset.from_arrays(...)
+with num_threads_building(4):                                    # 需在创建索引之前设置
+    index = pyvsag.Index("hgraph", build_param_json)
+    build = evaluate_build(index, dataset)
+search = evaluate_search(index, dataset, top_k=10, search_param=search_param_json)
+print(search["qps"], search["recall_avg"])
+</code></pre>
+<p><code>evaluate_build</code> / <code>evaluate_search</code> 返回的字典与 <code>eval_performance</code> 输出的 JSON 一致。数据集缺少
+ground truth 时，可用 <code>EvalDataset.with_ground_truth(k)</code> 通过 numpy 计算精确近邻。</p>
+<h3 id="命令行与-yaml-任务"><a class="header" href="#命令行与-yaml-任务">命令行与 YAML 任务</a></h3>
+<p><code>pyvsag-eval</code>（或 <code>python -m pyvsag.eval</code>）支持与 <code>eval_performance</code> 相同的 YAML 任务格式：</p>
+<pre><code class="language-bash">pyvsag-eval job.yaml
+</code></pre>
+<p>支持全局选项与具名 case、<code>build</code>/<code>search</code>/<code>build,search</code> 动作，以及 <code>json</code>、<code>table</code>、<code>text</code>、
+<code>line_protocol</code> 格式和 <code>stdout</code>、<code>file://</code>、<code>appendfile://</code>、<code>influxdb://</code> 目标。注意：</p>
+<ul>
+<li><code>build,search</code> 在内存中直接复用索引，不经过 <code>index_path</code>。</li>
+<li><code>http_server</code> 会被忽略并给出警告；未知的 case 字段同样会给出警告。</li>
+<li>内存指标读取 <code>/proc</code>，仅在 Linux 上有意义（macOS 上为 0）。</li>
+<li><code>num_threads_building</code> 必须在创建索引前设置，任务运行器已自动处理。</li>
+</ul>
 <h2 id="参考"><a class="header" href="#参考">参考</a></h2>
 <ul>
 <li>源码：<code>tools/eval/</code></li>
 <li>本地工具入口：<code>tools/eval/README.md</code></li>
 <li>标准机型的基准结果见 <a href="performance.html">标准环境性能参考</a>。</li>
+<li>可直接运行的 Python 示例：<code>examples/python/333_feature_eval_api.py</code>（API）与 <code>examples/python/334_feature_eval_job.py</code>（HDF5 + YAML 任务 + CLI）。</li>
 </ul>
 
                     </main>

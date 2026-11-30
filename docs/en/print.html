@@ -166,7 +166,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-64feb7aa.js";
+            window.path_to_searchindex_js = "searchindex-2a346678.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-587ddf82.js"></script>
@@ -725,6 +725,11 @@ their existing update semantics; they do not gain a general saturation guarantee
 <p>Extension availability depends on the index and search path. Applications read the const map returned
 by <code>SearchResultMetrics::Extensions()</code> and must check whether a key exists. Baseline names are
 reserved; only the internal collector can add extensions, and it rejects a colliding name.</p>
+<p>HGraph adds <code>early_stop_count</code> (<code>uint32_t</code>) to its statistics when a query’s graph traversal ran
+the <a href="#distance-based-early-termination">distance early stop</a>: the number of
+searches the rule ended, so 0 means it ran and ended none. The key is absent when the rule was
+not requested, was skipped because <code>ef_search</code> was too close to <code>k</code>, or the query was answered
+by an MCI, hybrid-traversal or brute-force route.</p>
 <h2 id="compatibility"><a class="header" href="#compatibility">Compatibility</a></h2>
 <ul>
 <li>Existing <code>GetStatistics()</code> and <code>GetStatistics(keys)</code> APIs remain available.</li>
@@ -1109,7 +1114,7 @@ including when the file cannot be opened.</p>
 <tr><td><code>get_memory_usage()</code></td><td><code>int</code></td><td>Index memory usage in bytes.</td></tr>
 <tr><td><code>check_id_exist(id)</code></td><td><code>bool</code></td><td>Whether an ID currently exists.</td></tr>
 <tr><td><code>get_min_max_id()</code></td><td><code>(min_id, max_id)</code></td><td>Returns <code>(-1, -1)</code> if the operation fails.</td></tr>
-<tr><td><code>calc_distances_by_id(query, ids)</code> (legacy alias <code>cal_distance_by_id</code>)</td><td><code>numpy.ndarray</code></td><td>One float32 distance per ID. Missing IDs produce <code>-1</code>.</td></tr>
+<tr><td><code>calc_distances_by_id(query, ids)</code> (legacy alias <code>cal_distance_by_id</code>)</td><td><code>numpy.ndarray</code></td><td>One float32 distance per ID. Missing or removed IDs produce <code>NaN</code>; test with <code>numpy.isnan</code>.</td></tr>
 </tbody>
 </table>
 </div>
@@ -1186,8 +1191,8 @@ real libaio path, build locally with <code>VSAG_ENABLE_LIBAIO=ON pip install pyt
 <p>The Node.js <code>calcDistancesById(query, ids)</code> and legacy <code>calDistanceById(query, ids)</code> return a 1D
 <code>Float32Array</code>. They require exactly <code>Float32Array</code> queries and <code>BigInt64Array</code> IDs (other array
 kinds throw <code>TypeError</code>), validate the actual query length through the C++ Dataset API, and throw
-<code>Error</code> with the C++ message on operation failure. Missing IDs still produce <code>-1</code>; they are not
-operation failures.</p>
+<code>Error</code> with the C++ message on operation failure. Missing or removed IDs produce a <code>NaN</code>
+distance (test with <code>Number.isNaN</code>); they are not operation failures.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="indexes"><a class="header" href="#indexes">Indexes</a></h1>
 <p>VSAG ships a family of index implementations that share a single builder-style API,
@@ -1606,8 +1611,9 @@ records cross-index defaults and the top-level common fields.</p>
 <tr><td><code>saq_segment_count</code></td><td>int</td><td><code>0</code></td><td>SAQ segment count; <code>0</code> selects boundaries dynamically.</td></tr>
 <tr><td><code>saq_random_rotation</code></td><td>bool</td><td><code>true</code></td><td>Apply an independent orthogonal rotation inside each SAQ segment.</td></tr>
 <tr><td><code>rabitq_fused_datacell</code></td><td>bool</td><td><code>false</code></td><td>Fuse the bottom HGraph node and RaBitQ split codes into one in-memory record. Requires L2/IP, flat in-memory graph storage, RaBitQ x+y split codes with x in <code>[1, 4]</code>, and the other constraints described in <a href="#rabitq-xy-split">RaBitQ x+y split</a>.</td></tr>
+<tr><td><code>rabitq_fused_layout</code></td><td>string</td><td><code>inline</code></td><td>With fused RaBitQ, <code>external_supplement</code> keeps the 64-slot bottom graph and filter in RAM and stores supplement records separately for batch KNN reranking.</td></tr>
 <tr><td><code>train_sample_count</code></td><td>int</td><td><code>65536</code></td><td>Maximum number of vectors sampled for quantizer training; must be at least <code>512</code> when set explicitly.</td></tr>
-<tr><td><code>build_thread_count</code></td><td>int</td><td><code>100</code></td><td>Threads used to parallelise build</td></tr>
+<tr><td><code>build_thread_count</code></td><td>int</td><td><code>100</code></td><td>Threads used to parallelise build. With <code>1</code>, <code>Add</code> and NSW <code>Build</code> insert vectors one at a time, even when the index has a thread pool from its <code>Resource</code></td></tr>
 <tr><td><code>support_duplicate</code></td><td>bool</td><td><code>false</code></td><td>Group duplicate vectors while retaining their individual labels</td></tr>
 <tr><td><code>deduplicate_storage</code></td><td>bool</td><td><code>false</code></td><td>Share vector storage between duplicates; requires <code>support_duplicate: true</code></td></tr>
 <tr><td><code>duplicate_distance_threshold</code></td><td>float</td><td><code>0.0</code></td><td>Duplicate-detection distance threshold. When greater than <code>0</code>, deduplicate by the nearest candidate distance; when <code>0</code>, compare codes with the nearest candidate first, then check the remaining returned build candidates until a match is found</td></tr>
@@ -1634,7 +1640,7 @@ records cross-index defaults and the top-level common fields.</p>
 <tr><td><code>graph_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>File path used when <code>graph_io_type</code> is disk-backed.</td></tr>
 <tr><td><code>raw_vector_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>Storage backend for the retained raw vectors (<code>store_raw_vector: true</code>).</td></tr>
 <tr><td><code>raw_vector_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>File path used when <code>raw_vector_io_type</code> is disk-backed.</td></tr>
-<tr><td><code>base_supplement_io_type</code></td><td>string</td><td>unset</td><td>IO backend for the RaBitQ split supplement codes. Only meaningful with split base codes: the split data cell accepts the same backend for both halves (<code>block_memory_io</code>, <code>memory_io</code>, <code>buffer_io</code>, <code>async_io</code>, <code>mmap_io</code>; <code>uring_io</code> is never supported) or the hybrid base <code>block_memory_io</code> + supplement <code>async_io</code> (<code>buffer_io</code> when libaio is unavailable). <code>rabitq_fused_datacell</code> additionally restricts both halves to <code>block_memory_io</code> / <code>memory_io</code>.</td></tr>
+<tr><td><code>base_supplement_io_type</code></td><td>string</td><td>unset</td><td>IO backend for the RaBitQ split supplement codes. Only meaningful with split base codes: the split data cell accepts the same backend for both halves (<code>block_memory_io</code>, <code>memory_io</code>, <code>buffer_io</code>, <code>async_io</code>, <code>mmap_io</code>; <code>uring_io</code> is never supported) or the hybrid base <code>block_memory_io</code> + supplement <code>async_io</code> (<code>buffer_io</code> when libaio is unavailable). Inline fused storage requires both halves in memory. External fused supplements also support the hybrid disk combination.</td></tr>
 <tr><td><code>base_supplement_file_path</code></td><td>string</td><td>derived</td><td>File path for the split supplement backend; defaults to the base path with a <code>_supplement</code> suffix.</td></tr>
 <tr><td><code>precise_user_defined_io</code></td><td>string</td><td>unset</td><td>Registered user-defined IO class name. Required only when <code>precise_io_type: "user_defined_io"</code>, which also demands <code>use_reorder: true</code>, precise <code>fp32</code>, base <code>sq8</code> codes and <code>block_memory_io</code> base plus graph storage.</td></tr>
 <tr><td><code>base_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>Enable the block read cache for base codes. Only meaningful with a block-based disk backend.</td></tr>
@@ -1714,11 +1720,22 @@ ODescent, and PiPNN at a matched Recall@10 target on SIFT1M and query-validates 
 vectors share one physical code slot while retaining their individual labels. This option
 supports dense-vector HGraph indexes using <code>graph_type: "nsw"</code> or <code>"pipnn"</code>;
 <code>graph_type: "odescent"</code> is not supported.</p>
-<p>For PiPNN, initial <code>Build</code> groups byte-identical FP32 input rows and encodes each
-representative once. All labels, attributes, and extra information remain independent.
-This also works with adaptive alpha. <code>duplicate_distance_threshold</code> does not affect
-PiPNN batch grouping; later incremental <code>Add</code> retains its existing threshold/code-based
-duplicate detection. Quantizer training still uses the original training sample.</p>
+<p>With <code>support_duplicate: true</code>, PiPNN initial <code>Build</code> groups byte-identical input rows.
+For L2 (<code>l2</code>), a positive <code>duplicate_distance_threshold</code> also groups near duplicates:
+a point joins the lowest-ID existing representative that shares a partition leaf and whose
+<strong>squared</strong> L2 distance is at most the threshold. Grouping is greedy and non-transitive:
+a group member cannot bring in another point that is outside the threshold of the
+representative. Points that never share a leaf may be missed. Zero threshold and non-L2
+metrics keep byte-identical grouping during initial <code>Build</code>.
+Incremental <code>Add</code> keeps its existing threshold/code rules, including distance-based
+matching for non-L2 metrics when a positive threshold is set.</p>
+<p>A positive L2 threshold adds a candidate scan before graph construction. Build time may
+increase, especially when many points share leaves and a wide threshold or low-variance
+first coordinate leaves many candidate pairs to check.</p>
+<p>Labels, attributes, and extra information remain independent. A near duplicate may be
+returned with its representative’s distance, including at a range-search boundary.
+With storage deduplication, each representative is encoded once and the original codes
+of its members are not stored. Quantizer training still uses the original sample.</p>
 <p>The following operations and configurations are not supported while storage deduplication
 is enabled:</p>
 <ul>
@@ -1904,18 +1921,20 @@ Indexes written before this option existed default to disabled mode.</p>
 <tr><td><code>hops_limit</code></td><td>int</td><td>unlimited</td><td>Cap on the number of hops the beam search performs before returning the current frontier. A value that is <strong>not greater</strong> than <code>ef_search</code> is not applied: the parser logs a warning and restores the unlimited default, so the hop cap only takes effect above <code>ef_search</code>.</td></tr>
 <tr><td><code>skip_ratio</code></td><td>float</td><td><code>0.2</code></td><td>Performance tuning parameter for filtered search. Controls the ratio of invalid points to skip, in range <code>[0.0, 1.0]</code>. <code>skip_ratio=0.2</code> means skip 20% of invalid points and only check 80%. Higher values improve performance but may reduce recall. Only applies to searches with filters. See <a href="#filter-skip-strategy-skip_ratio-and-skip_strategy">Filter Skip Strategy</a> below.</td></tr>
 <tr><td><code>skip_strategy</code></td><td>string</td><td><code>"deterministic_accumulative"</code></td><td>Strategy for filter skipping. Options: <code>"random"</code> (random skipping) or <code>"deterministic_accumulative"</code> (deterministic cumulative skipping). See <a href="#filter-skip-strategy-skip_ratio-and-skip_strategy">Filter Skip Strategy</a> below.</td></tr>
+<tr><td><code>early_stop</code></td><td>object</td><td>absent (off)</td><td>Distance-based early termination: <code>{"type": "distance", "alpha": &lt;float&gt;}</code>. <code>alpha</code> is at least 1 and optional; when omitted it is chosen from <code>k</code>. See <a href="#distance-based-early-termination">Distance-based early termination</a>.</td></tr>
 <tr><td><code>brute_force_threshold</code></td><td>float</td><td><code>0.0</code></td><td>Selectivity-aware brute-force fallback. When <code>&gt; 0</code> and the supplied filter’s <code>ValidRatio()</code> is <code>≤ brute_force_threshold</code>, the search <strong>bypasses the graph traversal entirely</strong> and runs an exact scan over the valid ids using the best available flatten codes (see the section below). Must lie in <code>[0.0, 1.0]</code>; the default <code>0.0</code> disables the feature and preserves legacy behavior.</td></tr>
 <tr><td><code>rabitq_one_bit_search</code></td><td>bool</td><td><code>false</code></td><td>Enables the RaBitQ filter/lower-bound path. On an x+y split index it uses all x filter bits; see <a href="#rabitq-xy-split">RaBitQ x+y Split</a>.</td></tr>
+<tr><td><code>rabitq_rerank_candidates</code></td><td>integer</td><td>unset</td><td>Optional hard cap on distinct full-code evaluations for external supplements. Must be at least k. By default the kth full distance and candidate lower bounds determine when reranking stops.</td></tr>
 <tr><td><code>rabitq_error_rate</code></td><td>float</td><td>index default</td><td>Positive lower-bound error multiplier for this search. It can be tuned without rebuilding the split index.</td></tr>
 <tr><td><code>enable_reorder</code></td><td>bool</td><td><code>true</code></td><td>Whether to re-rank coarse candidates against the precise codes. Set to <code>false</code> to skip reordering and return the approximate results directly. Use <code>use_reorder: true</code> in <code>index_param</code> to store the precise codes needed for reordering.</td></tr>
 <tr><td><code>factor</code></td><td>float</td><td><code>0.0</code></td><td>Reorder-candidate multiplier. The candidate pool starts at <code>max(ef_search, topk)</code>; when <code>&gt; 1.0</code> it is capped at <code>min(max(ef_search, topk), floor(topk * factor))</code>, so it can end up <strong>below</strong> <code>ef_search</code>. The default <code>0.0</code> keeps the <code>ef_search</code> pool. A conjugate graph raises the final pool to at least its look-at-<code>k</code> floor. Ignored when reorder is not available.</td></tr>
 <tr><td><code>parallelism</code></td><td>int</td><td><code>1</code></td><td>Number of parallel workers for a single HGraph search. Values <code>&lt;= 0</code> are reset to <code>1</code> during parsing; parallel execution requires a configured executor, otherwise the search falls back to sequential execution.</td></tr>
 <tr><td><code>timeout_ms</code></td><td>int</td><td>unlimited</td><td>Per-query wall-clock timeout in milliseconds. The timer starts after routing; once exceeded, the search returns the current frontier. Best-effort only — it does not preempt a distance-computation batch.</td></tr>
 <tr><td><code>use_extra_info_filter</code></td><td>bool</td><td><code>false</code></td><td>Create the query filter from extra-info rather than plain label membership. Requires matching extra-info columns at build time.</td></tr>
-<tr><td><code>use_conjugate_graph_search</code></td><td>bool</td><td><code>true</code></td><td>Search enhancement pass. When <code>use_conjugate_graph: true</code> was set at build time, the search expands results through the conjugate graph for potentially higher recall; set to <code>false</code> to skip it. Only takes effect when a conjugate graph was built.</td></tr>
+<tr><td><code>use_conjugate_graph_search</code></td><td>bool</td><td><code>true</code></td><td>Search enhancement pass. When <code>use_conjugate_graph: true</code> was set at build time, the search expands results through the conjugate graph for potentially higher recall; set to <code>false</code> to skip it. Only takes effect when a conjugate graph was built. When an <code>external_supplement</code> index has a conjugate graph, set <code>use_conjugate_graph_search=false</code> on queries to keep full-code reads within the rerank budget.</td></tr>
 <tr><td><code>use_mci</code></td><td>bool</td><td><code>true</code></td><td>Use the built MCI routing phase during traversal. Requires an index built with MCI enabled; otherwise the flag is harmless.</td></tr>
 <tr><td><code>use_hybrid_traversal</code></td><td>bool</td><td><code>false</code></td><td>Blend MCI routing with graph traversal instead of choosing one path.</td></tr>
-<tr><td><code>search_no_lock</code></td><td>bool</td><td><code>false</code></td><td>Skip the search-side lock. Requires <code>parallelism</code> to be <code>1</code>; the caller must guarantee no concurrent modification or destruction of the index while the query runs.</td></tr>
+<tr><td><code>search_no_lock</code></td><td>bool</td><td><code>false</code></td><td>Skip the search-side lock. Requires <code>parallelism</code> to be <code>1</code>; the caller must guarantee no concurrent modification or destruction of the index while the query runs. With <code>external_supplement</code>, first call <code>SetImmutable()</code>.</td></tr>
 <tr><td><code>mci_packed_filter</code></td><td>bool</td><td><code>true</code></td><td>Evaluate MCI filters against packed candidate blocks.</td></tr>
 <tr><td><code>mci_batch_distance</code></td><td>bool</td><td><code>true</code></td><td>Batch MCI distance computations across a candidate batch.</td></tr>
 <tr><td><code>mci_activation_cap</code></td><td>uint32</td><td><code>0</code></td><td>Maximum number of MCI cliques activated per query; <code>0</code> means unlimited.</td></tr>
@@ -1936,6 +1955,104 @@ finite numeric value discards KNN candidates whose distance exceeds it. It is re
 <pre><code class="language-cpp">auto result = index-&gt;KnnSearch(
     query, topk, R"({"hgraph": {"ef_search": 200}})").value();
 </code></pre>
+<h3 id="distance-based-early-termination"><a class="header" href="#distance-based-early-termination">Distance-based early termination</a></h3>
+<p>For most queries to reach a recall target, a fixed <code>ef_search</code> has to be set for the harder
+ones among them. An optional <code>early_stop</code> object lets a query finish before the fixed-width
+search would end, once the remaining candidates are clearly farther than the results it already
+holds.</p>
+<h4 id="turning-it-on"><a class="header" href="#turning-it-on">Turning It On</a></h4>
+<p>Keep the <code>ef_search</code> you already use and add <code>early_stop</code> with <code>type</code> set to <code>"distance"</code>
+inside the <code>hgraph</code> search parameters. The simplest form omits <code>alpha</code> and uses a default
+chosen from <code>k</code>:</p>
+<pre><code class="language-json">{"hgraph":{"ef_search":600,"early_stop":{"type":"distance"}}}
+</code></pre>
+<p>To set <code>alpha</code> yourself, give it inside <code>early_stop</code>:</p>
+<pre><code class="language-json">{"hgraph":{"ef_search":600,"early_stop":{"type":"distance","alpha":1.1}}}
+</code></pre>
+<p><code>alpha</code> must be finite and at least 1; other keys inside <code>early_stop</code> are rejected.</p>
+<h4 id="expected-effect"><a class="header" href="#expected-effect">Expected Effect</a></h4>
+<p>With <code>early_stop</code>, a search can only end earlier than it would under the same <code>ef_search</code>.
+With FP32 base codes, no reordering and no conjugate graph, a query returns either the same
+results as before or misses some of the neighbours it found before.</p>
+<p>The gain in throughput follows the share of distance computations saved, which is large where
+the fixed <code>ef_search</code> is far above what most queries need. On ten public datasets, with
+<code>ef_search</code> calibrated so that 99% of calibration queries reach the recall target and <code>alpha</code>
+calibrated as described below, QPS with 1 or 8 query threads rose by 10% or more at a mean
+recall loss of at most 0.5 points at two or more recall targets on eight of them; the
+measurements are in <a href="https://github.com/antgroup/vsag/pull/3149">#3149</a>. The rule did not help
+when text queries searched image vectors (COCO-T2I), seldom helped on SIFT, and gained little
+where <code>ef_search</code> was close to <code>k</code>. The default <code>alpha</code> saves much less than a calibrated one.</p>
+<p>The slowest queries seldom meet the stopping condition, so P99 latency usually changes
+little. Do not count on the rule to lower P99.</p>
+<h4 id="choosing-alpha"><a class="header" href="#choosing-alpha">Choosing <code>alpha</code></a></h4>
+<p>When <code>alpha</code> is omitted, it is chosen from <code>k</code>: <code>1.5</code> at <code>k = 10</code>, <code>1.15</code> for <code>k &gt;= 100</code>,
+linear in <code>log10(k)</code> in between and rising to <code>1.85</code> at <code>k = 1</code>. A larger <code>k</code> puts the kth
+distance farther out, so the same ratio stops later; this is why the default <code>alpha</code> falls as
+<code>k</code> grows.</p>
+<p>The default is conservative. In the measurements above (<code>ef_search</code> calibrated for 99% of
+queries), values calibrated per configuration ranged from 1.06 to 1.52 at <code>k = 10</code> and from
+1.02 to 1.21 at <code>k = 100</code>; most were below the default and saved more work. To calibrate
+<code>alpha</code> on your own data, use separate queries for calibration and for the check, as those
+measurements did (see #2941):</p>
+<ol>
+<li>Prepare two disjoint sets of queries with ground truth, one for calibration and one for the
+check.</li>
+<li>With <code>early_stop</code> off, find the smallest <code>ef_search</code> your search over widths finds at which
+the required share of calibration queries reaches the recall target.</li>
+<li>Keep that <code>ef_search</code>, turn <code>early_stop</code> on and try <code>alpha</code> on a grid. Keep the values for
+which that value and every larger one on the grid still reach the required share and keep
+the mean recall loss plus two standard errors within your tolerance (0.5 points in our
+measurements). Among them, take the one with the fewest distance computations, which is
+usually the smallest.</li>
+<li>Check recall, query coverage and end-to-end time (or QPS) on the other set.</li>
+</ol>
+<p>How well this transfers to new queries depends on the number of calibration queries. With
+about 5000 calibration queries (six datasets), the <code>alpha</code> chosen this way passed at every
+configuration. With 398 to 1270 calibration queries (DBpedia, Cohere, LAION), it failed at
+3 of the 15 configurations where the fixed search passed. Enlarging <code>alpha - 1</code> by 25% as a
+margin repaired all three, and lowered the distance computations saved over those 15
+configurations from 38.6% to 27.9%. With few calibration queries, add such a margin.</p>
+<p>For the same <code>ef_search</code>, a larger <code>alpha</code> follows the same traversal and stops later, so with
+FP32 base codes, no reordering and no conjugate graph it never returns worse results. With
+quantized base codes the rule compares the traversal’s approximate distances, and with
+reordering or a conjugate graph the later stage receives a different set of candidates, so
+recall need not be monotone in <code>alpha</code>. Calibrate it separately for each of these settings.</p>
+<h4 id="where-it-applies"><a class="header" href="#where-it-applies">Where It Applies</a></h4>
+<ul>
+<li><strong>Supported</strong>: KNN search on <code>l2</code> or <code>cosine</code> with any base quantization, reordering (the
+rule acts on the traversal’s base-code distances and the reorder stage then rescores the
+candidates it kept), conjugate graph search, <code>parallelism</code>, filters, batched queries and
+concurrent requests.</li>
+<li><strong>Rejected with an error</strong>: the inner-product metric (its distances can be negative, so the
+ratio has no meaning; for normalized embeddings, <code>cosine</code> gives the same ranking), custom
+distance callbacks, range search, iterator search, search sessions and fused RaBitQ split
+storage.</li>
+<li><strong>Unaffected</strong>: when an MCI, hybrid-traversal or brute-force route answers the query, the
+rule does not run and the search proceeds as before.</li>
+</ul>
+<p>The rule is also skipped when the search width (<code>ef_search</code>, raised to at least <code>k</code>) is at most
+1.25 times <code>k</code>: the search runs as if <code>early_stop</code> were absent, and the index logs a warning
+the first time this happens. That close to <code>k</code> the rule rarely ends a search early, while its
+own top-k state still costs time.</p>
+<h4 id="checking-that-it-runs"><a class="header" href="#checking-that-it-runs">Checking That It Runs</a></h4>
+<p>A search that runs the rule reports <code>early_stop_count</code> in its statistics: 1 if the rule ended
+it and 0 if not; a batch reports how many of its queries the rule ended. The count is absent
+when the rule did not run: not requested, skipped near <code>k</code>, or answered by a route other than
+the graph traversal. In the search reasoning report, a search the rule ended gives
+<code>distance_early_stop</code> as its termination reason.</p>
+<h4 id="the-stopping-rule"><a class="header" href="#the-stopping-rule">The Stopping Rule</a></h4>
+<p>Once the search holds <code>k</code> eligible results, it stops when the nearest candidate still
+waiting to be expanded is at least <code>alpha</code> times as far as the current kth result.
+Candidate admission and the normal fixed-ef termination are unchanged, so a query that never
+meets this condition follows the same traversal and returns the same results as without
+<code>early_stop</code>; keeping the stop state up to date still costs some time. A distance
+<code>threshold</code>, if set, still filters the selected results afterwards and may return fewer than <code>k</code>.</p>
+<p>Distances are VSAG scores: squared distance for <code>l2</code> and <code>1 - cosine</code> for <code>cosine</code>. For
+normalized vectors <code>1 - cosine</code> is half the squared L2 distance, so an <code>alpha</code> means the same
+for both metrics.</p>
+<p>The rule is adapted from <a href="https://arxiv.org/html/2505.15636v1#A2">Distance Adaptive Beam Search, Algorithm 2</a>.
+This implementation keeps VSAG’s fixed-width traversal and distance scores, so the paper’s
+guarantee for metric spaces and navigable graphs does not carry over.</p>
 <h3 id="brute-force-fallback-under-highly-selective-filters-brute_force_threshold"><a class="header" href="#brute-force-fallback-under-highly-selective-filters-brute_force_threshold">Brute-force fallback under highly selective filters (<code>brute_force_threshold</code>)</a></h3>
 <p>Graph traversal is the right strategy when most candidates pass the filter — the
 graph quickly reaches the neighborhood of the query. As filter selectivity
@@ -2046,6 +2163,45 @@ in combination with <code>use_reorder</code> to recover recall.</li>
 <code>ExportCache</code>/<code>ImportCache</code>, <code>persist_source_id</code>, and cache hit-rate diagnostics.</p>
 <p>If your workload is partition-heavy (coarse-grained buckets scanned per query) or
 strongly I/O-bound on a SSD, compare against <a href="#ivf-1">IVF</a> before committing to HGraph.</p>
+<h2 id="fgim-merge-opt-in"><a class="header" href="#fgim-merge-opt-in">FGIM merge (opt-in)</a></h2>
+<p>Set <code>merge_strategy: "fgim"</code> in the destination HGraph parameters to use FGIM
+through the existing <code>Index::Merge(vector&lt;MergeUnit&gt;)</code> API. The default remains
+<code>"odescent"</code>. <code>fgim_refinement_iterations</code> is a non-negative integer (default 4);
+zero disables refinement. This is an iteration budget, not a guarantee of
+convergence. Setting this option alone keeps the default <code>odescent</code>
+strategy; VSAG reports a warning when the option is supplied for another strategy.
+The persistent k-NNG degree bound is the destination
+<code>max_degree</code>; CrossQuery uses <code>ceil(k / (number_of_sources - 1))</code> for both top-k
+and search width.</p>
+<p>The non-empty destination, if present, is the first source. At least two non-empty
+source graphs are required. Sources must have successful builds, homogeneous
+float32/L2/FP32 storage, and no concurrent mutation. This first implementation
+rejects deletion, duplicate tracking/storage, conjugate graphs, MCI, attributes,
+extra information and persisted source IDs. Set <code>support_duplicate: false</code> and
+<code>deduplicate_storage: false</code> explicitly.</p>
+<p>Existing destination labels are retained. Each MergeUnit callback maps external
+labels once; a null callback means identity mapping. Filtering through a false
+callback result and collisions in the resulting labels are rejected before
+destination data is changed. Source indexes are not modified.</p>
+<p>FGIM builds an initial k-NNG, refines it, selects bottom neighbors, adds reverse
+connections and rebuilds upper layers using existing HGraph insertion primitives.
+It does not concatenate old upper layers. Performance and recall depend on the
+data and degree/iteration settings; this option does not guarantee a speedup or
+full graph connectivity. Allocation or storage failures during publication do
+not provide transactional rollback.</p>
+<p>Refinement and reconstruction each use an additional FP32 vector buffer of
+<code>N * dimension * sizeof(float)</code> bytes. These buffers are released between stages;
+peak memory also includes the source indexes and intermediate neighbor lists.
+The destination graph must be writable; read-only <code>reader_io</code> graph storage is
+rejected before destination data is changed. Queries on the destination normally
+wait for its structural lock during Merge. Between the lock scopes around capacity
+growth, readers can still access the unchanged, previously published index.</p>
+<h3 id="pipnn-reservoir-cache"><a class="header" href="#pipnn-reservoir-cache">PiPNN reservoir cache</a></h3>
+<p><code>graph_type: "pipnn"</code> supports versioned reservoir export/import through the same cache APIs.
+Source IDs and FP32 content fingerprints identify reusable rows; incompatible/legacy snapshots
+and duplicate-group graphs cold-build. Pyramid isolates caches by hierarchy and node path.
+See <a href="#pipnn-reservoir-cache-2">PiPNN reservoir cache</a> for the lifecycle,
+compatibility, memory cost, approximate quality and diagnostics.</p>
 <h2 id="see-also"><a class="header" href="#see-also">See also</a></h2>
 <ul>
 <li><a href="#creating-an-index">Creating an Index</a></li>
@@ -3219,7 +3375,7 @@ Input is FP32 <code>MultiVector</code> data regardless of the internal storage q
 </table>
 </div>
 <h3 id="fields-under-index_param"><a class="header" href="#fields-under-index_param">Fields under <code>index_param</code></a></h3>
-<p>These are all 15 public SIMQ build fields. Other keys under <code>index_param</code> are rejected.</p>
+<p>These are all 16 public SIMQ build fields. Other keys under <code>index_param</code> are rejected.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -3232,6 +3388,7 @@ Input is FP32 <code>MultiVector</code> data regardless of the internal storage q
 <tr><td><code>base_cache_total_size</code></td><td>unsigned int</td><td><code>268435456</code> (256 MiB)</td><td>Non-negative byte budget for that cache. Capacity is rounded down to 128 KiB pages; less than one page (including <code>0</code>) disables caching even when enabled. Applies to the document-code IO instance, not the representative graph.</td></tr>
 <tr><td><code>quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Factory-supported document/graph storage types: <code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8_uniform</code>, <code>int8</code>. See the <code>int8</code> caveat below; this does not change FP32 input requirements.</td></tr>
 <tr><td><code>build_thread_count</code></td><td>unsigned int</td><td><code>1</code></td><td>Shared parser accepts non-negative integers without a SIMQ-specific positive check; use <code>&gt;= 1</code>. Controls construction/representative HGraphs and clustering work, not a per-query parallelism override. Clustering uses at least one worker.</td></tr>
+<tr><td><code>enable_build_centroid_updates</code></td><td>bool</td><td><code>false</code></td><td>Update cluster centers as tokens are inserted during the initial Build and enable parallel token insertion. The final representative graph uses cluster means. The default uses fixed seed centers during clustering and selects a representative token per cluster.</td></tr>
 <tr><td><code>init_cluster_ratio</code></td><td>float</td><td><code>0.2</code></td><td>In <code>(0, 1]</code>; fraction of tokens selected as initial seeds. Smaller values tend to produce fewer, larger partitions.</td></tr>
 <tr><td><code>max_cluster_size</code></td><td>int</td><td><code>64</code></td><td>Must be <code>&gt; 1</code>; token-count threshold for splitting a partition, not a document-count limit.</td></tr>
 <tr><td><code>split_start_idx</code></td><td>int</td><td><code>32</code></td><td>Must be in <code>(1, max_cluster_size)</code>; start of the new partition in the distance-sorted overflowing partition.</td></tr>
@@ -3624,10 +3781,16 @@ graph promotion and does not retain the original FP32 vectors. Metrics that requ
 vectors are marked unavailable unless <code>store_raw_vector</code> was enabled at build time. Truncation can
 reduce recall unless the embedding model was trained for prefix dimensions.</p>
 <h2 id="build-cache"><a class="header" href="#build-cache">Build cache</a></h2>
-<p><code>ExportCache</code> captures per-hierarchy, per-node NSW graph seeds and <code>ImportCache</code> makes them available to a later <code>Build</code>. Cache data uses the index cache payload format, not the streaming index serialization format. Set <code>persist_source_id: true</code> before footer-serializing an index whose cache will be reused, and provide a unique <code>Dataset::SourceID</code> and external label for every vector in both builds. Cache warm builds apply only to <code>graph_type: "nsw"</code>; ODescent, missing source IDs, and repeated source IDs or labels fall back to a normal cold build (which retains its normal repeated-label rejection behavior). <code>ef_construction</code> is not an eligibility condition. At least 80% of input source IDs must overlap the imported cache. Cache misses are constructed normally. Single-layer root hits receive forward-row repair; multi-layer nodes rebuild routing overlays, which are not cached.</p>
+<p><code>ExportCache</code> captures per-hierarchy, per-node NSW graph seeds and <code>ImportCache</code> makes them available to a later <code>Build</code>. Cache data uses the index cache payload format, not the streaming index serialization format. Set <code>persist_source_id: true</code> before footer-serializing an index whose cache will be reused, and provide a unique <code>Dataset::SourceID</code> and external label for every vector in both builds. The following NSW warm-build rules apply to <code>graph_type: "nsw"</code>; ODescent, missing source IDs, and repeated source IDs or labels fall back to a normal cold build (which retains its normal repeated-label rejection behavior). <code>ef_construction</code> is not an eligibility condition. At least 80% of input source IDs must overlap the imported cache. Cache misses are constructed normally. Single-layer root hits receive forward-row repair; multi-layer nodes rebuild routing overlays, which are not cached.</p>
 <p>With <code>support_duplicate: true</code>, Pyramid stores explicit per-graph group membership and the actual adjacency-row owner, not the minimum label or inner ID. Warm construction remaps SourceIDs and verifies current graph membership and construction-code equality. Missing or moved representatives, changed equivalence classes and unusable class rows turn the affected classes into misses; unrelated valid classes remain reusable. Removed aliases alone do not invalidate their class. Newly merged code classes are conservatively rebuilt. Hash-keyed ordered indexes compare exact construction-code bytes to resolve collisions, rather than assuming hash equality. At least 80% of each graph’s memberships must remain reusable; missing/legacy group metadata or insufficient reuse triggers graph-level cold fallback. All-identical graphs without useful cached adjacency still cold-build. Representative adjacency is restored before aliases, and edges to invalid classes are filtered. Aliases count as memberships, not restored edges or routing entries.</p>
 <p>Concurrent insertion uses a transient graph-local exact-code representative registry, holding only the corresponding admission stripe through representative publication. It references existing construction codes instead of copying full vectors and is rehydrated when needed after loading an index. After cold construction and warm refinement, duplicate-enabled NSW <code>Build</code> checks both forward reachability from each bottom graph’s entry and return reachability to that entry. When needed, bounded, geometrically selected bridges preserve the protected forward tree and maximum degree. Together these checks ensure strong connectivity among the graph’s physical representatives, including those selected as query-specific entries by routed descent. Return-path checking uses CSR reverse adjacency with O(R + E) temporary memory for R representatives and E edges, released per graph. This is a Build-time invariant, not a guarantee for arbitrary later <code>Add</code> operations. Finite-budget approximate search can still miss whole vector groups. No universal recall or construction speedup is guaranteed. After deserialization, sparse empty adjacency rows retain physical-owner identity. Legacy dense/compressed storage can lose that identity for an isolated empty duplicate group; admission first preserves owners observable through rows, incoming edges or routing, then normalizes an otherwise unobservable persisted duplicate group without changing its labels. This does not recover historical owner identity or restore arbitrary incremental graph connectivity. The one-time legacy admission scan uses O(H + A + E) traversal work and O(H) visitation memory, where H is the stored ID high-water mark, A is the visited duplicate membership count and E is the traversed edge count; exact-code ordered-index operations add their usual comparison cost.</p>
-<p>Duplicate-aware cache payloads use a versioned Pyramid-only format. This reader accepts legacy ordinary caches; older readers cannot read the new duplicate payload. Ordinary caches without group metadata retain the legacy format. HGraph cache and index serialization formats are unchanged. <code>GetStats()</code> separates vector and graph-membership hit/miss counts from restored-edge counts; graph fallback contributes misses, not restored groups.</p>
+<p>Duplicate-aware cache payloads use a versioned Pyramid-only format. This reader accepts legacy ordinary caches; older readers cannot read the new duplicate payload. Ordinary caches without group metadata retain the legacy format. Legacy NSW cache and index serialization formats are unchanged. <code>GetStats()</code> separates vector and graph-membership hit/miss counts from restored-edge counts; graph fallback contributes misses, not restored groups.</p>
+<h3 id="pipnn-reservoir-cache-1"><a class="header" href="#pipnn-reservoir-cache-1">PiPNN reservoir cache</a></h3>
+<p><code>graph_type: "pipnn"</code> supports versioned reservoir export/import through the same cache APIs.
+Source IDs and FP32 content fingerprints identify reusable rows; incompatible/legacy snapshots
+and duplicate-group graphs cold-build. Pyramid isolates caches by hierarchy and node path.
+See <a href="#pipnn-reservoir-cache-2">PiPNN reservoir cache</a> for the lifecycle,
+compatibility, memory cost, approximate quality and diagnostics.</p>
 <h2 id="search-parameters-6"><a class="header" href="#search-parameters-6">Search parameters</a></h2>
 <p>Search-time parameters live under the <code>pyramid</code> sub-object:</p>
 <div class="table-wrapper">
@@ -5266,6 +5429,10 @@ x + y &lt;= 8
 </code></pre>
 <p>If <code>rabitq_bits_per_dim_precise</code> is omitted, HGraph, IVF, and Pyramid use the standard RaBitQ
 path instead of split storage.</p>
+<h3 id="hgraph-fused-layout-with-external-supplements"><a class="header" href="#hgraph-fused-layout-with-external-supplements">HGraph fused layout with external supplements</a></h3>
+<p>Set <code>rabitq_fused_datacell=true</code>, <code>rabitq_fused_layout="external_supplement"</code>, <code>use_reorder=true</code> and <code>max_degree=64</code>. Each 64-byte-aligned bottom record holds the neighbor count, 64 internal IDs, cluster ID, label, and filter code with its metadata. The separate fixed-size supplement record uses the same internal ID. To place it on disk, select <code>base_io_type="block_memory_io"</code>, <code>base_supplement_io_type="async_io"</code> and a dedicated <code>base_supplement_file_path</code>. Without libaio the split factory uses buffered file IO.</p>
+<p>Vector KNN traverses the graph using filter distances and retains additional candidates whose lower bounds can improve the traversal heap. It deduplicates candidates and orders them by lower bound. After scoring the first k full codes, it reads supplements in batches while the next bound can improve the current kth full distance. If a bound is unavailable, it falls back to full scoring of the candidates. The one-bit scorer recomputes the exact high-bit contribution. The multi-bit scorer reuses a valid high-bit inner product. By default the search has no fixed cap on full evaluations. Set <code>hgraph.rabitq_rerank_candidates</code> to impose a hard cap of at least k, including during fallback. This layout requires reranking, implicitly enables filter scanning and uses the direct fused traversal loop. Range, iterator and custom-distance queries are unsupported. When an <code>external_supplement</code> index has a conjugate graph, set <code>use_conjugate_graph_search=false</code> on queries to keep full-code reads within the rerank budget.</p>
+<p>Each query expands the graph on one thread, including when <code>parallelism</code> exceeds one. The disk backend can issue multiple candidate reads per batch. The external layout always uses the graph scan, including for selective label filters. For this layout, call <code>SetImmutable()</code> before using <code>search_no_lock=true</code> and set <code>parallelism=1</code>. A mutable index rejects lock-free search so a query cannot observe a filter and supplement from different updates.</p>
 <h3 id="hgraph-fused-in-memory-layout"><a class="header" href="#hgraph-fused-in-memory-layout">HGraph fused in-memory layout</a></h3>
 <p>For HGraph only, set <code>rabitq_fused_datacell</code> to <code>true</code> to store each
 bottom-layer node’s neighbors, cluster id, label, x-bit code, and y-bit
@@ -5312,7 +5479,7 @@ storage:</p>
 <ul>
 <li><code>1 &lt;= x &lt;= 4</code>, <code>y &gt;= 1</code>, and <code>x + y &lt;= 8</code>.</li>
 <li>The metric must be L2 or inner product.</li>
-<li>The graph, filter codes, and supplement codes must all use memory IO.</li>
+<li>The inline layout keeps the graph, filter codes, and supplement codes in memory.</li>
 <li>MCI, <code>deduplicate_storage</code>, removal metadata, reverse edges, and force remove
 must be disabled.</li>
 <li>PCA is not supported; omit <code>rabitq_pca_dim</code> or set it to <code>0</code>.</li>
@@ -7332,7 +7499,7 @@ those additional fields as optional rather than requiring a full report.</p>
 <tr><td><code>topk</code></td><td>int</td><td>Requested top k</td></tr>
 <tr><td><code>use_reorder</code></td><td>bool</td><td>Whether reorder was active</td></tr>
 <tr><td><code>filter_active</code></td><td>bool</td><td>Whether a filter was active</td></tr>
-<tr><td><code>termination_reason</code></td><td>string</td><td>none, lower_bound_reached, hops_limit_reached, timeout</td></tr>
+<tr><td><code>termination_reason</code></td><td>string</td><td>none, lower_bound_reached, hops_limit_reached, timeout, distance_early_stop</td></tr>
 <tr><td><code>total_hops</code></td><td>int</td><td>Total search hops</td></tr>
 <tr><td><code>total_distance_computations</code></td><td>int</td><td>Total distance evaluations</td></tr>
 <tr><td><code>available_diagnoses</code></td><td>[string]</td><td>All diagnoses the engine can emit</td></tr>
@@ -7364,6 +7531,9 @@ quantization error, candidate eviction, reorder eviction, then unknown. In parti
 The quantization check is the legacy heuristic <code>approximate &gt; 1.5 * true</code>, applied
 only when the true distance is positive. It is not a metric-independent error bound
 or proof that quantization caused the miss; signed IP distances need particular care.</p>
+<p>When <code>termination_reason</code> is <code>distance_early_stop</code>, the HGraph distance early stop ended the
+traversal, and expected targets it never reached are reported as <code>not_reachable</code>. Raise
+<code>alpha</code> or drop <code>early_stop</code> before suspecting the graph.</p>
 <p>When present in a full report, <code>supports_range</code> is a boolean describing registered
 range-reasoning support, not availability of the index’s RangeSearch API. Unregistered
 index types report false; absence from a status-only report does not mean false.</p>
@@ -7680,6 +7850,50 @@ index and should be versioned or replaced atomically with the snapshot that prod
 </ul>
 <p>API signatures are listed under <a href="#cache-build-acceleration">Index Cache</a>, and
 the source-ID dataset field is documented on the <a href="#dataset">Dataset</a> page.</p>
+<h3 id="pipnn-reservoir-cache-2"><a class="header" href="#pipnn-reservoir-cache-2">PiPNN reservoir cache</a></h3>
+<p>HGraph and Pyramid also support <code>ExportCache</code> / <code>ImportCache</code> with <code>graph_type: "pipnn"</code>.
+Use the same API sequence as NSW: build with unique, nonempty <code>Dataset::SourceID</code> values,
+export the cache, import it into a fresh index, and build the next snapshot. Pyramid matches
+caches separately by hierarchy name and node path; routing overlays are rebuilt normally.</p>
+<p>PiPNN exports a versioned reservoir snapshot containing stable source IDs, 64-bit fingerprints
+of the original FP32 input, candidate IDs and BF16 distance keys, plus the final adjacency and its source-distance keys. Input order and numeric labels
+may change. Removed or modified candidates are discarded; new/modified sources and rows with
+too few surviving candidates compute their leaf neighbors again. Reusable rows skip leaf Top-K;
+missing rows use rectangular GEMM and update both candidate reservoirs. Untouched valid adjacency
+is reused directly. Changed rows can reuse a fixed-alpha pruning certificate; other rows are
+pruned again. Cached reservoirs are materialized lazily when an incoming candidate needs them.
+Partitioning runs on the current data. This is approximate incremental construction: it does not
+promise the same graph or Recall as a cold build. Measure Recall and QPS on the target workload.</p>
+<p>Dimensions, metric, maximum degree, random projection signature and all PiPNN policy parameters must match. Missing/ambiguous
+source IDs, incompatible policies, and legacy caches without a reservoir snapshot use cold
+PiPNN construction. Fewer than 80% eligible rows in a graph also triggers graph-level cold fallback.
+Duplicate-group graphs (<code>support_duplicate: true</code>) also use cold construction;
+their grouped reservoirs are not exported in this version. Existing fused-storage cache API
+restrictions still apply. Adaptive PiPNN pruning can reuse reservoirs when its policy matches;
+all adaptive rows are pruned again because their thresholds depend on candidate counts. Fingerprints detect accidental content changes, not adversarial
+collisions. Keep cache files within the same trusted boundary as index files.</p>
+<p>The snapshot remains in memory after <code>Build</code> and consumes additional space proportional to the
+number of points times <code>reservoir_size</code>. Large snapshot buffers use the index’s supplied allocator.
+<code>GetMemoryUsage()</code> includes retained snapshot capacity, and <code>GetMemoryUsageDetail()</code> exposes it as
+<code>pipnn_build_cache</code>, including snapshots loaded by <code>ImportCache</code>. The component counts snapshot
+objects, buffer capacities and string heap capacity; allocator metadata and process RSS are different
+measurement scopes. Export captures the last PiPNN batch-build snapshot;
+later mutations do not regenerate reservoirs. Normal index serialization does not retain these
+reservoirs, even with <code>persist_source_id: true</code>: export the cache separately after construction.
+A restored index without a retained reservoir exports legacy graph seeds and cold-builds PiPNN.
+NSW-only caches retain their existing binary encoding. Readers predating this feature cannot read
+the versioned PiPNN payload. Unsupported versions, invalid offsets/targets and truncated payloads
+are rejected without replacing a previously imported cache. Adjacency must reference its own candidate
+row with matching distance keys; self-edges and duplicate graph targets are rejected on import.</p>
+<p><code>GetStats()</code> reports actual reused rows as <code>build_cache_hit_nodes</code> and their fraction as
+<code>build_cache_hit_rate</code>. Pyramid additionally counts reuse per graph in <code>build_cache_hit_memberships</code>;
+a vector reused in several graphs counts once in the node total. Recomputed graphs contribute
+membership misses. <code>build_cache_restored_edges</code> counts directly restored graph edges, not reservoir
+candidates; PiPNN graph reuse is reported separately as <code>pipnn_build.reused_graph_rows</code>, including
+<code>pipnn_build.certificate_rows</code>. These are per-graph row counts in Pyramid. The transient
+<code>pipnn_build.phase_seconds</code> object reports prepare, cache matching, partitioning, leaf calculation
+and merge, graph writing and cache capture. It excludes index training, routing and stream I/O.</p>
+<p>FP16/BF16 input always builds PiPNN cold: fingerprints and reservoirs cover FP32 input only, so the cache is neither imported nor exported for half-precision data.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="range-search"><a class="header" href="#range-search">Range Search</a></h1>
 <p>Besides k-nearest-neighbor search (<code>KnnSearch</code>), VSAG also supports <strong>range search</strong>
@@ -7828,21 +8042,48 @@ and the result also contains the corresponding IDs.</p>
 </div>
 <p>SINDI immutable storage supports single-ID and batch distances, including after deserialization. WARP/SIMQ calculate the same multi-vector aggregation as their search distance backend, without coarse candidate selection. Raw float pointers cannot represent these native sparse/multi-vector queries.</p>
 <p>For N query rows and <code>count</code> candidates per row, provide N × count candidate IDs in row-major order (<code>ids[q * count + j]</code>); a single candidate list is <strong>not</strong> implicitly broadcast. <code>CalcDistancesById</code> is the preferred batch name; <code>CalDistanceById</code> remains the compatibility alias.</p>
-<p>Missing labels produce <code>-1</code>, but a valid inner-product distance can also be negative (including <code>-1</code>). Top-k uses label validity, not the sign or value of the distance, to place missing labels last.</p>
+<p>A missing label is an ID that does not exist in the index or has been mark-removed; it is detected at
+lookup time. Batch results report such entries through the per-entry validity mask returned by
+<code>Dataset::GetValids()</code>; their distance is <code>NaN</code>. The distance value is no longer <code>-1</code> and must not be
+used to detect missing IDs. Top-k uses label validity, not the sign or value of the distance, to
+place missing labels last.</p>
 <p>IVF PQFS supports point and batch distances using the same packed-code lookup as bucket scanning. A point lookup reads its 32-vector package and selects one lane; this may perform more work than a scalar quantizer lookup, particularly for disk-backed storage.</p>
 <p>PQFS is supported as IVF base bucket encoding, not as flat reorder encoding: flat reorder storage does not maintain PQFS packages. Invalid PQFS reorder configurations are rejected at index creation; choose a supported precise quantizer such as FP32 instead.</p>
 <h3 id="return-semantics"><a class="header" href="#return-semantics">Return Semantics</a></h3>
 <ul>
-<li>The single-ID overload returns the distance as a <code>float</code>.</li>
+<li>The single-ID overload returns the distance as a <code>float</code>. If the ID does not exist or has been
+removed, it returns an error (<code>tl::unexpected</code> with <code>ErrorType::INVALID_ARGUMENT</code>) on every index
+type; it no longer returns <code>-1</code>.</li>
+<li>Batch results carry a per-entry validity mask, filled by <code>Dataset::Valids(const bool*)</code> and read
+through the public <code>const bool* Dataset::GetValids() const</code> accessor. <code>GetValids()[i] == false</code>
+means the requested ID was missing at lookup time, and the corresponding distance is <code>NaN</code>
+(<code>std::numeric_limits&lt;float&gt;::quiet_NaN()</code>). Always use <code>GetValids()</code>, never the distance value, to
+detect missing IDs.</li>
 <li>With <code>topk == -1</code>, the raw-pointer batch overload returns one row with <code>count</code> distances. The
 <code>DatasetPtr</code> overload returns <code>NumElements()</code> rows with <code>count</code> distances each. Both preserve
-input order and do not return IDs.</li>
+input order and do not return IDs. <code>GetValids()</code> has one flag per requested ID, in the same order
+(row-major for multi-query), so in this mode its length equals <code>NumElements() * Dim()</code>.</li>
 <li>With <code>topk &gt; 0</code>, the batch overload returns the smallest <code>min(topk, count)</code> distances per
-query, sorted ascending, and <code>GetIds()</code> contains the corresponding IDs. Missing IDs (represented by <code>-1</code>
-distances) are ordered after valid distances regardless of their sign and only appear if there are not enough valid IDs.</li>
+query, sorted ascending, and <code>GetIds()</code> contains the corresponding IDs. <code>GetValids()</code> has one flag
+per returned distance, i.e. <code>min(topk, count)</code> per query row. Missing IDs are ordered after valid
+distances regardless of their sign: they only appear when fewer than <code>topk</code> valid IDs exist, with a
+<code>NaN</code> distance and <code>Valids</code> false.</li>
+<li>In both modes <code>GetValids()</code> has one entry per entry of <code>GetDistances()</code>, i.e.
+<code>NumElements() * Dim()</code> entries; batch results always populate <code>NumElements()</code>/<code>Dim()</code>. In top-k
+mode the per-row flag count is the truncated <code>min(topk, count)</code>, not the number of requested IDs.</li>
 <li>The distance metric (IP / L2 / cosine) follows the <code>metric_type</code> chosen at index
 construction; see <a href="#metric-semantics-in-vsag">Metric Semantics</a>.</li>
 </ul>
+<h2 id="missing-ids"><a class="header" href="#missing-ids">Missing IDs</a></h2>
+<pre><code class="language-cpp">auto result = index-&gt;CalcDistancesById(query, ids, count).value();
+const float* dists = result-&gt;GetDistances();
+const bool* valids = result-&gt;GetValids();
+for (int64_t i = 0; i &lt; count; ++i) {
+    if (!valids[i]) { /* id not found or removed; dists[i] is NaN */ }
+}
+auto single = index-&gt;CalcDistanceById(query, missing_id);
+if (!single.has_value()) { /* single.error().type == vsag::ErrorType::INVALID_ARGUMENT */ }
+</code></pre>
 <h2 id="basic-usage-1"><a class="header" href="#basic-usage-1">Basic Usage</a></h2>
 <pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
@@ -7861,9 +8102,10 @@ std::vector&lt;int64_t&gt; ids = { 1, 2, 3, 4, 5 };
 auto result = index-&gt;CalcDistancesById(query_vector.data(), ids.data(), ids.size());
 if (result.has_value()) {
     const float* dists = result.value()-&gt;GetDistances();
-    for (size_t i = 0; i &lt; ids.size(); ++i) {
-        if (dists[i] == -1.0f) {
-            std::cout &lt;&lt; ids[i] &lt;&lt; " -&gt; invalid ID" &lt;&lt; std::endl;
+    const bool* valids = result.value()-&gt;GetValids();
+    for (int64_t i = 0; i &lt; ids.size(); ++i) {
+        if (!valids[i]) {
+            std::cout &lt;&lt; ids[i] &lt;&lt; " -&gt; invalid ID (NaN distance)" &lt;&lt; std::endl;
         } else {
             std::cout &lt;&lt; ids[i] &lt;&lt; " -&gt; " &lt;&lt; dists[i] &lt;&lt; std::endl;
         }
@@ -7903,7 +8145,9 @@ if (index-&gt;CheckFeature(vsag::SUPPORT_BATCH_CALC_DISTANCE_BY_ID)) {
 </code></pre>
 <p>With <code>topk == -1</code>, <code>GetDim()</code> is <code>count</code> and position <code>q * count + j</code> corresponds to input ID
 <code>ids[q * count + j]</code>. With positive <code>topk</code>, the row stride is <code>GetDim()</code>, and each row contains
-the closest valid candidates followed by invalid IDs only when fewer than <code>topk</code> valid IDs exist.</p>
+the closest valid candidates followed by invalid IDs only when fewer than <code>topk</code> valid IDs exist.
+<code>GetValids()</code> follows the same layout as <code>GetDistances()</code> in both modes; check it per entry rather
+than comparing distances, because invalid entries hold <code>NaN</code>.</p>
 <p>A runnable example is provided in
 <a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/306_feature_calculate_distance_by_id.cpp"><code>examples/cpp/306_feature_calculate_distance_by_id.cpp</code></a>.</p>
 <h2 id="sparse-vectors-1"><a class="header" href="#sparse-vectors-1">Sparse Vectors</a></h2>
@@ -7938,6 +8182,11 @@ auto d = index-&gt;CalcDistanceById(query, /*id=*/42);
 <li>The query dimension (for dense overloads) must match the index dimension.</li>
 <li>The batch overload has a default implementation that loops over single-ID calls;
 some indexes override it for batch-level optimization.</li>
+<li>The Python and Node.js bindings expose only the batch form (<code>calc_distances_by_id</code> /
+<code>calcDistancesById</code>); they return distances without the validity flags, so a missing or removed
+ID surfaces as a <code>NaN</code> distance (test with <code>numpy.isnan</code> / <code>Number.isNaN</code>) instead of an error.
+Errors are reserved for invalid calls, such as a mismatched query length or an unsupported index
+type.</li>
 <li>Like all VSAG read-only APIs, these methods are safe to call concurrently with other
 read-only operations (e.g. <code>KnnSearch</code>).</li>
 </ul>
@@ -9561,8 +9810,9 @@ auto r = index-&gt;CalcDistancesById(query_ds, ids, count, /*calculate_precise_d
 </code></pre>
 <p>The raw-pointer overload returns one row of <code>count</code> distances. The <code>DatasetPtr</code> overload can
 process several queries on indexes that advertise <code>SUPPORT_BATCH_CALC_DISTANCE_BY_ID</code>: candidate
-IDs and distances then form <code>NumElements() * count</code> row-major matrices. A value of <code>-1.0F</code> means
-the corresponding ID was invalid. A positive <code>topk</code> returns the nearest candidates per row,
+IDs and distances then form <code>NumElements() * count</code> row-major matrices. A missing or removed ID
+yields a <code>NaN</code> distance, and the Dataset’s <code>Valids()</code> entry for that slot is <code>false</code> (the
+<code>DatasetPtr</code> overloads attach it for you). A positive <code>topk</code> returns the nearest candidates per row,
 sorted by distance, together with their IDs. See
 <a href="#calculate-distance-by-id">Calculate Distance by ID</a> for the layout and support matrix.</p>
 <h3 id="calculate_precise_distance-1"><a class="header" href="#calculate_precise_distance-1"><code>calculate_precise_distance</code></a></h3>
@@ -11466,10 +11716,10 @@ error). See <a href="#range-search">Range Search</a> and <code>examples/cpp/302_
 <tr><th>Method</th><th>Signature</th><th>Notes</th></tr>
 </thead>
 <tbody>
-<tr><td><code>CalcDistanceById</code></td><td><code>tl::expected&lt;float, Error&gt; CalcDistanceById(const float* vector, int64_t id, bool calculate_precise_distance = true) const</code></td><td>Distance from a dense query to the stored vector <code>id</code>.</td></tr>
-<tr><td><code>CalcDistanceById</code></td><td><code>tl::expected&lt;float, Error&gt; CalcDistanceById(const DatasetPtr&amp; vector, int64_t id, bool calculate_precise_distance = true) const</code></td><td>Same, accepting one native query: dense Float32Vectors, sparse SparseVectors, or WARP/SIMQ MultiVectors with MultiVectorDim.</td></tr>
-<tr><td><code>CalcDistancesById</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; CalcDistancesById(const float* query, const int64_t* ids, int64_t count, bool calculate_precise_distance = true, int64_t topk = -1) const</code></td><td>Canonical batch variant; <code>topk &gt; 0</code> returns sorted smallest distances with IDs, and missing IDs are ordered last (valid distances may also be negative).</td></tr>
-<tr><td><code>CalcDistancesById</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; CalcDistancesById(const DatasetPtr&amp; query, const int64_t* ids, int64_t count, bool calculate_precise_distance = true, int64_t topk = -1) const</code></td><td>Canonical DatasetPtr batch variant. For <code>query-&gt;GetNumElements() &gt; 1</code>, indexes must advertise <code>SUPPORT_BATCH_CALC_DISTANCE_BY_ID</code>; <code>ids</code> contains <code>NumElements * count</code> row-major entries. With <code>topk &gt; 0</code>, each query returns <code>min(topk, count)</code> sorted distances with matching IDs.</td></tr>
+<tr><td><code>CalcDistanceById</code></td><td><code>tl::expected&lt;float, Error&gt; CalcDistanceById(const float* vector, int64_t id, bool calculate_precise_distance = true) const</code></td><td>Distance from a dense query to the stored vector <code>id</code>. Returns <code>INVALID_ARGUMENT</code> if <code>id</code> does not exist or was removed (no <code>-1</code> sentinel).</td></tr>
+<tr><td><code>CalcDistanceById</code></td><td><code>tl::expected&lt;float, Error&gt; CalcDistanceById(const DatasetPtr&amp; vector, int64_t id, bool calculate_precise_distance = true) const</code></td><td>Same, accepting one native query: dense Float32Vectors, sparse SparseVectors, or WARP/SIMQ MultiVectors with MultiVectorDim. Missing/removed <code>id</code> also yields <code>INVALID_ARGUMENT</code>.</td></tr>
+<tr><td><code>CalcDistancesById</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; CalcDistancesById(const float* query, const int64_t* ids, int64_t count, bool calculate_precise_distance = true, int64_t topk = -1) const</code></td><td>Canonical batch variant; <code>topk &gt; 0</code> returns sorted smallest distances with IDs, and missing IDs are ordered last. Missing IDs hold a <code>NaN</code> distance with <code>GetValids()[i] == false</code>.</td></tr>
+<tr><td><code>CalcDistancesById</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; CalcDistancesById(const DatasetPtr&amp; query, const int64_t* ids, int64_t count, bool calculate_precise_distance = true, int64_t topk = -1) const</code></td><td>Canonical DatasetPtr batch variant. For <code>query-&gt;GetNumElements() &gt; 1</code>, indexes must advertise <code>SUPPORT_BATCH_CALC_DISTANCE_BY_ID</code>; <code>ids</code> contains <code>NumElements * count</code> row-major entries. With <code>topk &gt; 0</code>, each query returns <code>min(topk, count)</code> sorted distances with matching IDs. Missing IDs hold a <code>NaN</code> distance with <code>GetValids()[i] == false</code>.</td></tr>
 <tr><td><code>CalDistanceById</code></td><td>Same signatures as <code>CalcDistancesById</code></td><td>Deprecated public forwarding alias to the canonical virtual <code>CalcDistancesById</code>; new implementations override the canonical name. See <a href="#c-implementation-migration">C++ implementation migration</a>.</td></tr>
 </tbody>
 </table>
@@ -11477,6 +11727,15 @@ error). See <a href="#range-search">Range Search</a> and <code>examples/cpp/302_
 <p><code>calculate_precise_distance = true</code> may load full-precision vectors (possibly from disk) instead of
 quantized codes. See <a href="#calculate-distance-by-id">Calculate Distance by ID</a> and
 <code>examples/cpp/306_feature_calculate_distance_by_id.cpp</code>.</p>
+<p>Batch results carry a per-entry validity mask on the returned <code>Dataset</code>, written through
+<code>Dataset::Valids(const bool*)</code> and read through <code>const bool* Dataset::GetValids() const</code>. A <code>false</code>
+entry means the requested ID did not exist or had been removed at lookup time, and its distance is
+<code>NaN</code> (<code>std::numeric_limits&lt;float&gt;::quiet_NaN()</code>). The mask has one entry per entry of
+<code>GetDistances()</code>: one flag per requested ID, in the input ID order (row-major for multi-query), with
+<code>topk == -1</code>; and <code>min(topk, count)</code> flags per query row, aligned with the output order, with
+<code>topk &gt; 0</code>. Batch results always populate <code>NumElements()</code>/<code>Dim()</code>, so the mask length is always
+<code>NumElements() * Dim()</code>. Callers must use the mask rather than the
+distance value to detect missing IDs.</p>
 <h2 id="conjugate-graph-enhancement"><a class="header" href="#conjugate-graph-enhancement">Conjugate-graph enhancement</a></h2>
 <div class="table-wrapper">
 <table>
@@ -11643,6 +11902,7 @@ DatasetPtr DeepCopy(Allocator* allocator = nullptr) const;  // independent copy
 <tr><td><code>Dim(int64_t)</code></td><td><code>GetDim()</code></td><td><code>int64_t</code></td><td>Dense vector dimensionality.</td></tr>
 <tr><td><code>Ids(const int64_t*)</code></td><td><code>GetIds()</code></td><td><code>const int64_t*</code></td><td>Per-element ids (length <code>NumElements</code>).</td></tr>
 <tr><td><code>Distances(const float*)</code></td><td><code>GetDistances()</code></td><td><code>const float*</code></td><td>Distances (search output; length depends on <code>k</code>/matches).</td></tr>
+<tr><td><code>Valids(const bool*)</code></td><td><code>GetValids()</code></td><td><code>const bool*</code></td><td>Per-distance validity flags (same length as <code>Distances</code>). Set by <code>CalcDistancesById</code>; <code>false</code> means the requested ID does not exist or was removed, and its distance is NaN. <code>nullptr</code> when absent.</td></tr>
 </tbody>
 </table>
 </div>
@@ -13068,9 +13328,9 @@ cmake --build build-release -j
     --topk 10
 </code></pre>
 <p>Useful flags include <code>--search_mode</code> (<code>knn</code> / <code>range</code> / <code>knn_filter</code> / <code>range_filter</code>),
-<code>--search-query-count</code>, <code>--delete-index-after-search</code>, and the various <code>--disable_*</code> switches that
-turn off individual metrics. The reference template at <code>tools/eval/eval_template.yaml</code> shows the
-complete YAML shape.</p>
+<code>--search-query-count</code>, <code>--recall_target</code>, <code>--delete-index-after-search</code>, and the various
+<code>--disable_*</code> switches that turn off individual metrics. The reference template at
+<code>tools/eval/eval_template.yaml</code> shows the complete YAML shape.</p>
 <h3 id="2-config-file-mode-batch-comparisons"><a class="header" href="#2-config-file-mode-batch-comparisons">2. Config-file mode (batch comparisons)</a></h3>
 <p>The YAML file is passed directly as a positional argument (no <code>--config</code> flag):</p>
 <pre><code class="language-bash">./build-release/tools/eval/eval_performance my_eval.yaml
@@ -13098,15 +13358,40 @@ eval_case1:
   search_params: '{"hgraph":{"ef_search":60}}'
   index_path: /tmp/vsag_eval/hgraph_fp32
   topk: 10
+  recall_target: 0.9
 </code></pre>
 <p>Note: under <code>global.exporters</code>, each entry is a <strong>named</strong> exporter (a YAML map), not a list item.</p>
 <h2 id="supported-dimensions"><a class="header" href="#supported-dimensions">Supported Dimensions</a></h2>
 <ul>
 <li><strong>Efficiency</strong>: QPS, TPS</li>
-<li><strong>Quality</strong>: average recall and quantile recall (P0/P10/P50/P90…)</li>
+<li><strong>Quality</strong>: average recall, quantile recall (P0/P10/P50/P90…), and optional query-level recall
+coverage</li>
 <li><strong>Latency</strong>: average, P50/P95/P99</li>
 <li><strong>Resource</strong>: peak memory usage</li>
 </ul>
+<h3 id="query-level-recall-coverage"><a class="header" href="#query-level-recall-coverage">Query-level Recall Coverage</a></h3>
+<p>Set the optional <code>recall_target</code> YAML field or <code>--recall_target</code> CLI option to a finite value in
+<code>[0, 1]</code>. The tool then reports the fraction of recorded query executions whose individual
+<code>recall@k</code> reaches the target.</p>
+<p><code>recall_target</code> is supported only for <code>knn</code> and <code>knn_filter</code>, the search modes that currently
+produce per-query <code>recall@k</code>. Configurations that combine it with <code>range</code> or <code>range_filter</code> are
+rejected.</p>
+<p>For a search with <code>topk: k</code>, reaching target <code>R</code> requires at least <code>ceil(R * k)</code> correct results.
+The per-query result follows the same distance-based or ID-based recall semantics selected for the
+evaluation. <code>query_count</code> counts executions in the recall-monitor pass, including repeated dataset
+queries when <code>search_query_count</code> exceeds the dataset query count; it is not a count of distinct
+query IDs.</p>
+<p>JSON exporters add the following object:</p>
+<pre><code class="language-json">{
+  "query_coverage": {
+    "recall_target": 0.9,
+    "reached_queries": 950,
+    "query_count": 1000,
+    "rate": 0.95
+  }
+}
+</code></pre>
+<p>If the target is omitted, <code>query_coverage</code> is omitted and existing output remains unchanged.</p>
 <h3 id="search-measurement-semantics"><a class="header" href="#search-measurement-semantics">Search Measurement Semantics</a></h3>
 <ul>
 <li><strong>Latency</strong> is the elapsed wall duration of each measured <code>Index::KnnSearch</code> call, measured
@@ -13152,11 +13437,78 @@ helpful for long-running evaluations.</p>
 <h2 id="datasets-1"><a class="header" href="#datasets-1">Datasets</a></h2>
 <p>Any HDF5 dataset from <a href="https://github.com/erikbern/ann-benchmarks">ann-benchmarks</a>
 (e.g. <code>sift-128-euclidean.hdf5</code>, <code>gist-960-euclidean.hdf5</code>) works out of the box.</p>
+<h2 id="prepare-calibration-and-validation-inputs"><a class="header" href="#prepare-calibration-and-validation-inputs">Prepare calibration and validation inputs</a></h2>
+<p><code>tools/eval/prepare_query_split.py</code> creates query subsets for calibrating parameters and
+checking them on separate queries. It accepts the unfiltered dense HDF5 layout described in
+<a href="#hdf5-dataset-format">Dataset Format</a>, with float32 or int8 vectors and the four datasets
+<code>train</code>, <code>test</code>, <code>neighbors</code>, and <code>distances</code>. Like <code>eval_performance</code>, it accepts
+<code>neighbors</code> stored as any integer type, such as the int32 IDs in ann-benchmarks files, as
+long as every ID is a row of <code>train</code>. Sparse, multi-vector, and filtering datasets are
+rejected.</p>
+<p>Install NumPy and h5py in the Python environment used for the helper, then specify the
+original query row indices for each subset. For example:</p>
+<pre><code class="language-bash">python3 -m pip install numpy h5py
+cat &gt; query_rows.json &lt;&lt;'JSON'
+{
+  "calibration": [0, 2, 4],
+  "validation": [1, 3, 5]
+}
+JSON
+python3 tools/eval/prepare_query_split.py \
+  /path/to/sift-128-euclidean.hdf5 query_rows.json /tmp/sift-query-split
+</code></pre>
+<p>Choose representative query populations for the workload; the small lists above illustrate
+the input format. Both lists must be non-empty. Repeated row indices and identical query
+vectors across the two lists are rejected. Query comparison uses exact vector values
+(treating positive and negative zero equally). Identical vectors within one list retain
+their original row weighting, and unlisted query rows are omitted.</p>
+<p>The new output directory contains <code>calibration.hdf5</code>, <code>validation.hdf5</code>, and
+<code>query_rows.json</code> with the source path and row mapping. Selected query vectors and their
+paired ground-truth rows keep the supplied order, types, and attributes. Each output links
+to the original <code>/train</code> dataset through a relative HDF5 external link, preserving base row
+IDs without copying the base vectors. Keep the source file unchanged and preserve this
+relative layout when moving the files. Existing output directories are not overwritten.</p>
+<p>Use <code>calibration.hdf5</code> as <code>datapath</code> while selecting search parameters, then use the frozen
+parameters with <code>validation.hdf5</code>. An index built from the original base vectors can be
+reused for both files.</p>
+<h2 id="python-usage-pyvsageval"><a class="header" href="#python-usage-pyvsageval">Python Usage (<code>pyvsag.eval</code>)</a></h2>
+<p>The same measurement core is available from Python through the <code>pyvsag</code> wheel. HDF5 and YAML
+support are optional extras:</p>
+<pre><code class="language-bash">pip install "pyvsag[eval]"   # adds h5py and pyyaml
+</code></pre>
+<h3 id="programmatic-api"><a class="header" href="#programmatic-api">Programmatic API</a></h3>
+<pre><code class="language-python">import pyvsag
+from pyvsag.eval import EvalDataset, evaluate_build, evaluate_search, num_threads_building
+
+dataset = EvalDataset.from_hdf5("sift-128-euclidean.hdf5")      # or EvalDataset.from_arrays(...)
+with num_threads_building(4):                                    # set before creating the index
+    index = pyvsag.Index("hgraph", build_param_json)
+    build = evaluate_build(index, dataset)
+search = evaluate_search(index, dataset, top_k=10, search_param=search_param_json)
+print(search["qps"], search["recall_avg"])
+</code></pre>
+<p><code>evaluate_build</code> / <code>evaluate_search</code> return the same result dictionaries as the JSON produced by
+<code>eval_performance</code>. <code>EvalDataset.with_ground_truth(k)</code> computes exact neighbours with numpy when
+the dataset has none.</p>
+<h3 id="command-line-and-yaml-jobs"><a class="header" href="#command-line-and-yaml-jobs">Command line and YAML jobs</a></h3>
+<p><code>pyvsag-eval</code> (or <code>python -m pyvsag.eval</code>) runs the YAML job format of <code>eval_performance</code>:</p>
+<pre><code class="language-bash">pyvsag-eval job.yaml
+</code></pre>
+<p>Supported are the global options and named cases, <code>build</code>, <code>search</code> and <code>build,search</code> actions,
+and the <code>json</code>, <code>table</code>, <code>text</code> and <code>line_protocol</code> formats with <code>stdout</code>, <code>file://</code>,
+<code>appendfile://</code> and <code>influxdb://</code> destinations. Notes:</p>
+<ul>
+<li><code>build,search</code> keeps the index in memory instead of going through <code>index_path</code>.</li>
+<li><code>http_server</code> is ignored with a warning, and unknown case keys produce a warning.</li>
+<li>Memory metrics read <code>/proc</code> and are therefore only meaningful on Linux (0 on macOS).</li>
+<li><code>num_threads_building</code> must be set before the index is created; the job runner does this.</li>
+</ul>
 <h2 id="references-1"><a class="header" href="#references-1">References</a></h2>
 <ul>
 <li>Source: <code>tools/eval/</code></li>
 <li>Local tool entry point: <code>tools/eval/README.md</code></li>
 <li>Reference numbers on standard hardware: <a href="#reference-performance">Reference Performance</a>.</li>
+<li>Runnable Python examples: <code>examples/python/333_feature_eval_api.py</code> (API) and <code>examples/python/334_feature_eval_job.py</code> (HDF5 + YAML job + CLI).</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="autotune-tool-autotune"><a class="header" href="#autotune-tool-autotune">AutoTune Tool (<code>autotune</code>)</a></h1>
@@ -15426,7 +15778,7 @@ into VSAG.</p>
 </blockquote>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="contributors"><a class="header" href="#contributors">Contributors</a></h1>
-<p>The following is the list of VSAG contributors (updated 2026-08-21), ordered by the date of their
+<p>The following is the list of VSAG contributors (updated 2026-11-30), ordered by the date of their
 first contribution:</p>
 <ul>
 <li>2024-07-26 Xiangyu Wang (<a href="https://github.com/wxyucs/">wxyucs</a>) from AntGroup</li>
@@ -15464,6 +15816,20 @@ first contribution:</p>
 <li>2026-06-29 Wen Huanzhi (<a href="https://github.com/Sia-Sheerland">Sia-Sheerland</a>)</li>
 <li>2026-08-04 Siyang Tang (<a href="https://github.com/Hastyshell">Hastyshell</a>) from Xiaohongshu</li>
 <li>2026-08-16 Charles xu (<a href="https://github.com/CharlesXu-HQ">CharlesXu-HQ</a>) from AntGroup</li>
+<li>2026-09-15 <a href="https://github.com/geerniman">geerniman</a> from Xidian University</li>
+<li>2026-09-23 <a href="https://github.com/seuclkzsd">seuclkzsd</a></li>
+<li>2026-10-14 guoquan (<a href="https://github.com/shenguoquan">shenguoquan</a>) from Alibaba</li>
+<li>2026-10-14 He Dong (<a href="https://github.com/wellkilo">wellkilo</a>) from Beijing Institute of Technology</li>
+<li>2026-10-15 Adheeb Ahmed (<a href="https://github.com/thlurte">thlurte</a>) from Tanderrum.ai</li>
+<li>2026-10-27 <a href="https://github.com/ykindred">ykindred</a></li>
+<li>2026-10-29 Nannan Wang (<a href="https://github.com/nw9663644-eng">nw9663644-eng</a>) from Southwest Minzu University</li>
+<li>2026-11-06 <a href="https://github.com/Lss-lmj">Lss-lmj</a></li>
+<li>2026-11-09 Zelong Fang (<a href="https://github.com/159753a52">159753a52</a>)</li>
+<li>2026-11-09 Fighting (<a href="https://github.com/Fightingzzy">Fightingzzy</a>)</li>
+<li>2026-11-11 <a href="https://github.com/binggozju">binggozju</a></li>
+<li>2026-11-20 MK (<a href="https://github.com/XiaoZhijiayou">XiaoZhijiayou</a>) from AntGroup</li>
+<li>2026-11-24 <a href="https://github.com/Meliodas-011">Meliodas-011</a></li>
+<li>2026-11-26 uranox (<a href="https://github.com/Utopia-V">Utopia-V</a>)</li>
 </ul>
 
                     </main>

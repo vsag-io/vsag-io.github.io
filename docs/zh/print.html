@@ -166,7 +166,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-be17c006.js";
+            window.path_to_searchindex_js = "searchindex-32794163.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-35b608f1.js"></script>
@@ -725,6 +725,9 @@ false；true 也不是所有执行路径均已插桩的证明。请结合支持�
 </ul>
 <p>扩展字段是否存在取决于索引和搜索路径。应用通过 <code>SearchResultMetrics::Extensions()</code> 返回的 const map
 读取，并在读取前检查字段。基线字段名是保留名称；只有内部 collector 可以增加扩展，且会拒绝重名字段。</p>
+<p>HGraph 在查询的图遍历运行了<a href="#基于距离比的早停">基于距离比的早停</a>时，在统计中增加
+<code>early_stop_count</code>（<code>uint32_t</code>）：被规则提前结束的搜索数，0 表示规则运行了但没有结束任何搜索。
+未设置规则、因 <code>ef_search</code> 太接近 <code>k</code> 被跳过，或查询由 MCI、混合遍历或暴力扫描路径回答时，不返回这个字段。</p>
 <h2 id="兼容性"><a class="header" href="#兼容性">兼容性</a></h2>
 <ul>
 <li>已有 <code>GetStatistics()</code> 和 <code>GetStatistics(keys)</code> API 保持可用；</li>
@@ -1064,7 +1067,7 @@ new_index.load("index.bin")
 <tr><td><code>get_memory_usage()</code></td><td><code>int</code></td><td>索引占用的内存字节数。</td></tr>
 <tr><td><code>check_id_exist(id)</code></td><td><code>bool</code></td><td>指定 ID 当前是否存在。</td></tr>
 <tr><td><code>get_min_max_id()</code></td><td><code>(min_id, max_id)</code></td><td>操作失败时返回 <code>(-1, -1)</code>。</td></tr>
-<tr><td><code>calc_distances_by_id(query, ids)</code>（旧别名 <code>cal_distance_by_id</code>）</td><td><code>numpy.ndarray</code></td><td>每个 ID 一个 float32 距离，缺失 ID 为 <code>-1</code>。</td></tr>
+<tr><td><code>calc_distances_by_id(query, ids)</code>（旧别名 <code>cal_distance_by_id</code>）</td><td><code>numpy.ndarray</code></td><td>每个 ID 一个 float32 距离；缺失或已删除的 ID 为 <code>NaN</code>，可用 <code>numpy.isnan</code> 判断。</td></tr>
 </tbody>
 </table>
 </div>
@@ -1131,8 +1134,8 @@ JSON 字段传递；C++ 新增的索引类型、量化方式和距离度量会�
 <h2 id="nodejs-对应接口"><a class="header" href="#nodejs-对应接口">Node.js 对应接口</a></h2>
 <p>Node.js 的 <code>calcDistancesById(query, ids)</code> 和旧别名 <code>calDistanceById(query, ids)</code> 返回一维
 <code>Float32Array</code>。query 必须为 <code>Float32Array</code>，ID 必须为 <code>BigInt64Array</code>，其他数组类型抛出 <code>TypeError</code>；
-实际 query 长度通过 C++ Dataset API 校验，底层操作失败时抛出包含 C++ 信息的 <code>Error</code>。缺失 ID 仍返回
-<code>-1</code>，不属于操作失败。</p>
+实际 query 长度通过 C++ Dataset API 校验，底层操作失败时抛出包含 C++ 信息的 <code>Error</code>。缺失或已删除的
+ID 返回 <code>NaN</code> 距离（可用 <code>Number.isNaN</code> 判断），不属于操作失败。</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="索引"><a class="header" href="#索引">索引</a></h1>
 <p>VSAG 提供了一系列索引实现，它们共享同一套构建式 API、同一种序列化格式、同一组操作
@@ -1516,8 +1519,9 @@ auto result = index-&gt;KnnSearch(
 <tr><td><code>saq_segment_count</code></td><td>int</td><td><code>0</code></td><td>SAQ 分段数；<code>0</code> 表示动态选择边界</td></tr>
 <tr><td><code>saq_random_rotation</code></td><td>bool</td><td><code>true</code></td><td>在每个 SAQ 分段内使用独立正交旋转</td></tr>
 <tr><td><code>rabitq_fused_datacell</code></td><td>bool</td><td><code>false</code></td><td>将底层 HGraph 节点与 RaBitQ split 编码融合到一条内存记录中；要求 L2/IP、flat 内存图、x 在 <code>[1, 4]</code> 的 RaBitQ x+y split 编码，并满足 <a href="#rabitq-xy-split">RaBitQ x+y split</a> 中的其他约束</td></tr>
+<tr><td><code>rabitq_fused_layout</code></td><td>string</td><td><code>inline</code></td><td>启用 fused RaBitQ 后，选择 <code>external_supplement</code> 可将 64 槽底层图和 filter 留在内存，把 supplement 独立存储并用于 KNN 批量精排。</td></tr>
 <tr><td><code>train_sample_count</code></td><td>int</td><td><code>65536</code></td><td>量化器训练的最大采样向量数；显式配置时最小为 <code>512</code></td></tr>
-<tr><td><code>build_thread_count</code></td><td>int</td><td><code>100</code></td><td>构建阶段并发线程数</td></tr>
+<tr><td><code>build_thread_count</code></td><td>int</td><td><code>100</code></td><td>构建阶段并发线程数。设为 <code>1</code> 时，<code>Add</code> 和 NSW 图的 <code>Build</code> 逐条插入向量，即使索引持有 <code>Resource</code> 提供的线程池</td></tr>
 <tr><td><code>support_duplicate</code></td><td>bool</td><td><code>false</code></td><td>合并重复向量的图节点，并保留各自的标签</td></tr>
 <tr><td><code>deduplicate_storage</code></td><td>bool</td><td><code>false</code></td><td>让重复向量共享存储；需同时设置 <code>support_duplicate: true</code></td></tr>
 <tr><td><code>duplicate_distance_threshold</code></td><td>float</td><td><code>0.0</code></td><td>重复判定距离阈值。大于 <code>0</code> 时按最近候选的距离判重；等于 <code>0</code> 时先比较最近候选的编码，不匹配则继续检查构建搜索返回的其余候选，直到找到匹配</td></tr>
@@ -1544,7 +1548,7 @@ auto result = index-&gt;KnnSearch(
 <tr><td><code>graph_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td><code>graph_io_type</code> 为磁盘后端时使用的文件路径</td></tr>
 <tr><td><code>raw_vector_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>保留原始向量（<code>store_raw_vector: true</code>）的存储后端</td></tr>
 <tr><td><code>raw_vector_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td><code>raw_vector_io_type</code> 为磁盘后端时使用的文件路径</td></tr>
-<tr><td><code>base_supplement_io_type</code></td><td>string</td><td>未设置</td><td>RaBitQ split 补充码的 IO 后端。仅在 split base 编码下有意义：split datacell 允许两半使用同一后端（<code>block_memory_io</code>、<code>memory_io</code>、<code>buffer_io</code>、<code>async_io</code>、<code>mmap_io</code>；<code>uring_io</code> 始终不支持），或使用「base <code>block_memory_io</code> + supplement <code>async_io</code>」的混合组合（无 libaio 时回退为 <code>buffer_io</code>）。启用 <code>rabitq_fused_datacell</code> 时两半都只能是 <code>block_memory_io</code> / <code>memory_io</code></td></tr>
+<tr><td><code>base_supplement_io_type</code></td><td>string</td><td>未设置</td><td>RaBitQ split 补充码的 IO 后端。仅在 split base 编码下有意义：split datacell 允许两半使用同一后端（<code>block_memory_io</code>、<code>memory_io</code>、<code>buffer_io</code>、<code>async_io</code>、<code>mmap_io</code>；<code>uring_io</code> 始终不支持），或使用「base <code>block_memory_io</code> + supplement <code>async_io</code>」的混合组合（无 libaio 时回退为 <code>buffer_io</code>）。内联 fused 要求两段码均在内存。外置 fused supplement 也支持上述混合磁盘组合。</td></tr>
 <tr><td><code>base_supplement_file_path</code></td><td>string</td><td>派生</td><td>split 补充后端的文件路径；默认在 base 路径后加 <code>_supplement</code> 后缀</td></tr>
 <tr><td><code>precise_user_defined_io</code></td><td>string</td><td>未设置</td><td>已注册的自定义 IO 类名。仅在 <code>precise_io_type: "user_defined_io"</code> 时需要，该组合还要求 <code>use_reorder: true</code>、精排 <code>fp32</code>、base 为 <code>sq8</code>，且 base 与图存储均为 <code>block_memory_io</code></td></tr>
 <tr><td><code>base_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>为 base 编码开启块读缓存。仅对块式磁盘后端有意义</td></tr>
@@ -1616,10 +1620,16 @@ PiPNN，并通过查询验证每一份生成的图。</p>
 <p>同时设置 <code>support_duplicate: true</code> 和 <code>deduplicate_storage: true</code> 后，重复向量会共享
 同一个物理编码槽位，但仍保留各自的标签。该选项支持使用 <code>graph_type: "nsw"</code> 或 <code>"pipnn"</code> 的
 稠密向量 HGraph 索引；<code>graph_type: "odescent"</code> 不支持。</p>
-<p>PiPNN 初始 <code>Build</code> 按 FP32 原始输入行的字节相等关系分组，每个代表向量只编码一次，
-各 label 的属性和 extra_info 仍独立保存，也可同时启用动态 alpha。
-<code>duplicate_distance_threshold</code> 不参与 PiPNN 批量分组；后续增量 <code>Add</code> 沿用现有的
-距离阈值或编码判重规则。量化器仍使用原有训练样本进行训练。</p>
+<p>启用 <code>support_duplicate: true</code> 时，PiPNN 初始 <code>Build</code> 会合并原始输入字节完全相同的向量。
+使用 L2（<code>l2</code>）且 <code>duplicate_distance_threshold</code> 为正时，还会合并同叶近重复点：在共享叶子且
+<strong>平方 L2</strong> 距离不超过阈值的现有代表点中，选择内部 ID 最小的一个。分组是贪心且非传递的：组内
+成员不能将超出代表点距离阈值的其他点拉进组。始终不同叶的近邻可能漏判。阈值为零或使用非 L2
+度量时，初始 <code>Build</code> 仍仅按输入字节分组。后续增量 <code>Add</code> 沿用现有规则，包括非 L2 度量下
+正阈值仍按距离判重。</p>
+<p>L2 下使用正阈值会在构图前增加一次候选扫描。同叶点较多时，如果阈值较宽或第一维的差异较小，
+需要验证的候选点对会增多，可能延长构建时间。</p>
+<p>各标签、属性和 extra_info 仍独立保存。近重复点可能复用代表点的距离，包括范围检索的边界。
+开启存储去重后，每个代表点只编码一次，不再保存成员自己的编码；量化器仍使用原有训练样本。</p>
 <p>启用存储去重后，暂不支持以下操作和配置：</p>
 <ul>
 <li>强制删除（<code>support_force_remove: true</code>）；</li>
@@ -1735,18 +1745,20 @@ base-&gt;NumElements(num_vectors)-&gt;Dim(dim)-&gt;Ids(ids)
 <tr><td><code>hops_limit</code></td><td>int</td><td>不限</td><td>beam search 在返回当前前沿前允许的最大跳数。取值 <strong>不大于</strong> <code>ef_search</code> 时不会生效：解析器会打印告警并恢复为不限，因此跳数上限只在大于 <code>ef_search</code> 时起作用。</td></tr>
 <tr><td><code>skip_ratio</code></td><td>float</td><td><code>0.2</code></td><td>过滤场景下的性能调优参数。控制跳过无效点的比例，取值范围 <code>[0.0, 1.0]</code>。<code>skip_ratio=0.2</code> 表示跳过 20% 的无效点，只检查 80% 的无效点。值越大性能越好但召回率可能越低。仅在带 filter 的搜索中生效。详见下文<a href="#过滤跳过策略skip_ratio-与-skip_strategy">过滤跳过策略</a>。</td></tr>
 <tr><td><code>skip_strategy</code></td><td>string</td><td><code>"deterministic_accumulative"</code></td><td>过滤跳过的策略。可选值：<code>"random"</code>（随机跳过）或 <code>"deterministic_accumulative"</code>（确定性累积跳过）。详见下文<a href="#过滤跳过策略skip_ratio-与-skip_strategy">过滤跳过策略</a>。</td></tr>
+<tr><td><code>early_stop</code></td><td>object</td><td>不设置（关闭）</td><td>基于距离比的早停：<code>{"type": "distance", "alpha": &lt;float&gt;}</code>。<code>alpha</code> 不小于 1，可省略，省略时按 <code>k</code> 取值。详见<a href="#基于距离比的早停">基于距离比的早停</a>。</td></tr>
 <tr><td><code>brute_force_threshold</code></td><td>float</td><td><code>0.0</code></td><td>选择率感知的暴搜回退开关。当取值 <code>&gt; 0</code> 且当前 filter 的 <code>ValidRatio()</code> 小于等于 <code>brute_force_threshold</code> 时，搜索会<strong>完全跳过图遍历</strong>，直接在通过过滤的 id 上用最佳精度的 flatten 编码做一次暴力扫描（细节见下一节）。取值范围 <code>[0.0, 1.0]</code>；默认 <code>0.0</code> 表示关闭，保持原有行为。</td></tr>
 <tr><td><code>rabitq_one_bit_search</code></td><td>bool</td><td><code>false</code></td><td>启用 RaBitQ filter/lower-bound 路径；对 x+y split 索引会使用全部 x 个 filter bits，详见 <a href="#rabitq-xy-split">RaBitQ x+y Split</a>。</td></tr>
+<tr><td><code>rabitq_rerank_candidates</code></td><td>integer</td><td>未设置</td><td>外置 supplement 完整评分数的可选硬上限，至少为 k。默认根据候选下界和当前第 k 名的完整距离决定何时停止精排。</td></tr>
 <tr><td><code>rabitq_error_rate</code></td><td>float</td><td>索引默认值</td><td>本次搜索使用的正数 lower-bound 误差倍率；调整它不需要重建 split 索引。</td></tr>
 <tr><td><code>enable_reorder</code></td><td>bool</td><td><code>true</code></td><td>是否用精排编码对粗排候选做重打分。设为 <code>false</code> 跳过精排，直接返回近似结果。需在 <code>index_param</code> 中设置 <code>use_reorder: true</code> 以存储精排所需的精确编码。</td></tr>
 <tr><td><code>factor</code></td><td>float</td><td><code>0.0</code></td><td>精排候选倍率。候选池初值为 <code>max(ef_search, topk)</code>；当 <code>&gt; 1.0</code> 时上限为 <code>min(max(ef_search, topk), floor(topk * factor))</code>，因此最终可能<strong>低于</strong> <code>ef_search</code>。默认 <code>0.0</code> 保持 <code>ef_search</code> 候选池。启用共轭图时最终候选池不低于其 look-at-<code>k</code> 下限。无法精排时不生效。</td></tr>
 <tr><td><code>parallelism</code></td><td>int</td><td><code>1</code></td><td>单次 HGraph 搜索的并行 worker 数。<code>&lt;= 0</code> 的值在解析时重置为 <code>1</code>；并行执行需要已配置的执行器，否则搜索回退为顺序执行。</td></tr>
 <tr><td><code>timeout_ms</code></td><td>int</td><td>不限</td><td>每次查询的墙上时间超时（毫秒）。计时器在路由完成后启动；超时后搜索返回当前前沿。仅尽最大努力——不会中断正在执行的距离计算批次。</td></tr>
 <tr><td><code>use_extra_info_filter</code></td><td>bool</td><td><code>false</code></td><td>从 extra-info 构造查询 filter，而非基于普通 label 成员关系。需在构建时配置对应 extra-info 列。</td></tr>
-<tr><td><code>use_conjugate_graph_search</code></td><td>bool</td><td><code>true</code></td><td>搜索增强阶段。当构建时 <code>use_conjugate_graph: true</code> 时，通过共轭图扩展结果以提升召回；设为 <code>false</code> 跳过。仅在已构建共轭图时生效。</td></tr>
+<tr><td><code>use_conjugate_graph_search</code></td><td>bool</td><td><code>true</code></td><td>搜索增强阶段。当构建时 <code>use_conjugate_graph: true</code> 时，通过共轭图扩展结果以提升召回；设为 <code>false</code> 跳过。仅在已构建共轭图时生效。如果 <code>external_supplement</code> 索引已建共轭图，查询时须设置 <code>use_conjugate_graph_search=false</code>，以保证完整码读取次数在精排预算内。</td></tr>
 <tr><td><code>use_mci</code></td><td>bool</td><td><code>true</code></td><td>遍历时使用已构建的 MCI 路由阶段。索引需启用 MCI，否则该开关无副作用</td></tr>
 <tr><td><code>use_hybrid_traversal</code></td><td>bool</td><td><code>false</code></td><td>将 MCI 路由与图遍历混合执行，而不是二选一</td></tr>
-<tr><td><code>search_no_lock</code></td><td>bool</td><td><code>false</code></td><td>跳过检索侧加锁。要求 <code>parallelism</code> 为 <code>1</code>，并由调用方保证查询期间不会并发修改或销毁索引</td></tr>
+<tr><td><code>search_no_lock</code></td><td>bool</td><td><code>false</code></td><td>跳过检索侧加锁。要求 <code>parallelism</code> 为 <code>1</code>，并由调用方保证查询期间不会并发修改或销毁索引。使用 <code>external_supplement</code> 时还须先调用 <code>SetImmutable()</code>。</td></tr>
 <tr><td><code>mci_packed_filter</code></td><td>bool</td><td><code>true</code></td><td>以打包的候选块为单位评估 MCI 过滤</td></tr>
 <tr><td><code>mci_batch_distance</code></td><td>bool</td><td><code>true</code></td><td>对一个候选批次批量计算 MCI 距离</td></tr>
 <tr><td><code>mci_activation_cap</code></td><td>uint32</td><td><code>0</code></td><td>单次查询激活的 MCI 团数量上限；<code>0</code> 表示不限</td></tr>
@@ -1766,6 +1778,44 @@ KNN 候选会被丢弃。它在解析 <code>hgraph</code> 对象之前由 <code>
 <pre><code class="language-cpp">auto result = index-&gt;KnnSearch(
     query, topk, R"({"hgraph": {"ef_search": 200}})").value();
 </code></pre>
+<h3 id="基于距离比的早停"><a class="header" href="#基于距离比的早停">基于距离比的早停</a></h3>
+<p>要让绝大多数查询都达到召回目标，固定的 <code>ef_search</code> 需要按其中较难的查询来设置。可选的 <code>early_stop</code> 配置让查询在剩余候选明显比已有结果远时提前结束，不必等到固定宽度的搜索自行终止。</p>
+<h4 id="开启方式"><a class="header" href="#开启方式">开启方式</a></h4>
+<p>保持原有的 <code>ef_search</code> 不变，在搜索参数的 <code>hgraph</code> 对象中加入 <code>early_stop</code>，并将 <code>type</code> 设为 <code>"distance"</code> 即可开启。最简单的写法省略 <code>alpha</code>，使用按 <code>k</code> 计算的默认值：</p>
+<pre><code class="language-json">{"hgraph":{"ef_search":600,"early_stop":{"type":"distance"}}}
+</code></pre>
+<p>也可以在 <code>early_stop</code> 中自行指定 <code>alpha</code>：</p>
+<pre><code class="language-json">{"hgraph":{"ef_search":600,"early_stop":{"type":"distance","alpha":1.1}}}
+</code></pre>
+<p><code>alpha</code> 必须有限且不小于 1；<code>early_stop</code> 中的其他键会报错。</p>
+<h4 id="预期效果"><a class="header" href="#预期效果">预期效果</a></h4>
+<p>开启早停后，搜索只会比原配置更早结束；在 FP32 基础编码、不重排且未启用共轭图时，单条查询的结果要么与原来相同，要么少命中一部分近邻。</p>
+<p>吞吐量的提升取决于省下的距离计算比例；当固定的 <code>ef_search</code> 远高于大多数查询所需时，这一比例会很大。在 10 个公开数据集上，将 <code>ef_search</code> 校准到使 99% 的校准查询达到召回目标，并按下文所述校准 <code>alpha</code> 后，其中 8 个数据集在至少两个召回目标下，1 或 8 个查询线程的 QPS 提升了至少 10%，而平均召回率损失不超过 0.5 个百分点；实测数据见 <a href="https://github.com/antgroup/vsag/pull/3149">#3149</a>。这一规则在用文本查询检索图像向量（COCO-T2I）时没有效果，在 SIFT 上也很少见效，且在 <code>ef_search</code> 接近 <code>k</code> 时收益很小。默认 <code>alpha</code> 省下的计算量远少于校准后的 <code>alpha</code>。</p>
+<p>最慢的那部分查询很少满足早停条件，所以 P99 延迟通常变化不大。不应指望它降低 P99 延迟。</p>
+<h4 id="alpha-的选取"><a class="header" href="#alpha-的选取"><code>alpha</code> 的选取</a></h4>
+<p>省略 <code>alpha</code> 时按 <code>k</code> 取值：<code>k = 10</code> 时为 <code>1.5</code>，<code>k &gt;= 100</code> 时为 <code>1.15</code>，两者之间按 <code>log10(k)</code> 线性变化，<code>k = 1</code> 时升到 <code>1.85</code>。<code>k</code> 越大，第 k 近距离越靠外，同一个比值结束得越晚，所以默认的 <code>alpha</code> 随 <code>k</code> 增大而减小。</p>
+<p>默认的 <code>alpha</code> 偏保守。在上述按 99% 校准的测量中，按配置单独校准的值在 <code>k = 10</code> 时为 1.06 到 1.52，<code>k = 100</code> 时为 1.02 到 1.21；多数低于默认值，能省下更多距离计算。如果希望在自身业务数据上校准 <code>alpha</code>，校准和检查应使用不同的查询，上述评测也是这样做的（见 #2941）：</p>
+<ol>
+<li>准备两组带真值、互不重复的查询，一组用于校准，一组用于检查。</li>
+<li>关闭早停，在对宽度的搜索中，找到使所需比例的校准查询达到召回目标的最小 <code>ef_search</code>。</li>
+<li>固定这个 <code>ef_search</code>，开启早停，在网格上尝试不同的 <code>alpha</code>。保留满足以下条件的值：该值以及网格上所有更大的值都仍能使所需比例的查询达标，并且平均召回损失加两倍标准误不超过容许值（上述测量取 0.5 个百分点）。从中取距离计算最少的一个，通常就是其中最小的那个。</li>
+<li>在检查查询上检查召回、query coverage 和端到端耗时（或 QPS），确认达标。</li>
+</ol>
+<p>这样选出的 <code>alpha</code> 在新查询上是否依然达标，取决于校准查询的数量。有约 5000 条校准查询时（六个数据集），这样选出的 <code>alpha</code> 在全部配置上都通过。只有 398 到 1270 条校准查询时（DBpedia、Cohere、LAION），在固定宽度搜索通过的 15 个配置中有 3 个未通过；把 <code>alpha - 1</code> 放大 25% 作为余量后，这 3 个配置全部通过，15 个配置的平均距离计算节省比例由 38.6% 降为 27.9%。校准查询较少时，应加上这样的余量。</p>
+<p>在相同 <code>ef_search</code> 下，较大的 <code>alpha</code> 走的是同一条遍历、只是结束得更晚，所以在 FP32 基础编码、不重排且未启用共轭图时不会返回更差的结果。使用量化基础编码时，规则比较的是遍历中的近似距离；启用重排或共轭图时，交给后一阶段的候选会不同。因此召回不一定随 <code>alpha</code> 单调变化，这几种设置下需要分别校准。</p>
+<h4 id="适用范围"><a class="header" href="#适用范围">适用范围</a></h4>
+<ul>
+<li><strong>支持</strong>：<code>l2</code> 或 <code>cosine</code> 的 KNN 搜索（基础量化类型不限）、重排（规则作用于遍历中的基础编码距离，之后重排阶段再对保留的候选重新计算距离）、共轭图搜索、<code>parallelism</code>、过滤、批量查询和并发请求。</li>
+<li><strong>不支持，设置后直接报错</strong>：内积度量（距离可能为负，比值没有意义；对归一化向量，<code>cosine</code> 给出相同的排序）、自定义距离、范围搜索、迭代器搜索、搜索会话和融合的 RaBitQ 拆分存储。</li>
+<li><strong>不受影响</strong>：由 MCI、混合遍历或暴力扫描路径回答查询时，规则不运行，搜索照常进行。</li>
+</ul>
+<p>当搜索宽度（<code>ef_search</code>，小于 <code>k</code> 时按 <code>k</code> 计）不超过 <code>k</code> 的 1.25 倍时，规则也不生效：搜索按未设置 <code>early_stop</code> 的方式进行，索引在第一次遇到这种情况时打印一条警告。这时规则很少能提前结束搜索，却仍要维护自己的前 k 个结果。</p>
+<h4 id="运行情况的确认"><a class="header" href="#运行情况的确认">运行情况的确认</a></h4>
+<p>运行了规则的搜索会在统计中返回 <code>early_stop_count</code>：单条查询被规则提前结束为 <code>1</code>，否则为 <code>0</code>；批量请求返回被规则提前结束的查询数。规则没有运行时（未设置、因接近 <code>k</code> 被跳过，或由图遍历以外的路径回答）不返回这个字段。在搜索推理报告中，被规则提前结束的搜索终止原因为 <code>distance_early_stop</code>。</p>
+<h4 id="判定规则"><a class="header" href="#判定规则">判定规则</a></h4>
+<p>结果数达到 <code>k</code> 后，如果最近的待展开候选的距离不小于当前第 k 近结果距离的 <code>alpha</code> 倍，搜索就会结束。候选准入和固定 <code>ef_search</code> 的正常终止条件不变，所以从未满足这个条件的查询，遍历路径和返回结果与不设置 <code>early_stop</code> 时相同；维护停止状态仍要花一些时间。设置了距离 <code>threshold</code> 时，仍在选出结果后再筛选，返回数量可能少于 <code>k</code>。</p>
+<p>比较使用 VSAG 的距离分数：<code>l2</code> 为平方距离，<code>cosine</code> 为 <code>1 - cosine</code>。对归一化向量，<code>1 - cosine</code> 等于平方 L2 距离的一半，所以同一个 <code>alpha</code> 对两种度量含义相同。</p>
+<p>该规则改编自 <a href="https://arxiv.org/html/2505.15636v1#A2">Distance Adaptive Beam Search 的 Algorithm 2</a>。这里保留了 VSAG 的固定宽度遍历和距离分数，论文针对度量空间和可导航图的理论保证不适用。</p>
 <h3 id="高选择性过滤下的暴搜回退brute_force_threshold"><a class="header" href="#高选择性过滤下的暴搜回退brute_force_threshold">高选择性过滤下的暴搜回退（<code>brute_force_threshold</code>）</a></h3>
 <p>图搜索在大多数候选都能通过过滤时是最优策略——图遍历能很快进入查询邻域。但是当
 过滤越来越严格（只有极少数向量能通过）时，beam 需要扩展非常多的节点才能凑够
@@ -1864,6 +1914,35 @@ auto result = index-&gt;KnnSearch(query, topk, params, my_filter).value();
 <code>ExportCache</code>/<code>ImportCache</code>、<code>persist_source_id</code> 与缓存命中率诊断。</p>
 <p>如果你的业务偏向粗粒度分桶（每次查询只扫部分桶）或严重受 SSD I/O 制约，建议先对比
 <a href="#ivf-1">IVF</a> 再决定是否选择 HGraph。</p>
+<h2 id="fgim-合并显式启用"><a class="header" href="#fgim-合并显式启用">FGIM 合并（显式启用）</a></h2>
+<p>在目标 HGraph 参数中设置 <code>merge_strategy: "fgim"</code>，即可通过现有
+<code>Index::Merge(vector&lt;MergeUnit&gt;)</code> 接口使用 FGIM。默认策略仍为 <code>"odescent"</code>。
+<code>fgim_refinement_iterations</code> 为非负整数，默认 4；设置为 0 时不执行 refinement。
+单独设置此参数仍使用默认的 <code>odescent</code> 策略；为其他策略提供此参数时，VSAG 会输出警告。
+持久 k-NNG 的度数上限 k 使用目标索引的 <code>max_degree</code>；CrossQuery 的 top-k
+和搜索宽度均为 <code>ceil(k / (源图数量 - 1))</code>。</p>
+<p>非空目标索引作为第一张源图，总共至少需要两张非空源图。源图须正常完成 Build，
+使用同维度 float32/L2/FP32 存储，且合并期间不得并发修改。
+第一版拒绝删除、重复向量跟踪/去重存储、conjugate graph、MCI、属性、
+extra information 和持久 source ID。请显式设置 <code>support_duplicate: false</code>
+及 <code>deduplicate_storage: false</code>。</p>
+<p>目标已有标签保持不变。每个 MergeUnit 回调仅对 external label 执行一次；
+空回调表示保持原标签。回调返回 false（过滤节点）或最终标签发生冲突时，
+会在修改目标数据前拒绝合并。源索引不会被修改。</p>
+<p>FGIM 依次构建 initial k-NNG、refinement、bottom 邻居选择及反向连接，
+再复用 HGraph 原有插入能力重建上层，不拼接旧上层。
+性能和召回率取决于数据与度数/迭代参数；此选项不保证加速比或全图连通。
+发布阶段发生内存分配或存储异常时，不提供事务回滚保证。</p>
+<p>FGIM 的迭代次数是工作预算，不保证达到收敛。Refinement 和 reconstruction
+各需要一个大小约为 <code>N * dimension * sizeof(float)</code> 字节的 FP32 向量工作缓冲；
+两个缓冲按阶段释放，总峰值还包括源索引和中间邻接表。目的图必须可写，
+只读的 <code>reader_io</code> 图存储会在修改目的数据前被拒绝。合并持有目的图结构锁期间，
+目的图查询通常会等待；扩容前后释放锁的间隙中，读者仍可访问原来已发布的有效索引。</p>
+<h3 id="pipnn-reservoir-缓存"><a class="header" href="#pipnn-reservoir-缓存">PiPNN reservoir 缓存</a></h3>
+<p><code>graph_type: "pipnn"</code> 可通过同一缓存 API 导出和导入带版本的 reservoir。
+通过 Source ID 和原始 FP32 内容指纹识别可复用行；不兼容、旧版快照以及重复组图走冷构建。
+Pyramid 按层级名称和节点路径隔离缓存。生命周期、兼容性、内存开销、近似质量和诊断字段见
+<a href="#pipnn-reservoir-缓存-2">PiPNN reservoir 缓存</a>。</p>
 <h2 id="相关文档"><a class="header" href="#相关文档">相关文档</a></h2>
 <ul>
 <li><a href="#创建索引">创建索引</a></li>
@@ -2971,7 +3050,7 @@ for (int64_t i = 0; i &lt; result_count; ++i) {
 </table>
 </div>
 <h3 id="index_param-下的字段"><a class="header" href="#index_param-下的字段"><code>index_param</code> 下的字段</a></h3>
-<p>下表列出全部 15 个 SIMQ 公开构建字段；<code>index_param</code> 下的其他键会被拒绝。</p>
+<p>下表列出全部 16 个 SIMQ 公开构建字段；<code>index_param</code> 下的其他键会被拒绝。</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -2984,6 +3063,7 @@ for (int64_t i = 0; i &lt; result_count; ++i) {
 <tr><td><code>base_cache_total_size</code></td><td>unsigned int</td><td><code>268435456</code>（256 MiB）</td><td>缓存字节预算，必须为非负整数；容量按 128 KiB 页向下取整，小于一页（含 <code>0</code>）时即使开启也不缓存。作用于文档编码 IO 实例，不是代表图缓存。</td></tr>
 <tr><td><code>quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>工厂支持的文档/图存储类型：<code>fp32</code>、<code>fp16</code>、<code>bf16</code>、<code>sq8_uniform</code>、<code>int8</code>；注意下方 <code>int8</code> 限制，不改变 FP32 输入要求。</td></tr>
 <tr><td><code>build_thread_count</code></td><td>unsigned int</td><td><code>1</code></td><td>共享解析器接受非负整数，SIMQ 无额外正数检查；建议使用 <code>&gt;= 1</code>。控制构建图、代表图与聚类工作，不是每次查询的并行度开关；聚类至少使用一个 worker。</td></tr>
+<tr><td><code>enable_build_centroid_updates</code></td><td>bool</td><td><code>false</code></td><td>在初次 Build 时支持并行插入 token，随插入更新簇中心，最终用簇均值构建代表图。默认使用固定种子中心聚类，为每个簇选择一个代表 token。</td></tr>
 <tr><td><code>init_cluster_ratio</code></td><td>float</td><td><code>0.2</code></td><td>范围 <code>(0, 1]</code>；初始种子 token 的采样比例。较小值通常产生更少、更大的分区。</td></tr>
 <tr><td><code>max_cluster_size</code></td><td>int</td><td><code>64</code></td><td>必须 <code>&gt; 1</code>；触发分区切分的 token 数阈值，不是文档数上限。</td></tr>
 <tr><td><code>split_start_idx</code></td><td>int</td><td><code>32</code></td><td>范围 <code>(1, max_cluster_size)</code>；溢出分区按距离排序后，新分区的起始位置。</td></tr>
@@ -3346,10 +3426,15 @@ auto result = index-&gt;KnnSearch(
 向量；除非构建时启用 <code>store_raw_vector</code>，否则依赖可解码向量的 Analyzer 指标会被标记为
 不可用。如果 embedding 模型没有针对前缀维度训练，截断可能显著降低召回率。</p>
 <h2 id="构建缓存"><a class="header" href="#构建缓存">构建缓存</a></h2>
-<p><code>ExportCache</code> 保存每个层级、每个节点的 NSW 图种子，<code>ImportCache</code> 可在后续 <code>Build</code> 中复用。缓存使用索引缓存 payload 格式，而非 streaming 索引序列化格式。需要复用缓存的索引通过 footer 序列化前应设置 <code>persist_source_id: true</code>，两次构建中的每个向量都须提供唯一的 <code>Dataset::SourceID</code> 和外部标签。缓存预热仅适用于 <code>graph_type: "nsw"</code>；ODescent、缺少 source ID、source ID 或标签重复时回退到普通冷构建（保留普通构建拒绝重复标签的行为）。<code>ef_construction</code> 不作为准入条件。输入 source ID 至少 80% 须与缓存重合。未命中成员按正常流程构建；single-layer root 命中成员执行出边修复，multi-layer 节点重建未缓存的 routing overlay。</p>
+<p><code>ExportCache</code> 保存每个层级、每个节点的 NSW 图种子，<code>ImportCache</code> 可在后续 <code>Build</code> 中复用。缓存使用索引缓存 payload 格式，而非 streaming 索引序列化格式。需要复用缓存的索引通过 footer 序列化前应设置 <code>persist_source_id: true</code>，两次构建中的每个向量都须提供唯一的 <code>Dataset::SourceID</code> 和外部标签。以下 NSW 缓存预热规则适用于 <code>graph_type: "nsw"</code>；ODescent、缺少 source ID、source ID 或标签重复时回退到普通冷构建（保留普通构建拒绝重复标签的行为）。<code>ef_construction</code> 不作为准入条件。输入 source ID 至少 80% 须与缓存重合。未命中成员按正常流程构建；single-layer root 命中成员执行出边修复，multi-layer 节点重建未缓存的 routing overlay。</p>
 <p>启用 <code>support_duplicate: true</code> 时，Pyramid 显式保存每个图的组成员及实际邻接行代表，而不是最小标签或内部 ID。预热构建重映射 SourceID，并验证当前图成员关系和构建编码等价性。代表缺失或迁移、组等价性变化、组缓存行不可用时，仅将受影响的组转为 miss，其他合法组仍可复用。仅删除别名不会使其组失效。编码新合并的组保守重建。按哈希组织的有序索引通过比较完整构建编码字节处理冲突，不将哈希相同视为向量相等。每图至少 80% 的成员关系须保持可复用；缺少组元数据（含旧缓存）或复用比例不足时，整个图回退冷构建。缺少有效缓存邻接的全相同向量图仍冷构建。先恢复代表邻接再关联别名，过滤指向失效组的边；别名只计入成员关系，不增加恢复边或路由条目。</p>
 <p>并发插入使用临时的图级精确编码代表登记表，仅在相应的准入分片锁内完成代表发布。登记表引用已有构建编码，不复制完整向量；加载索引后在需要时重建。启用 duplicate 的 NSW <code>Build</code> 在冷构建和预热修整结束后，既检查从每个底层图入口出发的正向可达性，也检查各代表返回该入口的可达性。必要时补充有界、按几何距离选择的连接，同时保护正向遍历树边并保持最大度数。这两项检查共同确保图内物理代表之间的强连通性，也适用于路由下降为不同查询选择的底层入口。返回路径检查采用 CSR 反向邻接结构，对于 R 个代表和 E 条边需要 O(R + E) 临时内存，逐图处理并释放。这是 Build 阶段的不变量，不保证任意后续 <code>Add</code> 操作后的连通性。有限搜索预算的近似查询仍可能漏召回整个向量组，不承诺通用的召回率或构建加速。 反序列化后，稀疏图的显式空邻接行仍保留物理代表身份。旧版稠密或压缩存储可能丢失孤立空重复组的历史代表身份；准入初始化优先保留可由邻接行、入边或路由观察到的代表，然后为仍不可观察的已持久化重复组规范化一个成员作为代表，而不改变组内标签。这不等于恢复历史代表身份，也不保证任意增量图的连通性。此一次性旧索引准入扫描需要 O(H + A + E) 遍历工作和 O(H) 访问标记内存，其中 H 为已存储 ID 的高水位，A 为访问的重复成员数，E 为遍历的边数；精确编码有序索引操作另计通常的比较开销。</p>
-<p>带重复组的缓存使用 Pyramid 专用版本化格式；新读取器兼容旧普通缓存，旧读取器不能读取新重复组 payload。不含组元数据的普通缓存保留旧格式。HGraph 缓存及索引序列化格式不变。<code>GetStats()</code> 区分向量、图成员关系的命中/未命中计数和恢复边数；图回退计为未命中，不计为已恢复组。</p>
+<p>带重复组的缓存使用 Pyramid 专用版本化格式；新读取器兼容旧普通缓存，旧读取器不能读取新重复组 payload。不含组元数据的普通缓存保留旧格式。旧版 NSW 缓存及索引序列化格式不变。<code>GetStats()</code> 区分向量、图成员关系的命中/未命中计数和恢复边数；图回退计为未命中，不计为已恢复组。</p>
+<h3 id="pipnn-reservoir-缓存-1"><a class="header" href="#pipnn-reservoir-缓存-1">PiPNN reservoir 缓存</a></h3>
+<p><code>graph_type: "pipnn"</code> 可通过同一缓存 API 导出和导入带版本的 reservoir。
+通过 Source ID 和原始 FP32 内容指纹识别可复用行；不兼容、旧版快照以及重复组图走冷构建。
+Pyramid 按层级名称和节点路径隔离缓存。生命周期、兼容性、内存开销、近似质量和诊断字段见
+<a href="#pipnn-reservoir-缓存-2">PiPNN reservoir 缓存</a>。</p>
 <h2 id="检索参数-5"><a class="header" href="#检索参数-5">检索参数</a></h2>
 <p>检索参数放在 <code>pyramid</code> 子对象下：</p>
 <div class="table-wrapper">
@@ -4859,6 +4944,10 @@ x + y &lt;= 8
 <p>如果不配置 <code>rabitq_bits_per_dim_precise</code>，HGraph、IVF 和 Pyramid 使用
 standard RaBitQ 路径，
 不会创建 split storage。</p>
+<h3 id="hgraph-外置-supplement-的融合布局"><a class="header" href="#hgraph-外置-supplement-的融合布局">HGraph 外置 supplement 的融合布局</a></h3>
+<p>建库时设置 <code>rabitq_fused_datacell=true</code>、<code>rabitq_fused_layout="external_supplement"</code>、<code>use_reorder=true</code> 和 <code>max_degree=64</code>。底层热记录按 64 字节对齐，依次存邻居数、64 个邻居 ID、cluster ID、外部 label、filter 和元数据。supplement 与其元数据组成独立定长记录，复用同一内部 ID。放盘时设置 <code>base_io_type="block_memory_io"</code>、<code>base_supplement_io_type="async_io"</code> 和专用 <code>base_supplement_file_path</code>。无 libaio 时使用缓冲文件 IO。</p>
+<p>向量 KNN 按 filter 估算距离遍历图，并额外保留下界优于遍历候选堆阈值的节点。候选按 ID 去重、按下界升序排列。先对前 k 个候选算完整距离，此后按批读取 supplement；当下一个下界无法改善当前第 k 名的完整距离时停止。遇到无效下界时回退为完整评分。1 位精排会重算高位内积，多位精排可复用有效的高位内积。默认不设固定精排数上限。可显式设置 <code>hgraph.rabitq_rerank_candidates</code> 限制每次查询的完整评分数，取值至少为 k，回退时同样生效。该布局要求启用精排，自动启用 filter 扫描，使用 fused 专用遍历循环。Range、iterator 和自定义距离搜索暂不支持。如果 <code>external_supplement</code> 索引已建共轭图，查询时须设置 <code>use_conjugate_graph_search=false</code>，以保证完整码读取次数在精排预算内。</p>
+<p>单次查询使用一个线程展开图，即使设置 <code>parallelism&gt;1</code> 也是如此。磁盘后端可以在一个批次中发起多个候选读取。启用标签过滤时同样走图扫描。该布局使用 <code>search_no_lock=true</code> 前须调用 <code>SetImmutable()</code> 并设置 <code>parallelism=1</code>。可变索引会拒绝无锁搜索，以免一次查询读到来自两次更新的 filter 和 supplement。</p>
 <h3 id="hgraph-融合内存布局"><a class="header" href="#hgraph-融合内存布局">HGraph 融合内存布局</a></h3>
 <p>仅对 HGraph，将 <code>rabitq_fused_datacell</code> 设为 <code>true</code> 后，底层节点的邻居、
 cluster id、label、x-bit code 和 y-bit supplement 会存入同一个 cache-line
@@ -4896,7 +4985,7 @@ label、filter code 和 supplement，record stride 仍向上对齐到 64-byte。
 <ul>
 <li><code>1 &lt;= x &lt;= 4</code>、<code>y &gt;= 1</code> 且 <code>x + y &lt;= 8</code>。</li>
 <li>metric 必须是 L2 或内积。</li>
-<li>graph、filter code 和 supplement code 必须全部使用内存 IO。</li>
+<li>内联布局的 graph、filter code 和 supplement code 全部使用内存 IO。</li>
 <li>必须关闭 MCI、<code>deduplicate_storage</code>、remove metadata、reverse edges 和 force remove。</li>
 <li>fused 不支持 PCA；请省略 <code>rabitq_pca_dim</code> 或将其设为 <code>0</code>。</li>
 <li>不支持旧版 v0.14 序列化格式。</li>
@@ -6701,7 +6790,7 @@ if (!results.has_value()) {
 <tr><td><code>topk</code></td><td>int</td><td>请求的 top k</td></tr>
 <tr><td><code>use_reorder</code></td><td>bool</td><td>是否启用了重排序</td></tr>
 <tr><td><code>filter_active</code></td><td>bool</td><td>是否启用了过滤器</td></tr>
-<tr><td><code>termination_reason</code></td><td>string</td><td>none, lower_bound_reached, hops_limit_reached, timeout</td></tr>
+<tr><td><code>termination_reason</code></td><td>string</td><td>none, lower_bound_reached, hops_limit_reached, timeout, distance_early_stop</td></tr>
 <tr><td><code>total_hops</code></td><td>int</td><td>总搜索跳数</td></tr>
 <tr><td><code>total_distance_computations</code></td><td>int</td><td>总距离计算次数</td></tr>
 <tr><td><code>available_diagnoses</code></td><td>[string]</td><td>引擎可产生的所有诊断类型</td></tr>
@@ -6732,6 +6821,8 @@ if (!results.has_value()) {
 优先于 <code>ef_too_small</code>。量化检查沿用 <code>近似距离 &gt; 1.5 * 真实距离</code> 的启发式，
 且仅在真实距离为正时适用；它不是与距离度量无关的误差界，也不能证明量化导致了
 未命中，尤其应谨慎解释可能为负的 IP 距离。</p>
+<p><code>termination_reason</code> 为 <code>distance_early_stop</code> 时，遍历是被 HGraph 的距离比早停结束的，
+它没有走到的期望目标会报告为 <code>not_reachable</code>。怀疑图结构之前，先调大 <code>alpha</code> 或去掉 <code>early_stop</code>。</p>
 <p>完整报告中的 <code>supports_range</code> 是布尔值，表示已注册的范围搜索归因支持，不代表索引是否提供
 RangeSearch API；未注册的索引类型返回 false。仅状态报告缺少该字段并不表示 false。</p>
 <p>对于范围搜索请求，HGraph 不会使用 <code>expected_labels_</code> 进行归因，<code>GetReasoning()</code>
@@ -7028,6 +7119,39 @@ Source ID 使用缓存邻居 warm-start；未匹配记录作为 cache miss 走�
 </ul>
 <p>API 签名见 <a href="#缓存构建加速">Index 缓存接口</a>，Source ID 字段见
 <a href="#dataset-1">Dataset</a>。</p>
+<h3 id="pipnn-reservoir-缓存-2"><a class="header" href="#pipnn-reservoir-缓存-2">PiPNN reservoir 缓存</a></h3>
+<p>HGraph 和 Pyramid 的 <code>graph_type: "pipnn"</code> 现在也支持 <code>ExportCache</code> / <code>ImportCache</code>。
+调用顺序与 NSW 相同：构建时提供非空且唯一的 <code>Dataset::SourceID</code>，导出缓存，
+在新的空索引中导入，再构建下一批快照。Pyramid 按层级名称及节点路径分别匹配缓存，路由层正常重建。</p>
+<p>PiPNN 导出带版本的 reservoir 快照，包含稳定 Source ID、原始 FP32 输入的 64 位指纹、
+候选 ID 和 BF16 距离键，以及最终邻接表和相应的源点距离键。输入顺序和数值标签可以变化。已删除或向量已变化的候选会被丢弃；
+新增、内容变化或剩余候选不足的行重新计算叶内邻居。可复用行跳过叶内 Top-K，
+缺失行通过矩形 GEMM 计算距离并更新两端候选。未受影响且仍有效的邻接表直接复用；变化行在固定 alpha 的剪枝证明成立时也可复用，其余行重新剪枝。
+旧 reservoir 只在收到新候选时按需装入，当前数据重新分区。
+这是近似增量构建，不保证图结构或 Recall 与冷构建相同，需要用业务数据实测 Recall 和 QPS。</p>
+<p>维度、距离类型、最大度数、随机投影签名和全部 PiPNN 策略参数必须一致。Source ID 缺失或不唯一、
+策略不兼容，以及不含 reservoir 的旧缓存，都会回退为 PiPNN 冷构建。每个图中实际可复用行不足 80% 时，该图也回退为冷构建。
+<code>support_duplicate: true</code> 的重复组图也走冷构建，本版本不导出其分组 reservoir。
+已有 fused 存储缓存接口限制继续适用。PiPNN 自适应剪枝在策略一致时可以复用 reservoir，
+由于阈值依赖候选数量，所有自适应行都重新剪枝。指纹用于检测意外内容变化，不提供对抗哈希碰撞的保证，缓存文件应与索引文件处于相同可信边界。</p>
+<p>快照在 <code>Build</code> 后保留于内存，额外空间与点数乘 <code>reservoir_size</code> 成正比。大型快照缓冲区使用索引传入的 allocator。
+<code>GetMemoryUsage()</code> 计入保留快照的容量，<code>GetMemoryUsageDetail()</code> 通过 <code>pipnn_build_cache</code>
+字段给出该分项，也包括 <code>ImportCache</code> 导入的快照。该分项统计快照对象、缓冲区容量及字符串堆容量，
+与 allocator 元数据和进程 RSS 的统计口径不同。</p>
+<p>导出的是最近一次 PiPNN 批量构建的快照，后续增删改不会重新生成 reservoir。
+普通索引序列化不会保留 reservoir，即使设置 <code>persist_source_id: true</code> 也应在构建后单独导出缓存。
+恢复后的索引如果没有 reservoir，只能导出旧图种子，PiPNN 会冷构建。
+仅包含 NSW 信息的缓存保留现有二进制编码；旧读取器不能读取新版 PiPNN payload。
+不支持的版本、非法偏移/候选以及截断文件会被拒绝，且不会覆盖此前已导入的有效缓存。</p>
+<p><code>GetStats()</code> 的 <code>build_cache_hit_nodes</code> 表示实际复用的行数，<code>build_cache_hit_rate</code> 为其比例。
+Pyramid 的 <code>build_cache_hit_memberships</code> 按子图分别计数，同一向量在多个图中复用时，
+节点总数只计一次；重新计算的图计入成员未命中。<code>build_cache_restored_edges</code> 统计直接恢复的图边，
+不包含 reservoir 候选；PiPNN 图行复用单独记录为 <code>pipnn_build.reused_graph_rows</code>，其中包含
+<code>pipnn_build.certificate_rows</code>。Pyramid 的这两个字段按子图计数。
+临时诊断对象 <code>pipnn_build.phase_seconds</code> 记录准备、缓存匹配、分区、叶内计算及合并、
+图写入和缓存生成的耗时，不包含索引训练、路由层和流 I/O。</p>
+<p>导入时，最终邻接中的每条边必须存在于对应的候选行，且距离键一致；自环和重复的最终邻接目标也会被拒绝，原缓存不会被无效导入替换。</p>
+<p>FP16/BF16 输入始终冷构建 PiPNN：指纹和 reservoir 仅覆盖 FP32 输入，半精度数据不会导入或导出缓存。</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="范围搜索"><a class="header" href="#范围搜索">范围搜索</a></h1>
 <p>除了 k-近邻搜索（<code>KnnSearch</code>），VSAG 还支持<strong>范围搜索</strong>（<code>RangeSearch</code>）：返回所有与查询向量距离
@@ -7166,20 +7290,44 @@ CalcDistancesById(const DatasetPtr&amp; query,
 </div>
 <p>SINDI immutable 存储也支持单 ID 和批量距离，包括反序列化后的索引。WARP/SIMQ 使用与搜索距离后端一致的多向量聚合，不经过粗排候选选择。普通 float 指针不能表示稀疏或多向量 query。</p>
 <p>N 行 query、每行 <code>count</code> 个候选 ID 时，必须按行优先提供 N × count 个 ID（<code>ids[q * count + j]</code>），不会隐式广播一份候选列表。新代码推荐使用 <code>CalcDistancesById</code>；<code>CalDistanceById</code> 保留为兼容别名。</p>
-<p>缺失 label 返回 <code>-1</code>，但有效内积距离也可能为负数（包括 <code>-1</code>）。top-k 根据 label 是否有效判断排序优先级，而不是根据距离的符号或数值判断。</p>
+<p>缺失 label 指索引中不存在或已被标记删除的 ID，在查询时判定。批量结果通过
+<code>Dataset::GetValids()</code> 返回的逐项有效性标记告知缺失项，其距离为 <code>NaN</code>。距离值不再是 <code>-1</code>，
+也不能用来判断 ID 是否缺失。top-k 根据 label 是否有效判断排序优先级，而不是根据距离的符号或数值判断。</p>
 <p>IVF PQFS 支持单 ID 和批量距离，复用整桶扫描所用的打包编码查表。单 ID 查询会读取所在的 32 向量数据包并取出对应结果，因此工作量可能高于标量量化的单 ID 查询，磁盘存储下尤其如此。</p>
 <p>PQFS 可用于 IVF 基础桶编码，但不能用于 flat 重排编码，因为该存储不维护 PQFS 数据包。非法 PQFS 重排配置会在创建索引时被拒绝；请选用 FP32 等受支持的精确量化类型。</p>
 <h3 id="返回值含义"><a class="header" href="#返回值含义">返回值含义</a></h3>
 <ul>
-<li>单 ID 重载返回 <code>float</code> 距离值。</li>
+<li>单 ID 重载返回 <code>float</code> 距离值。如果 ID 不存在或已被删除，所有索引类型都返回错误（<code>tl::unexpected</code>，
+<code>ErrorType::INVALID_ARGUMENT</code>），不再返回 <code>-1</code>。</li>
+<li>批量结果携带逐项有效性标记：由 <code>Dataset::Valids(const bool*)</code> 写入，通过公开的
+<code>const bool* Dataset::GetValids() const</code> 访问器读取。<code>GetValids()[i] == false</code> 表示该 ID 在查询时
+不存在（或已删除），对应距离为 <code>NaN</code>（<code>std::numeric_limits&lt;float&gt;::quiet_NaN()</code>）。判断 ID 是否缺失
+必须使用 <code>GetValids()</code>，不能依赖距离值。</li>
 <li><code>topk == -1</code> 时，裸指针批量重载返回一行 <code>count</code> 个距离；<code>DatasetPtr</code> 重载返回
-<code>NumElements()</code> 行、每行 <code>count</code> 个距离。两者都保持输入顺序，且不返回 ID。</li>
+<code>NumElements()</code> 行、每行 <code>count</code> 个距离。两者都保持输入顺序，且不返回 ID。<code>GetValids()</code> 每个请求的
+ID 对应一个标记，顺序与输入 ID 一致（多查询时为 row-major），因此该模式下标记数量等于
+<code>NumElements() * Dim()</code>。</li>
 <li><code>topk &gt; 0</code> 时，批量重载每个 query 返回按距离升序排列的最小 <code>min(topk, count)</code> 个
-距离，<code>GetIds()</code> 包含对应 ID。缺失 ID（距离为 <code>-1</code>）排在所有有效距离之后，不受有效距离的符号影响，仅在有效 ID
-不足时才出现在结果中。</li>
+距离，<code>GetIds()</code> 包含对应 ID。<code>GetValids()</code> 每个返回的距离对应一个标记，即每个 query 行
+<code>min(topk, count)</code> 个标记。
+缺失 ID 排在所有有效距离之后，不受有效距离的符号影响，仅在有效 ID 不足 <code>topk</code> 时才出现在结果中，
+其距离为 <code>NaN</code>、<code>Valids</code> 为 false。</li>
+<li>两种模式下 <code>GetValids()</code> 的条目数都与 <code>GetDistances()</code> 一致，即 <code>NumElements() * Dim()</code> 个；
+批量结果总是填充 <code>NumElements()</code>/<code>Dim()</code>。<code>topk &gt; 0</code> 时每行的标记数是截断后的
+<code>min(topk, count)</code>，而不是请求的 ID 数量。</li>
 <li>距离的语义由建索引时设置的 <code>metric_type</code>（IP / L2 / cosine）决定，参见
 <a href="#vsag-中的度量语义">度量语义</a>。</li>
 </ul>
+<h2 id="缺失-id-的处理"><a class="header" href="#缺失-id-的处理">缺失 ID 的处理</a></h2>
+<pre><code class="language-cpp">auto result = index-&gt;CalcDistancesById(query, ids, count).value();
+const float* dists = result-&gt;GetDistances();
+const bool* valids = result-&gt;GetValids();
+for (int64_t i = 0; i &lt; count; ++i) {
+    if (!valids[i]) { /* id not found or removed; dists[i] is NaN */ }
+}
+auto single = index-&gt;CalcDistanceById(query, missing_id);
+if (!single.has_value()) { /* single.error().type == vsag::ErrorType::INVALID_ARGUMENT */ }
+</code></pre>
 <h2 id="基本用法-1"><a class="header" href="#基本用法-1">基本用法</a></h2>
 <pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
@@ -7198,9 +7346,10 @@ std::vector&lt;int64_t&gt; ids = { 1, 2, 3, 4, 5 };
 auto result = index-&gt;CalcDistancesById(query_vector.data(), ids.data(), ids.size());
 if (result.has_value()) {
     const float* dists = result.value()-&gt;GetDistances();
-    for (size_t i = 0; i &lt; ids.size(); ++i) {
-        if (dists[i] == -1.0f) {
-            std::cout &lt;&lt; ids[i] &lt;&lt; " -&gt; 无效 ID" &lt;&lt; std::endl;
+    const bool* valids = result.value()-&gt;GetValids();
+    for (int64_t i = 0; i &lt; ids.size(); ++i) {
+        if (!valids[i]) {
+            std::cout &lt;&lt; ids[i] &lt;&lt; " -&gt; 无效 ID（距离为 NaN）" &lt;&lt; std::endl;
         } else {
             std::cout &lt;&lt; ids[i] &lt;&lt; " -&gt; " &lt;&lt; dists[i] &lt;&lt; std::endl;
         }
@@ -7238,8 +7387,9 @@ if (index-&gt;CheckFeature(vsag::SUPPORT_BATCH_CALC_DISTANCE_BY_ID)) {
 }
 </code></pre>
 <p><code>topk == -1</code> 时，<code>GetDim()</code> 等于 <code>count</code>，位置 <code>q * count + j</code> 对应输入 ID
-<code>ids[q * count + j]</code>。<code>topk</code> 为正数时，行跨度为 <code>GetDim()</code>；每行先放最近的有效候选，
-只有有效 ID 少于 <code>topk</code> 时才会在行尾保留无效 ID。</p>
+<code>ids[q * count + j]</code>。<code>topk</code> 为正数时，行跨度为 <code>GetDim()</code>，每行先放最近的有效候选，
+只有有效 ID 少于 <code>topk</code> 时才会在行尾保留无效 ID。两种模式下 <code>GetValids()</code> 的布局都与
+<code>GetDistances()</code> 一致；请逐项检查 <code>GetValids()</code> 而不是比较距离值，因为无效项的距离是 <code>NaN</code>。</p>
 <p>可运行的完整示例见
 <a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/306_feature_calculate_distance_by_id.cpp"><code>examples/cpp/306_feature_calculate_distance_by_id.cpp</code></a>。</p>
 <h2 id="稀疏向量-1"><a class="header" href="#稀疏向量-1">稀疏向量</a></h2>
@@ -7271,6 +7421,9 @@ auto d = index-&gt;CalcDistanceById(query, /*id=*/42);
 <ul>
 <li>稠密重载中，查询向量的维度必须与索引维度一致。</li>
 <li>批量重载存在默认实现：循环调用单 ID 接口；部分索引会重写以做批量优化。</li>
+<li>Python、Node.js 绑定只暴露批量接口（<code>calc_distances_by_id</code> / <code>calcDistancesById</code>），返回结果
+只有距离、没有有效性标记，因此缺失或已删除的 ID 表现为 <code>NaN</code> 距离（可用 <code>numpy.isnan</code> /
+<code>Number.isNaN</code> 判断），而不是抛出错误；错误只在参数非法（如 query 长度不匹配）或索引不支持时出现。</li>
 <li>与 VSAG 其他只读接口一样，这些方法可以与 <code>KnnSearch</code> 等只读操作并发调用。</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div>
@@ -8699,7 +8852,8 @@ auto r = index-&gt;CalcDistancesById(query_ds, ids, count, /*calculate_precise_d
 </code></pre>
 <p>裸指针重载返回一行 <code>count</code> 个距离。对于公布 <code>SUPPORT_BATCH_CALC_DISTANCE_BY_ID</code> 能力的
 索引，<code>DatasetPtr</code> 重载可以处理多个 query，此时候选 ID 和距离是
-<code>NumElements() * count</code> 的 row-major 矩阵。无效 ID 对应 <code>-1.0F</code>。传入正数 <code>topk</code>
+<code>NumElements() * count</code> 的 row-major 矩阵。缺失或已删除的 ID 对应 <code>NaN</code> 距离，同时 Dataset 的
+<code>Valids()</code> 中对应项为 <code>false</code>（<code>DatasetPtr</code> 重载会自动附带）。传入正数 <code>topk</code>
 时，每行会返回按距离排序的最近候选及其 ID。完整布局和支持矩阵见
 <a href="#按-id-计算距离">按 ID 计算距离</a>。</p>
 <h3 id="calculate_precise_distance-1"><a class="header" href="#calculate_precise_distance-1"><code>calculate_precise_distance</code></a></h3>
@@ -10463,10 +10617,10 @@ RangeSearch(const DatasetPtr&amp; query, float radius, const std::string&amp; pa
 <tr><th>方法</th><th>签名</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>CalcDistanceById</code></td><td><code>tl::expected&lt;float, Error&gt; CalcDistanceById(const float* vector, int64_t id, bool calculate_precise_distance = true) const</code></td><td>稠密查询到已存向量 <code>id</code> 的距离。</td></tr>
-<tr><td><code>CalcDistanceById</code></td><td><code>tl::expected&lt;float, Error&gt; CalcDistanceById(const DatasetPtr&amp; vector, int64_t id, bool calculate_precise_distance = true) const</code></td><td>同上，接收 <code>DatasetPtr</code>（适用于 SINDI 等稀疏索引）。</td></tr>
-<tr><td><code>CalcDistancesById</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; CalcDistancesById(const float* query, const int64_t* ids, int64_t count, bool calculate_precise_distance = true, int64_t topk = -1) const</code></td><td>规范的批量版本；<code>topk &gt; 0</code> 时返回按距离升序排列的最小距离及对应 ID，缺失 ID 排在最后（有效距离也可能是负数）。</td></tr>
-<tr><td><code>CalcDistancesById</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; CalcDistancesById(const DatasetPtr&amp; query, const int64_t* ids, int64_t count, bool calculate_precise_distance = true, int64_t topk = -1) const</code></td><td>规范的 <code>DatasetPtr</code> 查询批量版本。<code>query-&gt;GetNumElements() &gt; 1</code> 时索引需声明 <code>SUPPORT_BATCH_CALC_DISTANCE_BY_ID</code>；<code>ids</code> 包含 <code>NumElements * count</code> 个 row-major 条目。<code>topk &gt; 0</code> 时每个 query 返回 <code>min(topk, count)</code> 个排序距离及对应 ID。</td></tr>
+<tr><td><code>CalcDistanceById</code></td><td><code>tl::expected&lt;float, Error&gt; CalcDistanceById(const float* vector, int64_t id, bool calculate_precise_distance = true) const</code></td><td>稠密查询到已存向量 <code>id</code> 的距离。<code>id</code> 不存在或已删除时返回 <code>INVALID_ARGUMENT</code> 错误（不再返回 <code>-1</code>）。</td></tr>
+<tr><td><code>CalcDistanceById</code></td><td><code>tl::expected&lt;float, Error&gt; CalcDistanceById(const DatasetPtr&amp; vector, int64_t id, bool calculate_precise_distance = true) const</code></td><td>同上，接收 <code>DatasetPtr</code>（适用于 SINDI 等稀疏索引）。<code>id</code> 不存在或已删除时同样返回 <code>INVALID_ARGUMENT</code>。</td></tr>
+<tr><td><code>CalcDistancesById</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; CalcDistancesById(const float* query, const int64_t* ids, int64_t count, bool calculate_precise_distance = true, int64_t topk = -1) const</code></td><td>规范的批量版本；<code>topk &gt; 0</code> 时返回按距离升序排列的最小距离及对应 ID，缺失 ID 排在最后。缺失 ID 的距离为 <code>NaN</code>，且 <code>GetValids()[i] == false</code>。</td></tr>
+<tr><td><code>CalcDistancesById</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; CalcDistancesById(const DatasetPtr&amp; query, const int64_t* ids, int64_t count, bool calculate_precise_distance = true, int64_t topk = -1) const</code></td><td>规范的 <code>DatasetPtr</code> 查询批量版本。<code>query-&gt;GetNumElements() &gt; 1</code> 时索引需声明 <code>SUPPORT_BATCH_CALC_DISTANCE_BY_ID</code>；<code>ids</code> 包含 <code>NumElements * count</code> 个 row-major 条目。<code>topk &gt; 0</code> 时每个 query 返回 <code>min(topk, count)</code> 个排序距离及对应 ID。缺失 ID 的距离为 <code>NaN</code>，且 <code>GetValids()[i] == false</code>。</td></tr>
 <tr><td><code>CalDistanceById</code></td><td>与 <code>CalcDistancesById</code> 相同的签名</td><td>已弃用的公共转发别名，调用正式虚函数 <code>CalcDistancesById</code>；新实现应覆盖正式名称。参见<a href="#按-id-计算距离">实现迁移说明</a>。</td></tr>
 </tbody>
 </table>
@@ -10474,6 +10628,13 @@ RangeSearch(const DatasetPtr&amp; query, float radius, const std::string&amp; pa
 <p><code>calculate_precise_distance = true</code> 时可能会加载全精度向量（可能来自磁盘）而非量化编码。见
 <a href="#按-id-计算距离">按 ID 计算距离</a> 与
 <code>examples/cpp/306_feature_calculate_distance_by_id.cpp</code>。</p>
+<p>批量结果在返回的 <code>Dataset</code> 上带有逐项有效性标记：通过 <code>Dataset::Valids(const bool*)</code> 写入，
+通过 <code>const bool* Dataset::GetValids() const</code> 读取。标记为 <code>false</code> 表示该 ID 在查询时不存在或已删除，
+其距离为 <code>NaN</code>（<code>std::numeric_limits&lt;float&gt;::quiet_NaN()</code>）。标记数量与
+<code>GetDistances()</code> 的条目数一致：<code>topk == -1</code> 时每个请求的 ID 一个标记，顺序与输入 ID 一致
+（多查询为 row-major）；<code>topk &gt; 0</code> 时每个 query 行 <code>min(topk, count)</code> 个标记，与输出顺序对齐。
+批量结果总是填充 <code>NumElements()</code>/<code>Dim()</code>，因此标记数量始终为 <code>NumElements() * Dim()</code>。
+调用方必须使用该标记而不是距离值来判断 ID 是否缺失。</p>
 <h2 id="共轭图增强"><a class="header" href="#共轭图增强">共轭图增强</a></h2>
 <div class="table-wrapper">
 <table>
@@ -10637,6 +10798,7 @@ DatasetPtr DeepCopy(Allocator* allocator = nullptr) const;  // 独立副本
 <tr><td><code>Dim(int64_t)</code></td><td><code>GetDim()</code></td><td><code>int64_t</code></td><td>稠密向量维度。</td></tr>
 <tr><td><code>Ids(const int64_t*)</code></td><td><code>GetIds()</code></td><td><code>const int64_t*</code></td><td>逐元素 id（长度为 <code>NumElements</code>）。</td></tr>
 <tr><td><code>Distances(const float*)</code></td><td><code>GetDistances()</code></td><td><code>const float*</code></td><td>距离（搜索输出；长度取决于 <code>k</code>/命中数）。</td></tr>
+<tr><td><code>Valids(const bool*)</code></td><td><code>GetValids()</code></td><td><code>const bool*</code></td><td>逐距离的有效标记（长度与 <code>Distances</code> 相同）。由 <code>CalcDistancesById</code> 设置；<code>false</code> 表示请求的 ID 不存在或已被删除，对应距离为 NaN。未设置时为 <code>nullptr</code>。</td></tr>
 </tbody>
 </table>
 </div>
@@ -11967,8 +12129,9 @@ cmake --build build-release -j
     --topk 10
 </code></pre>
 <p>常用参数还包括 <code>--search_mode</code>（<code>knn</code> / <code>range</code> / <code>knn_filter</code> / <code>range_filter</code>）、
-<code>--search-query-count</code>、<code>--delete-index-after-search</code>，以及一系列用于关闭单项指标的
-<code>--disable_*</code> 开关。参考模板 <code>tools/eval/eval_template.yaml</code> 展示了完整的 YAML 结构。</p>
+<code>--search-query-count</code>、<code>--recall_target</code>、<code>--delete-index-after-search</code>，以及一系列用于
+关闭单项指标的 <code>--disable_*</code> 开关。参考模板 <code>tools/eval/eval_template.yaml</code> 展示了完整的
+YAML 结构。</p>
 <h3 id="2-配置文件模式适合批量对比"><a class="header" href="#2-配置文件模式适合批量对比">2. 配置文件模式（适合批量对比）</a></h3>
 <p>YAML 文件作为位置参数直接传入（不需要 <code>--config</code> 标志）：</p>
 <pre><code class="language-bash">./build-release/tools/eval/eval_performance my_eval.yaml
@@ -11995,15 +12158,36 @@ eval_case1:
   search_params: '{"hgraph":{"ef_search":60}}'
   index_path: /tmp/vsag_eval/hgraph_fp32
   topk: 10
+  recall_target: 0.9
 </code></pre>
 <p>注意：<code>global.exporters</code> 下每一项都是<strong>具名</strong>的导出器（即 YAML map），并不是数组。</p>
 <h2 id="支持的评估维度"><a class="header" href="#支持的评估维度">支持的评估维度</a></h2>
 <ul>
 <li><strong>效率</strong>：QPS、TPS</li>
-<li><strong>效果</strong>：平均召回率、分位召回率（P0/P10/P50/P90…）</li>
+<li><strong>效果</strong>：平均召回率、分位召回率（P0/P10/P50/P90…）与可选的单查询召回覆盖率</li>
 <li><strong>延迟</strong>：平均延迟、P50/P95/P99 延迟</li>
 <li><strong>资源</strong>：峰值内存占用</li>
 </ul>
+<h3 id="单查询召回覆盖率"><a class="header" href="#单查询召回覆盖率">单查询召回覆盖率</a></h3>
+<p>通过可选的 YAML 字段 <code>recall_target</code> 或 CLI 参数 <code>--recall_target</code> 设置 <code>[0, 1]</code> 范围内
+的有限数值。工具会输出单次 <code>recall@k</code> 达到目标的查询执行占比。</p>
+<p><code>recall_target</code> 仅支持当前能够产生逐查询 <code>recall@k</code> 的 <code>knn</code> 与 <code>knn_filter</code> 搜索模式；
+与 <code>range</code> 或 <code>range_filter</code> 组合时会拒绝该配置。</p>
+<p>当 <code>topk: k</code> 时，目标 <code>R</code> 要求单次查询至少有 <code>ceil(R * k)</code> 个正确结果。单查询结果沿用
+当前评估所选的基于距离或基于 ID 的 recall 语义。<code>query_count</code> 统计 recall monitor 阶段的
+查询执行次数；当 <code>search_query_count</code> 大于数据集查询数时，重复执行也会计入，因此它不是
+去重后的 query ID 数量。</p>
+<p>JSON 导出会新增以下对象：</p>
+<pre><code class="language-json">{
+  "query_coverage": {
+    "recall_target": 0.9,
+    "reached_queries": 950,
+    "query_count": 1000,
+    "rate": 0.95
+  }
+}
+</code></pre>
+<p>未配置 target 时不会输出 <code>query_coverage</code>，原有输出保持不变。</p>
 <h3 id="搜索指标计量语义"><a class="header" href="#搜索指标计量语义">搜索指标计量语义</a></h3>
 <ul>
 <li><strong>延迟</strong>是每次被测 <code>Index::KnnSearch</code> 调用的墙钟耗时，使用单调时钟
@@ -12047,11 +12231,67 @@ eval_case1:
 <h2 id="数据集"><a class="header" href="#数据集">数据集</a></h2>
 <p>可使用 <a href="https://github.com/erikbern/ann-benchmarks">ann-benchmarks</a> 提供的 HDF5 格式数据集
 （如 <code>sift-128-euclidean.hdf5</code>、<code>gist-960-euclidean.hdf5</code>）。</p>
+<h2 id="准备校准与验证输入"><a class="header" href="#准备校准与验证输入">准备校准与验证输入</a></h2>
+<p><code>tools/eval/prepare_query_split.py</code> 用于准备参数校准和独立查询验证所需的输入。
+它支持<a href="#hdf5-数据集格式">数据集格式</a>中不带过滤条件的稠密 HDF5：向量为 float32 或 int8，
+包含 <code>train</code>、<code>test</code>、<code>neighbors</code> 和 <code>distances</code> 四个数据集。
+与 <code>eval_performance</code> 一致，<code>neighbors</code> 可以使用任意整数类型存储（如 ann-benchmarks 文件中的 int32），
+但每个 ID 都必须是 <code>train</code> 中的有效行号。稀疏、多向量及带过滤字段的数据集会被拒绝。</p>
+<p>在运行工具的 Python 环境中安装 NumPy 和 h5py，再指定两个子集使用的原始查询行号。例如：</p>
+<pre><code class="language-bash">python3 -m pip install numpy h5py
+cat &gt; query_rows.json &lt;&lt;'JSON'
+{
+  "calibration": [0, 2, 4],
+  "validation": [1, 3, 5]
+}
+JSON
+python3 tools/eval/prepare_query_split.py \
+  /path/to/sift-128-euclidean.hdf5 query_rows.json /tmp/sift-query-split
+</code></pre>
+<p>实际使用时应选择能代表工作负载的查询，上面的短列表只演示输入格式。两个列表均须非空。
+工具拒绝重复行号及跨组的相同查询向量；查询比较采用精确向量值，正零与负零视为相同。
+同一组内不同原始行上的相同向量保留其行权重，未列出的查询行不进入输出。</p>
+<p>新输出目录包含 <code>calibration.hdf5</code>、<code>validation.hdf5</code>，以及记录源文件路径和行号映射的
+<code>query_rows.json</code>。查询向量与对应真值按指定顺序复制，保留类型和属性。两个 HDF5 文件
+通过相对外部链接引用原文件的 <code>/train</code>，保留库向量行号且不重复复制库向量。
+源文件应保持不变，移动时保留这些文件的相对位置。工具不会覆盖已有输出目录。</p>
+<p>选参时将 <code>calibration.hdf5</code> 作为 <code>datapath</code>，冻结参数后再使用 <code>validation.hdf5</code> 验证。
+使用原库向量构建的索引可以供两个文件复用。</p>
+<h2 id="python-使用pyvsageval"><a class="header" href="#python-使用pyvsageval">Python 使用（<code>pyvsag.eval</code>）</a></h2>
+<p>同一套测量内核也可以通过 <code>pyvsag</code> 在 Python 中使用。HDF5 与 YAML 支持为可选依赖：</p>
+<pre><code class="language-bash">pip install "pyvsag[eval]"   # 额外安装 h5py 与 pyyaml
+</code></pre>
+<h3 id="编程接口"><a class="header" href="#编程接口">编程接口</a></h3>
+<pre><code class="language-python">import pyvsag
+from pyvsag.eval import EvalDataset, evaluate_build, evaluate_search, num_threads_building
+
+dataset = EvalDataset.from_hdf5("sift-128-euclidean.hdf5")      # 或 EvalDataset.from_arrays(...)
+with num_threads_building(4):                                    # 需在创建索引之前设置
+    index = pyvsag.Index("hgraph", build_param_json)
+    build = evaluate_build(index, dataset)
+search = evaluate_search(index, dataset, top_k=10, search_param=search_param_json)
+print(search["qps"], search["recall_avg"])
+</code></pre>
+<p><code>evaluate_build</code> / <code>evaluate_search</code> 返回的字典与 <code>eval_performance</code> 输出的 JSON 一致。数据集缺少
+ground truth 时，可用 <code>EvalDataset.with_ground_truth(k)</code> 通过 numpy 计算精确近邻。</p>
+<h3 id="命令行与-yaml-任务"><a class="header" href="#命令行与-yaml-任务">命令行与 YAML 任务</a></h3>
+<p><code>pyvsag-eval</code>（或 <code>python -m pyvsag.eval</code>）支持与 <code>eval_performance</code> 相同的 YAML 任务格式：</p>
+<pre><code class="language-bash">pyvsag-eval job.yaml
+</code></pre>
+<p>支持全局选项与具名 case、<code>build</code>/<code>search</code>/<code>build,search</code> 动作，以及 <code>json</code>、<code>table</code>、<code>text</code>、
+<code>line_protocol</code> 格式和 <code>stdout</code>、<code>file://</code>、<code>appendfile://</code>、<code>influxdb://</code> 目标。注意：</p>
+<ul>
+<li><code>build,search</code> 在内存中直接复用索引，不经过 <code>index_path</code>。</li>
+<li><code>http_server</code> 会被忽略并给出警告；未知的 case 字段同样会给出警告。</li>
+<li>内存指标读取 <code>/proc</code>，仅在 Linux 上有意义（macOS 上为 0）。</li>
+<li><code>num_threads_building</code> 必须在创建索引前设置，任务运行器已自动处理。</li>
+</ul>
 <h2 id="参考-4"><a class="header" href="#参考-4">参考</a></h2>
 <ul>
 <li>源码：<code>tools/eval/</code></li>
 <li>本地工具入口：<code>tools/eval/README.md</code></li>
 <li>标准机型的基准结果见 <a href="#标准环境性能参考">标准环境性能参考</a>。</li>
+<li>可直接运行的 Python 示例：<code>examples/python/333_feature_eval_api.py</code>（API）与 <code>examples/python/334_feature_eval_job.py</code>（HDF5 + YAML 任务 + CLI）。</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="autotune-工具autotune"><a class="header" href="#autotune-工具autotune">AutoTune 工具（<code>autotune</code>）</a></h1>
@@ -14141,7 +14381,7 @@ codex
 </blockquote>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="贡献者列表"><a class="header" href="#贡献者列表">贡献者列表</a></h1>
-<p>以下是 VSAG 项目的贡献者（更新于 2026-08-21），按照第一次贡献的时间排序：</p>
+<p>以下是 VSAG 项目的贡献者（更新于 2026-11-30），按照第一次贡献的时间排序：</p>
 <ul>
 <li>2024-07-26 Xiangyu Wang (<a href="https://github.com/wxyucs/">wxyucs</a>) from AntGroup</li>
 <li>2024-08-21 Jiabao Jin (<a href="https://github.com/inabao">inabao</a>) from AntGroup</li>
@@ -14178,6 +14418,20 @@ codex
 <li>2026-06-29 Wen Huanzhi (<a href="https://github.com/Sia-Sheerland">Sia-Sheerland</a>)</li>
 <li>2026-08-04 Siyang Tang (<a href="https://github.com/Hastyshell">Hastyshell</a>) from Xiaohongshu</li>
 <li>2026-08-16 Charles xu (<a href="https://github.com/CharlesXu-HQ">CharlesXu-HQ</a>) from AntGroup</li>
+<li>2026-09-15 <a href="https://github.com/geerniman">geerniman</a> from Xidian University</li>
+<li>2026-09-23 <a href="https://github.com/seuclkzsd">seuclkzsd</a></li>
+<li>2026-10-14 guoquan (<a href="https://github.com/shenguoquan">shenguoquan</a>) from Alibaba</li>
+<li>2026-10-14 He Dong (<a href="https://github.com/wellkilo">wellkilo</a>) from Beijing Institute of Technology</li>
+<li>2026-10-15 Adheeb Ahmed (<a href="https://github.com/thlurte">thlurte</a>) from Tanderrum.ai</li>
+<li>2026-10-27 <a href="https://github.com/ykindred">ykindred</a></li>
+<li>2026-10-29 Nannan Wang (<a href="https://github.com/nw9663644-eng">nw9663644-eng</a>) from Southwest Minzu University</li>
+<li>2026-11-06 <a href="https://github.com/Lss-lmj">Lss-lmj</a></li>
+<li>2026-11-09 Zelong Fang (<a href="https://github.com/159753a52">159753a52</a>)</li>
+<li>2026-11-09 Fighting (<a href="https://github.com/Fightingzzy">Fightingzzy</a>)</li>
+<li>2026-11-11 <a href="https://github.com/binggozju">binggozju</a></li>
+<li>2026-11-20 MK (<a href="https://github.com/XiaoZhijiayou">XiaoZhijiayou</a>) from AntGroup</li>
+<li>2026-11-24 <a href="https://github.com/Meliodas-011">Meliodas-011</a></li>
+<li>2026-11-26 uranox (<a href="https://github.com/Utopia-V">Utopia-V</a>)</li>
 </ul>
 
                     </main>

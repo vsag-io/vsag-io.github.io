@@ -165,7 +165,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-64feb7aa.js";
+            window.path_to_searchindex_js = "../searchindex-2a346678.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-587ddf82.js"></script>
@@ -411,8 +411,9 @@ records cross-index defaults and the top-level common fields.</p>
 <tr><td><code>saq_segment_count</code></td><td>int</td><td><code>0</code></td><td>SAQ segment count; <code>0</code> selects boundaries dynamically.</td></tr>
 <tr><td><code>saq_random_rotation</code></td><td>bool</td><td><code>true</code></td><td>Apply an independent orthogonal rotation inside each SAQ segment.</td></tr>
 <tr><td><code>rabitq_fused_datacell</code></td><td>bool</td><td><code>false</code></td><td>Fuse the bottom HGraph node and RaBitQ split codes into one in-memory record. Requires L2/IP, flat in-memory graph storage, RaBitQ x+y split codes with x in <code>[1, 4]</code>, and the other constraints described in <a href="../quantization/rabitq_split.html">RaBitQ x+y split</a>.</td></tr>
+<tr><td><code>rabitq_fused_layout</code></td><td>string</td><td><code>inline</code></td><td>With fused RaBitQ, <code>external_supplement</code> keeps the 64-slot bottom graph and filter in RAM and stores supplement records separately for batch KNN reranking.</td></tr>
 <tr><td><code>train_sample_count</code></td><td>int</td><td><code>65536</code></td><td>Maximum number of vectors sampled for quantizer training; must be at least <code>512</code> when set explicitly.</td></tr>
-<tr><td><code>build_thread_count</code></td><td>int</td><td><code>100</code></td><td>Threads used to parallelise build</td></tr>
+<tr><td><code>build_thread_count</code></td><td>int</td><td><code>100</code></td><td>Threads used to parallelise build. With <code>1</code>, <code>Add</code> and NSW <code>Build</code> insert vectors one at a time, even when the index has a thread pool from its <code>Resource</code></td></tr>
 <tr><td><code>support_duplicate</code></td><td>bool</td><td><code>false</code></td><td>Group duplicate vectors while retaining their individual labels</td></tr>
 <tr><td><code>deduplicate_storage</code></td><td>bool</td><td><code>false</code></td><td>Share vector storage between duplicates; requires <code>support_duplicate: true</code></td></tr>
 <tr><td><code>duplicate_distance_threshold</code></td><td>float</td><td><code>0.0</code></td><td>Duplicate-detection distance threshold. When greater than <code>0</code>, deduplicate by the nearest candidate distance; when <code>0</code>, compare codes with the nearest candidate first, then check the remaining returned build candidates until a match is found</td></tr>
@@ -439,7 +440,7 @@ records cross-index defaults and the top-level common fields.</p>
 <tr><td><code>graph_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>File path used when <code>graph_io_type</code> is disk-backed.</td></tr>
 <tr><td><code>raw_vector_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>Storage backend for the retained raw vectors (<code>store_raw_vector: true</code>).</td></tr>
 <tr><td><code>raw_vector_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>File path used when <code>raw_vector_io_type</code> is disk-backed.</td></tr>
-<tr><td><code>base_supplement_io_type</code></td><td>string</td><td>unset</td><td>IO backend for the RaBitQ split supplement codes. Only meaningful with split base codes: the split data cell accepts the same backend for both halves (<code>block_memory_io</code>, <code>memory_io</code>, <code>buffer_io</code>, <code>async_io</code>, <code>mmap_io</code>; <code>uring_io</code> is never supported) or the hybrid base <code>block_memory_io</code> + supplement <code>async_io</code> (<code>buffer_io</code> when libaio is unavailable). <code>rabitq_fused_datacell</code> additionally restricts both halves to <code>block_memory_io</code> / <code>memory_io</code>.</td></tr>
+<tr><td><code>base_supplement_io_type</code></td><td>string</td><td>unset</td><td>IO backend for the RaBitQ split supplement codes. Only meaningful with split base codes: the split data cell accepts the same backend for both halves (<code>block_memory_io</code>, <code>memory_io</code>, <code>buffer_io</code>, <code>async_io</code>, <code>mmap_io</code>; <code>uring_io</code> is never supported) or the hybrid base <code>block_memory_io</code> + supplement <code>async_io</code> (<code>buffer_io</code> when libaio is unavailable). Inline fused storage requires both halves in memory. External fused supplements also support the hybrid disk combination.</td></tr>
 <tr><td><code>base_supplement_file_path</code></td><td>string</td><td>derived</td><td>File path for the split supplement backend; defaults to the base path with a <code>_supplement</code> suffix.</td></tr>
 <tr><td><code>precise_user_defined_io</code></td><td>string</td><td>unset</td><td>Registered user-defined IO class name. Required only when <code>precise_io_type: "user_defined_io"</code>, which also demands <code>use_reorder: true</code>, precise <code>fp32</code>, base <code>sq8</code> codes and <code>block_memory_io</code> base plus graph storage.</td></tr>
 <tr><td><code>base_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>Enable the block read cache for base codes. Only meaningful with a block-based disk backend.</td></tr>
@@ -519,11 +520,22 @@ ODescent, and PiPNN at a matched Recall@10 target on SIFT1M and query-validates 
 vectors share one physical code slot while retaining their individual labels. This option
 supports dense-vector HGraph indexes using <code>graph_type: "nsw"</code> or <code>"pipnn"</code>;
 <code>graph_type: "odescent"</code> is not supported.</p>
-<p>For PiPNN, initial <code>Build</code> groups byte-identical FP32 input rows and encodes each
-representative once. All labels, attributes, and extra information remain independent.
-This also works with adaptive alpha. <code>duplicate_distance_threshold</code> does not affect
-PiPNN batch grouping; later incremental <code>Add</code> retains its existing threshold/code-based
-duplicate detection. Quantizer training still uses the original training sample.</p>
+<p>With <code>support_duplicate: true</code>, PiPNN initial <code>Build</code> groups byte-identical input rows.
+For L2 (<code>l2</code>), a positive <code>duplicate_distance_threshold</code> also groups near duplicates:
+a point joins the lowest-ID existing representative that shares a partition leaf and whose
+<strong>squared</strong> L2 distance is at most the threshold. Grouping is greedy and non-transitive:
+a group member cannot bring in another point that is outside the threshold of the
+representative. Points that never share a leaf may be missed. Zero threshold and non-L2
+metrics keep byte-identical grouping during initial <code>Build</code>.
+Incremental <code>Add</code> keeps its existing threshold/code rules, including distance-based
+matching for non-L2 metrics when a positive threshold is set.</p>
+<p>A positive L2 threshold adds a candidate scan before graph construction. Build time may
+increase, especially when many points share leaves and a wide threshold or low-variance
+first coordinate leaves many candidate pairs to check.</p>
+<p>Labels, attributes, and extra information remain independent. A near duplicate may be
+returned with its representative’s distance, including at a range-search boundary.
+With storage deduplication, each representative is encoded once and the original codes
+of its members are not stored. Quantizer training still uses the original sample.</p>
 <p>The following operations and configurations are not supported while storage deduplication
 is enabled:</p>
 <ul>
@@ -709,18 +721,20 @@ Indexes written before this option existed default to disabled mode.</p>
 <tr><td><code>hops_limit</code></td><td>int</td><td>unlimited</td><td>Cap on the number of hops the beam search performs before returning the current frontier. A value that is <strong>not greater</strong> than <code>ef_search</code> is not applied: the parser logs a warning and restores the unlimited default, so the hop cap only takes effect above <code>ef_search</code>.</td></tr>
 <tr><td><code>skip_ratio</code></td><td>float</td><td><code>0.2</code></td><td>Performance tuning parameter for filtered search. Controls the ratio of invalid points to skip, in range <code>[0.0, 1.0]</code>. <code>skip_ratio=0.2</code> means skip 20% of invalid points and only check 80%. Higher values improve performance but may reduce recall. Only applies to searches with filters. See <a href="#filter-skip-strategy-skip_ratio-and-skip_strategy">Filter Skip Strategy</a> below.</td></tr>
 <tr><td><code>skip_strategy</code></td><td>string</td><td><code>"deterministic_accumulative"</code></td><td>Strategy for filter skipping. Options: <code>"random"</code> (random skipping) or <code>"deterministic_accumulative"</code> (deterministic cumulative skipping). See <a href="#filter-skip-strategy-skip_ratio-and-skip_strategy">Filter Skip Strategy</a> below.</td></tr>
+<tr><td><code>early_stop</code></td><td>object</td><td>absent (off)</td><td>Distance-based early termination: <code>{"type": "distance", "alpha": &lt;float&gt;}</code>. <code>alpha</code> is at least 1 and optional; when omitted it is chosen from <code>k</code>. See <a href="#distance-based-early-termination">Distance-based early termination</a>.</td></tr>
 <tr><td><code>brute_force_threshold</code></td><td>float</td><td><code>0.0</code></td><td>Selectivity-aware brute-force fallback. When <code>&gt; 0</code> and the supplied filter’s <code>ValidRatio()</code> is <code>≤ brute_force_threshold</code>, the search <strong>bypasses the graph traversal entirely</strong> and runs an exact scan over the valid ids using the best available flatten codes (see the section below). Must lie in <code>[0.0, 1.0]</code>; the default <code>0.0</code> disables the feature and preserves legacy behavior.</td></tr>
 <tr><td><code>rabitq_one_bit_search</code></td><td>bool</td><td><code>false</code></td><td>Enables the RaBitQ filter/lower-bound path. On an x+y split index it uses all x filter bits; see <a href="../quantization/rabitq_split.html">RaBitQ x+y Split</a>.</td></tr>
+<tr><td><code>rabitq_rerank_candidates</code></td><td>integer</td><td>unset</td><td>Optional hard cap on distinct full-code evaluations for external supplements. Must be at least k. By default the kth full distance and candidate lower bounds determine when reranking stops.</td></tr>
 <tr><td><code>rabitq_error_rate</code></td><td>float</td><td>index default</td><td>Positive lower-bound error multiplier for this search. It can be tuned without rebuilding the split index.</td></tr>
 <tr><td><code>enable_reorder</code></td><td>bool</td><td><code>true</code></td><td>Whether to re-rank coarse candidates against the precise codes. Set to <code>false</code> to skip reordering and return the approximate results directly. Use <code>use_reorder: true</code> in <code>index_param</code> to store the precise codes needed for reordering.</td></tr>
 <tr><td><code>factor</code></td><td>float</td><td><code>0.0</code></td><td>Reorder-candidate multiplier. The candidate pool starts at <code>max(ef_search, topk)</code>; when <code>&gt; 1.0</code> it is capped at <code>min(max(ef_search, topk), floor(topk * factor))</code>, so it can end up <strong>below</strong> <code>ef_search</code>. The default <code>0.0</code> keeps the <code>ef_search</code> pool. A conjugate graph raises the final pool to at least its look-at-<code>k</code> floor. Ignored when reorder is not available.</td></tr>
 <tr><td><code>parallelism</code></td><td>int</td><td><code>1</code></td><td>Number of parallel workers for a single HGraph search. Values <code>&lt;= 0</code> are reset to <code>1</code> during parsing; parallel execution requires a configured executor, otherwise the search falls back to sequential execution.</td></tr>
 <tr><td><code>timeout_ms</code></td><td>int</td><td>unlimited</td><td>Per-query wall-clock timeout in milliseconds. The timer starts after routing; once exceeded, the search returns the current frontier. Best-effort only — it does not preempt a distance-computation batch.</td></tr>
 <tr><td><code>use_extra_info_filter</code></td><td>bool</td><td><code>false</code></td><td>Create the query filter from extra-info rather than plain label membership. Requires matching extra-info columns at build time.</td></tr>
-<tr><td><code>use_conjugate_graph_search</code></td><td>bool</td><td><code>true</code></td><td>Search enhancement pass. When <code>use_conjugate_graph: true</code> was set at build time, the search expands results through the conjugate graph for potentially higher recall; set to <code>false</code> to skip it. Only takes effect when a conjugate graph was built.</td></tr>
+<tr><td><code>use_conjugate_graph_search</code></td><td>bool</td><td><code>true</code></td><td>Search enhancement pass. When <code>use_conjugate_graph: true</code> was set at build time, the search expands results through the conjugate graph for potentially higher recall; set to <code>false</code> to skip it. Only takes effect when a conjugate graph was built. When an <code>external_supplement</code> index has a conjugate graph, set <code>use_conjugate_graph_search=false</code> on queries to keep full-code reads within the rerank budget.</td></tr>
 <tr><td><code>use_mci</code></td><td>bool</td><td><code>true</code></td><td>Use the built MCI routing phase during traversal. Requires an index built with MCI enabled; otherwise the flag is harmless.</td></tr>
 <tr><td><code>use_hybrid_traversal</code></td><td>bool</td><td><code>false</code></td><td>Blend MCI routing with graph traversal instead of choosing one path.</td></tr>
-<tr><td><code>search_no_lock</code></td><td>bool</td><td><code>false</code></td><td>Skip the search-side lock. Requires <code>parallelism</code> to be <code>1</code>; the caller must guarantee no concurrent modification or destruction of the index while the query runs.</td></tr>
+<tr><td><code>search_no_lock</code></td><td>bool</td><td><code>false</code></td><td>Skip the search-side lock. Requires <code>parallelism</code> to be <code>1</code>; the caller must guarantee no concurrent modification or destruction of the index while the query runs. With <code>external_supplement</code>, first call <code>SetImmutable()</code>.</td></tr>
 <tr><td><code>mci_packed_filter</code></td><td>bool</td><td><code>true</code></td><td>Evaluate MCI filters against packed candidate blocks.</td></tr>
 <tr><td><code>mci_batch_distance</code></td><td>bool</td><td><code>true</code></td><td>Batch MCI distance computations across a candidate batch.</td></tr>
 <tr><td><code>mci_activation_cap</code></td><td>uint32</td><td><code>0</code></td><td>Maximum number of MCI cliques activated per query; <code>0</code> means unlimited.</td></tr>
@@ -741,6 +755,104 @@ finite numeric value discards KNN candidates whose distance exceeds it. It is re
 <pre><code class="language-cpp">auto result = index-&gt;KnnSearch(
     query, topk, R"({"hgraph": {"ef_search": 200}})").value();
 </code></pre>
+<h3 id="distance-based-early-termination"><a class="header" href="#distance-based-early-termination">Distance-based early termination</a></h3>
+<p>For most queries to reach a recall target, a fixed <code>ef_search</code> has to be set for the harder
+ones among them. An optional <code>early_stop</code> object lets a query finish before the fixed-width
+search would end, once the remaining candidates are clearly farther than the results it already
+holds.</p>
+<h4 id="turning-it-on"><a class="header" href="#turning-it-on">Turning It On</a></h4>
+<p>Keep the <code>ef_search</code> you already use and add <code>early_stop</code> with <code>type</code> set to <code>"distance"</code>
+inside the <code>hgraph</code> search parameters. The simplest form omits <code>alpha</code> and uses a default
+chosen from <code>k</code>:</p>
+<pre><code class="language-json">{"hgraph":{"ef_search":600,"early_stop":{"type":"distance"}}}
+</code></pre>
+<p>To set <code>alpha</code> yourself, give it inside <code>early_stop</code>:</p>
+<pre><code class="language-json">{"hgraph":{"ef_search":600,"early_stop":{"type":"distance","alpha":1.1}}}
+</code></pre>
+<p><code>alpha</code> must be finite and at least 1; other keys inside <code>early_stop</code> are rejected.</p>
+<h4 id="expected-effect"><a class="header" href="#expected-effect">Expected Effect</a></h4>
+<p>With <code>early_stop</code>, a search can only end earlier than it would under the same <code>ef_search</code>.
+With FP32 base codes, no reordering and no conjugate graph, a query returns either the same
+results as before or misses some of the neighbours it found before.</p>
+<p>The gain in throughput follows the share of distance computations saved, which is large where
+the fixed <code>ef_search</code> is far above what most queries need. On ten public datasets, with
+<code>ef_search</code> calibrated so that 99% of calibration queries reach the recall target and <code>alpha</code>
+calibrated as described below, QPS with 1 or 8 query threads rose by 10% or more at a mean
+recall loss of at most 0.5 points at two or more recall targets on eight of them; the
+measurements are in <a href="https://github.com/antgroup/vsag/pull/3149">#3149</a>. The rule did not help
+when text queries searched image vectors (COCO-T2I), seldom helped on SIFT, and gained little
+where <code>ef_search</code> was close to <code>k</code>. The default <code>alpha</code> saves much less than a calibrated one.</p>
+<p>The slowest queries seldom meet the stopping condition, so P99 latency usually changes
+little. Do not count on the rule to lower P99.</p>
+<h4 id="choosing-alpha"><a class="header" href="#choosing-alpha">Choosing <code>alpha</code></a></h4>
+<p>When <code>alpha</code> is omitted, it is chosen from <code>k</code>: <code>1.5</code> at <code>k = 10</code>, <code>1.15</code> for <code>k &gt;= 100</code>,
+linear in <code>log10(k)</code> in between and rising to <code>1.85</code> at <code>k = 1</code>. A larger <code>k</code> puts the kth
+distance farther out, so the same ratio stops later; this is why the default <code>alpha</code> falls as
+<code>k</code> grows.</p>
+<p>The default is conservative. In the measurements above (<code>ef_search</code> calibrated for 99% of
+queries), values calibrated per configuration ranged from 1.06 to 1.52 at <code>k = 10</code> and from
+1.02 to 1.21 at <code>k = 100</code>; most were below the default and saved more work. To calibrate
+<code>alpha</code> on your own data, use separate queries for calibration and for the check, as those
+measurements did (see #2941):</p>
+<ol>
+<li>Prepare two disjoint sets of queries with ground truth, one for calibration and one for the
+check.</li>
+<li>With <code>early_stop</code> off, find the smallest <code>ef_search</code> your search over widths finds at which
+the required share of calibration queries reaches the recall target.</li>
+<li>Keep that <code>ef_search</code>, turn <code>early_stop</code> on and try <code>alpha</code> on a grid. Keep the values for
+which that value and every larger one on the grid still reach the required share and keep
+the mean recall loss plus two standard errors within your tolerance (0.5 points in our
+measurements). Among them, take the one with the fewest distance computations, which is
+usually the smallest.</li>
+<li>Check recall, query coverage and end-to-end time (or QPS) on the other set.</li>
+</ol>
+<p>How well this transfers to new queries depends on the number of calibration queries. With
+about 5000 calibration queries (six datasets), the <code>alpha</code> chosen this way passed at every
+configuration. With 398 to 1270 calibration queries (DBpedia, Cohere, LAION), it failed at
+3 of the 15 configurations where the fixed search passed. Enlarging <code>alpha - 1</code> by 25% as a
+margin repaired all three, and lowered the distance computations saved over those 15
+configurations from 38.6% to 27.9%. With few calibration queries, add such a margin.</p>
+<p>For the same <code>ef_search</code>, a larger <code>alpha</code> follows the same traversal and stops later, so with
+FP32 base codes, no reordering and no conjugate graph it never returns worse results. With
+quantized base codes the rule compares the traversal’s approximate distances, and with
+reordering or a conjugate graph the later stage receives a different set of candidates, so
+recall need not be monotone in <code>alpha</code>. Calibrate it separately for each of these settings.</p>
+<h4 id="where-it-applies"><a class="header" href="#where-it-applies">Where It Applies</a></h4>
+<ul>
+<li><strong>Supported</strong>: KNN search on <code>l2</code> or <code>cosine</code> with any base quantization, reordering (the
+rule acts on the traversal’s base-code distances and the reorder stage then rescores the
+candidates it kept), conjugate graph search, <code>parallelism</code>, filters, batched queries and
+concurrent requests.</li>
+<li><strong>Rejected with an error</strong>: the inner-product metric (its distances can be negative, so the
+ratio has no meaning; for normalized embeddings, <code>cosine</code> gives the same ranking), custom
+distance callbacks, range search, iterator search, search sessions and fused RaBitQ split
+storage.</li>
+<li><strong>Unaffected</strong>: when an MCI, hybrid-traversal or brute-force route answers the query, the
+rule does not run and the search proceeds as before.</li>
+</ul>
+<p>The rule is also skipped when the search width (<code>ef_search</code>, raised to at least <code>k</code>) is at most
+1.25 times <code>k</code>: the search runs as if <code>early_stop</code> were absent, and the index logs a warning
+the first time this happens. That close to <code>k</code> the rule rarely ends a search early, while its
+own top-k state still costs time.</p>
+<h4 id="checking-that-it-runs"><a class="header" href="#checking-that-it-runs">Checking That It Runs</a></h4>
+<p>A search that runs the rule reports <code>early_stop_count</code> in its statistics: 1 if the rule ended
+it and 0 if not; a batch reports how many of its queries the rule ended. The count is absent
+when the rule did not run: not requested, skipped near <code>k</code>, or answered by a route other than
+the graph traversal. In the search reasoning report, a search the rule ended gives
+<code>distance_early_stop</code> as its termination reason.</p>
+<h4 id="the-stopping-rule"><a class="header" href="#the-stopping-rule">The Stopping Rule</a></h4>
+<p>Once the search holds <code>k</code> eligible results, it stops when the nearest candidate still
+waiting to be expanded is at least <code>alpha</code> times as far as the current kth result.
+Candidate admission and the normal fixed-ef termination are unchanged, so a query that never
+meets this condition follows the same traversal and returns the same results as without
+<code>early_stop</code>; keeping the stop state up to date still costs some time. A distance
+<code>threshold</code>, if set, still filters the selected results afterwards and may return fewer than <code>k</code>.</p>
+<p>Distances are VSAG scores: squared distance for <code>l2</code> and <code>1 - cosine</code> for <code>cosine</code>. For
+normalized vectors <code>1 - cosine</code> is half the squared L2 distance, so an <code>alpha</code> means the same
+for both metrics.</p>
+<p>The rule is adapted from <a href="https://arxiv.org/html/2505.15636v1#A2">Distance Adaptive Beam Search, Algorithm 2</a>.
+This implementation keeps VSAG’s fixed-width traversal and distance scores, so the paper’s
+guarantee for metric spaces and navigable graphs does not carry over.</p>
 <h3 id="brute-force-fallback-under-highly-selective-filters-brute_force_threshold"><a class="header" href="#brute-force-fallback-under-highly-selective-filters-brute_force_threshold">Brute-force fallback under highly selective filters (<code>brute_force_threshold</code>)</a></h3>
 <p>Graph traversal is the right strategy when most candidates pass the filter — the
 graph quickly reaches the neighborhood of the query. As filter selectivity
@@ -851,6 +963,45 @@ in combination with <code>use_reorder</code> to recover recall.</li>
 <code>ExportCache</code>/<code>ImportCache</code>, <code>persist_source_id</code>, and cache hit-rate diagnostics.</p>
 <p>If your workload is partition-heavy (coarse-grained buckets scanned per query) or
 strongly I/O-bound on a SSD, compare against <a href="ivf.html">IVF</a> before committing to HGraph.</p>
+<h2 id="fgim-merge-opt-in"><a class="header" href="#fgim-merge-opt-in">FGIM merge (opt-in)</a></h2>
+<p>Set <code>merge_strategy: "fgim"</code> in the destination HGraph parameters to use FGIM
+through the existing <code>Index::Merge(vector&lt;MergeUnit&gt;)</code> API. The default remains
+<code>"odescent"</code>. <code>fgim_refinement_iterations</code> is a non-negative integer (default 4);
+zero disables refinement. This is an iteration budget, not a guarantee of
+convergence. Setting this option alone keeps the default <code>odescent</code>
+strategy; VSAG reports a warning when the option is supplied for another strategy.
+The persistent k-NNG degree bound is the destination
+<code>max_degree</code>; CrossQuery uses <code>ceil(k / (number_of_sources - 1))</code> for both top-k
+and search width.</p>
+<p>The non-empty destination, if present, is the first source. At least two non-empty
+source graphs are required. Sources must have successful builds, homogeneous
+float32/L2/FP32 storage, and no concurrent mutation. This first implementation
+rejects deletion, duplicate tracking/storage, conjugate graphs, MCI, attributes,
+extra information and persisted source IDs. Set <code>support_duplicate: false</code> and
+<code>deduplicate_storage: false</code> explicitly.</p>
+<p>Existing destination labels are retained. Each MergeUnit callback maps external
+labels once; a null callback means identity mapping. Filtering through a false
+callback result and collisions in the resulting labels are rejected before
+destination data is changed. Source indexes are not modified.</p>
+<p>FGIM builds an initial k-NNG, refines it, selects bottom neighbors, adds reverse
+connections and rebuilds upper layers using existing HGraph insertion primitives.
+It does not concatenate old upper layers. Performance and recall depend on the
+data and degree/iteration settings; this option does not guarantee a speedup or
+full graph connectivity. Allocation or storage failures during publication do
+not provide transactional rollback.</p>
+<p>Refinement and reconstruction each use an additional FP32 vector buffer of
+<code>N * dimension * sizeof(float)</code> bytes. These buffers are released between stages;
+peak memory also includes the source indexes and intermediate neighbor lists.
+The destination graph must be writable; read-only <code>reader_io</code> graph storage is
+rejected before destination data is changed. Queries on the destination normally
+wait for its structural lock during Merge. Between the lock scopes around capacity
+growth, readers can still access the unchanged, previously published index.</p>
+<h3 id="pipnn-reservoir-cache"><a class="header" href="#pipnn-reservoir-cache">PiPNN reservoir cache</a></h3>
+<p><code>graph_type: "pipnn"</code> supports versioned reservoir export/import through the same cache APIs.
+Source IDs and FP32 content fingerprints identify reusable rows; incompatible/legacy snapshots
+and duplicate-group graphs cold-build. Pyramid isolates caches by hierarchy and node path.
+See <a href="../advanced/build_cache.html#pipnn-reservoir-cache">PiPNN reservoir cache</a> for the lifecycle,
+compatibility, memory cost, approximate quality and diagnostics.</p>
 <h2 id="see-also"><a class="header" href="#see-also">See also</a></h2>
 <ul>
 <li><a href="../guide/create_index.html">Creating an Index</a></li>

@@ -165,7 +165,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-64feb7aa.js";
+            window.path_to_searchindex_js = "../searchindex-2a346678.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-587ddf82.js"></script>
@@ -383,21 +383,48 @@ and the result also contains the corresponding IDs.</p>
 </div>
 <p>SINDI immutable storage supports single-ID and batch distances, including after deserialization. WARP/SIMQ calculate the same multi-vector aggregation as their search distance backend, without coarse candidate selection. Raw float pointers cannot represent these native sparse/multi-vector queries.</p>
 <p>For N query rows and <code>count</code> candidates per row, provide N × count candidate IDs in row-major order (<code>ids[q * count + j]</code>); a single candidate list is <strong>not</strong> implicitly broadcast. <code>CalcDistancesById</code> is the preferred batch name; <code>CalDistanceById</code> remains the compatibility alias.</p>
-<p>Missing labels produce <code>-1</code>, but a valid inner-product distance can also be negative (including <code>-1</code>). Top-k uses label validity, not the sign or value of the distance, to place missing labels last.</p>
+<p>A missing label is an ID that does not exist in the index or has been mark-removed; it is detected at
+lookup time. Batch results report such entries through the per-entry validity mask returned by
+<code>Dataset::GetValids()</code>; their distance is <code>NaN</code>. The distance value is no longer <code>-1</code> and must not be
+used to detect missing IDs. Top-k uses label validity, not the sign or value of the distance, to
+place missing labels last.</p>
 <p>IVF PQFS supports point and batch distances using the same packed-code lookup as bucket scanning. A point lookup reads its 32-vector package and selects one lane; this may perform more work than a scalar quantizer lookup, particularly for disk-backed storage.</p>
 <p>PQFS is supported as IVF base bucket encoding, not as flat reorder encoding: flat reorder storage does not maintain PQFS packages. Invalid PQFS reorder configurations are rejected at index creation; choose a supported precise quantizer such as FP32 instead.</p>
 <h3 id="return-semantics"><a class="header" href="#return-semantics">Return Semantics</a></h3>
 <ul>
-<li>The single-ID overload returns the distance as a <code>float</code>.</li>
+<li>The single-ID overload returns the distance as a <code>float</code>. If the ID does not exist or has been
+removed, it returns an error (<code>tl::unexpected</code> with <code>ErrorType::INVALID_ARGUMENT</code>) on every index
+type; it no longer returns <code>-1</code>.</li>
+<li>Batch results carry a per-entry validity mask, filled by <code>Dataset::Valids(const bool*)</code> and read
+through the public <code>const bool* Dataset::GetValids() const</code> accessor. <code>GetValids()[i] == false</code>
+means the requested ID was missing at lookup time, and the corresponding distance is <code>NaN</code>
+(<code>std::numeric_limits&lt;float&gt;::quiet_NaN()</code>). Always use <code>GetValids()</code>, never the distance value, to
+detect missing IDs.</li>
 <li>With <code>topk == -1</code>, the raw-pointer batch overload returns one row with <code>count</code> distances. The
 <code>DatasetPtr</code> overload returns <code>NumElements()</code> rows with <code>count</code> distances each. Both preserve
-input order and do not return IDs.</li>
+input order and do not return IDs. <code>GetValids()</code> has one flag per requested ID, in the same order
+(row-major for multi-query), so in this mode its length equals <code>NumElements() * Dim()</code>.</li>
 <li>With <code>topk &gt; 0</code>, the batch overload returns the smallest <code>min(topk, count)</code> distances per
-query, sorted ascending, and <code>GetIds()</code> contains the corresponding IDs. Missing IDs (represented by <code>-1</code>
-distances) are ordered after valid distances regardless of their sign and only appear if there are not enough valid IDs.</li>
+query, sorted ascending, and <code>GetIds()</code> contains the corresponding IDs. <code>GetValids()</code> has one flag
+per returned distance, i.e. <code>min(topk, count)</code> per query row. Missing IDs are ordered after valid
+distances regardless of their sign: they only appear when fewer than <code>topk</code> valid IDs exist, with a
+<code>NaN</code> distance and <code>Valids</code> false.</li>
+<li>In both modes <code>GetValids()</code> has one entry per entry of <code>GetDistances()</code>, i.e.
+<code>NumElements() * Dim()</code> entries; batch results always populate <code>NumElements()</code>/<code>Dim()</code>. In top-k
+mode the per-row flag count is the truncated <code>min(topk, count)</code>, not the number of requested IDs.</li>
 <li>The distance metric (IP / L2 / cosine) follows the <code>metric_type</code> chosen at index
 construction; see <a href="../resources/metric_semantics.html">Metric Semantics</a>.</li>
 </ul>
+<h2 id="missing-ids"><a class="header" href="#missing-ids">Missing IDs</a></h2>
+<pre><code class="language-cpp">auto result = index-&gt;CalcDistancesById(query, ids, count).value();
+const float* dists = result-&gt;GetDistances();
+const bool* valids = result-&gt;GetValids();
+for (int64_t i = 0; i &lt; count; ++i) {
+    if (!valids[i]) { /* id not found or removed; dists[i] is NaN */ }
+}
+auto single = index-&gt;CalcDistanceById(query, missing_id);
+if (!single.has_value()) { /* single.error().type == vsag::ErrorType::INVALID_ARGUMENT */ }
+</code></pre>
 <h2 id="basic-usage"><a class="header" href="#basic-usage">Basic Usage</a></h2>
 <pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
@@ -416,9 +443,10 @@ std::vector&lt;int64_t&gt; ids = { 1, 2, 3, 4, 5 };
 auto result = index-&gt;CalcDistancesById(query_vector.data(), ids.data(), ids.size());
 if (result.has_value()) {
     const float* dists = result.value()-&gt;GetDistances();
-    for (size_t i = 0; i &lt; ids.size(); ++i) {
-        if (dists[i] == -1.0f) {
-            std::cout &lt;&lt; ids[i] &lt;&lt; " -&gt; invalid ID" &lt;&lt; std::endl;
+    const bool* valids = result.value()-&gt;GetValids();
+    for (int64_t i = 0; i &lt; ids.size(); ++i) {
+        if (!valids[i]) {
+            std::cout &lt;&lt; ids[i] &lt;&lt; " -&gt; invalid ID (NaN distance)" &lt;&lt; std::endl;
         } else {
             std::cout &lt;&lt; ids[i] &lt;&lt; " -&gt; " &lt;&lt; dists[i] &lt;&lt; std::endl;
         }
@@ -458,7 +486,9 @@ if (index-&gt;CheckFeature(vsag::SUPPORT_BATCH_CALC_DISTANCE_BY_ID)) {
 </code></pre>
 <p>With <code>topk == -1</code>, <code>GetDim()</code> is <code>count</code> and position <code>q * count + j</code> corresponds to input ID
 <code>ids[q * count + j]</code>. With positive <code>topk</code>, the row stride is <code>GetDim()</code>, and each row contains
-the closest valid candidates followed by invalid IDs only when fewer than <code>topk</code> valid IDs exist.</p>
+the closest valid candidates followed by invalid IDs only when fewer than <code>topk</code> valid IDs exist.
+<code>GetValids()</code> follows the same layout as <code>GetDistances()</code> in both modes; check it per entry rather
+than comparing distances, because invalid entries hold <code>NaN</code>.</p>
 <p>A runnable example is provided in
 <a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/306_feature_calculate_distance_by_id.cpp"><code>examples/cpp/306_feature_calculate_distance_by_id.cpp</code></a>.</p>
 <h2 id="sparse-vectors"><a class="header" href="#sparse-vectors">Sparse Vectors</a></h2>
@@ -493,6 +523,11 @@ auto d = index-&gt;CalcDistanceById(query, /*id=*/42);
 <li>The query dimension (for dense overloads) must match the index dimension.</li>
 <li>The batch overload has a default implementation that loops over single-ID calls;
 some indexes override it for batch-level optimization.</li>
+<li>The Python and Node.js bindings expose only the batch form (<code>calc_distances_by_id</code> /
+<code>calcDistancesById</code>); they return distances without the validity flags, so a missing or removed
+ID surfaces as a <code>NaN</code> distance (test with <code>numpy.isnan</code> / <code>Number.isNaN</code>) instead of an error.
+Errors are reserved for invalid calls, such as a mismatched query length or an unsupported index
+type.</li>
 <li>Like all VSAG read-only APIs, these methods are safe to call concurrently with other
 read-only operations (e.g. <code>KnnSearch</code>).</li>
 </ul>
