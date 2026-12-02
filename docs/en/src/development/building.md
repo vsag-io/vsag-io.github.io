@@ -95,12 +95,12 @@ or a measurement of generated build artifacts alone.
 
 PR CI's **ASan Build X86** runs one `make asan COMPILE_JOBS=3`, with Ninja, compile commands, system OpenBLAS, examples and tools enabled. The Makefile still enables tests, Sanitize and ASan/UBSan; changed-source lint, downstream tests, compatibility checks and build artifacts retain their existing contracts. `ccache --zero-stats` resets counters, **not cached objects**. The build step logs elapsed time, and an always-run step prints verbose/fallback cache diagnostics without hiding a build failure. ccache stays enabled in its default directory on the disposable GitHub-hosted VM; no compiler cache is restored or saved between jobs. PR X86 dependency archives intentionally change from restore-and-save to **restore-only** (`actions/cache/restore@v5`), preventing PR contexts from writing archives back to the shared cache; this policy is not limited to the standalone benchmark.
 
-The **Nightly CI / Build Performance X86** profile (`.github/workflows/daily_test.yml`, `profile=build-performance`) runs weekly on Mondays at 03:23 UTC on upstream `main`, or manually from Actions. It is not a PR required check and uses separate concurrency, an Ubuntu 24.04 hosted runner, a 180-minute timeout and 14-day report retention. Once the workflow is on the default branch, for example:
+The **Nightly CI / Build Performance X86** profile (`.github/workflows/nightly-ci.yml`, `profile=build-performance`) runs weekly on Mondays at 03:23 UTC on upstream `main`, or manually from Actions. It is not a PR required check and uses separate concurrency, an Ubuntu 24.04 hosted runner, a 180-minute timeout and 14-day report retention. Once the workflow is on the default branch, for example:
 
 ```bash
-gh workflow run daily_test.yml --ref main -f profile=build-performance -f ref=main
+gh workflow run nightly-ci.yml --ref main -f profile=build-performance -f ref=main
 # Or use a full 40-character commit SHA reachable from this repository's main:
-gh workflow run daily_test.yml --ref main -f profile=build-performance -f ref=<full-main-history-sha>
+gh workflow run nightly-ci.yml --ref main -f profile=build-performance -f ref=<full-main-history-sha>
 ```
 
 The workflow must itself be dispatched from `main` (other workflow branches are skipped). It explicitly checks out `antgroup/vsag` upstream `main`, accepts only `main` or a full SHA in that fetched upstream history, and records the actual checked-out SHA (not the dispatch event SHA) and the main baseline in `target.txt`. PR refs, arbitrary branches and unmerged feature commits are intentionally rejected. Therefore a draft migration branch cannot benchmark itself through this entry point; hosted dispatch and end-to-end validation remain pending until the workflow and supported collector are available on main. Scheduled execution is disabled on forks.
@@ -202,12 +202,40 @@ The produced tarballs contain headers, static/shared libraries, and version meta
 
 ## Release Publishing
 
-To publish a new GitHub Release, use the `Build and Publish Release` workflow in the GitHub
-Actions tab and run it manually with:
+To publish a new GitHub Release, run the `Release` workflow from `main` in the GitHub Actions tab
+with `operation=release` and these inputs:
 
-- `branch`: the branch, tag, or commit SHA to release from
-- `tag_name`: the new release tag, such as `v1.0.0`
-- `prerelease`: whether to mark the release as a prerelease
+- `release_version`: the stable release version as `X.Y.Z` without the `v` prefix. The workflow
+  derives the tag `vX.Y.Z`, which must not already exist on the remote.
+- `source_sha`: the full 40-character commit SHA to release; it must be a commit reachable from
+  `main`. The candidate's `scripts/release/` must be identical to the workflow revision
+  running the release, because release jobs run those helpers from the pinned checkout;
+  otherwise the `candidate` job rejects it and a newer `source_sha` must be chosen.
+
+Only users with the `Maintain` or `Admin` repository role may start the workflow. Any other
+initiator, a non-`main` ref, an invalid version, or a commit outside `main` is rejected before any
+build starts. Every job builds from the pinned commit, so the release keeps that SHA even if `main`
+advances during the run. Prereleases are not supported.
+
+### pyvsag release wheels
+
+The same `operation=release` run also builds the three final pyvsag wheels from the pinned
+commit: Linux x86_64, Linux aarch64 (manylinux 2.28) and macOS 15 arm64. The checkout is tagged
+`vX.Y.Z` before the build, so the wheel metadata and the bundled `libvsag_c` both report exactly
+`X.Y.Z`, and a verification job accepts exactly these three files:
+
+- `pyvsag-X.Y.Z-py3-none-manylinux_2_28_x86_64.whl`
+- `pyvsag-X.Y.Z-py3-none-manylinux_2_28_aarch64.whl`
+- `pyvsag-X.Y.Z-py3-none-macosx_15_0_arm64.whl`
+
+That job checks each wheel's `METADATA` name/version, its `WHEEL` tag, the required
+`pyvsag/_version.py` member (which must declare `X.Y.Z`) and the delimited
+`VSAG_RELEASE_VERSION=vX.Y.Z` marker embedded in the native library, and records
+its SHA-256 and size. The marker must match exactly, including its `VSAG_RELEASE_VERSION=` prefix
+and its NUL terminator, so a library carrying `vX.Y.Z0` or `vX.Y.Z-dirty` is rejected. Every wheel
+is then installed and exercised on its target platform (Linux x86_64, Linux aarch64 and macOS 15
+arm64), and the installed `pyvsag.__version__` must equal `X.Y.Z`. Publishing these wheels to
+PyPI and GitHub Releases is a separate, later step; this workflow only builds and validates them.
 
 For a local dry run of the same packaging script, run:
 
@@ -234,6 +262,90 @@ An unset path preserves existing behavior; an explicitly empty or unreadable pat
 
 You can increase `COMPILE_JOBS` if your machine has enough memory, but the default is conservative
 to avoid out-of-memory failures in CI runners.
+
+### Standalone C archive
+
+`bash scripts/release/dist_c.sh` builds `dist/vsag-c-<tag>-linux-x86_64.tar.gz`, a C-only
+package for hosts that have no C++ toolchain. Docker is required. The archive is built in
+the same `manylinux_2_28` image as the C++ packages, with the `vsag_c` options of
+`python/setup.py` (`ENABLE_PYBINDS=ON`), so it ships exactly the library `pyvsag` loads.
+`COMPILE_JOBS` and the optional `VSAG_THIRDPARTY_ENV_FILE` behave as in `dist.sh`.
+
+The tarball contains:
+
+- `include/vsag/vsag_c_api.h`: the public C ABI (`vsag_*` functions and opaque handles).
+- `include/vsag/vsag_eval_c_api.h`: the evaluation extension of the same ABI.
+- `lib/libvsag_c.so`: the shared library. `libstdc++` and `libgcc` are linked statically and
+  only `vsag_*` symbols are exported.
+- `README.txt`: the runtime requirements of that exact binary.
+- `LICENSE` and `NOTICE` when the source tree provides them.
+
+Runtime requirements are Linux x86_64 with glibc >= 2.28, plus the `DT_NEEDED` libraries
+listed in `README.txt` (the C library and the GCC OpenMP runtime `libgomp.so.1`). No C++
+runtime package is needed, so a C client builds with:
+
+```bash
+cc -std=c11 -I<prefix>/include client.c -L<prefix>/lib -lvsag_c
+```
+
+`bash scripts/release/check_c_archive.sh <archive> <tag>` validates an archive without a
+build tree. It checks the layout, that every required glibc symbol version is at most
+`VSAG_MAX_GLIBC` (default `2.28`), that every shipped header preprocesses cleanly against the
+packaged `include/` directory (a compiler failure fails the check), that every exported dynamic
+symbol starts with `vsag_` and that every function declared by those headers is exported, that
+`DT_NEEDED` stays within the runtime allowlist (no `libstdc++`, `libgcc_s`, `libgfortran`,
+`libaio` or `liburing`), that no absolute `RPATH`/`RUNPATH` leaked, and that the library
+contains the exact NUL-terminated marker string `VSAG_RELEASE_VERSION=<tag>`. That line must
+match in full, so `v1.2.30` or `v1.2.3-dirty` never satisfies a `v1.2.3` archive. It then
+compiles `tests/c_client/vsag_c_client.c` against the packaged headers and library as a pure C
+client (`-std=c11`, no `-lstdc++`, linked with `-lm`), and runs it. The `Release` workflow runs
+that verifier in an AlmaLinux 8 (glibc 2.28) container, so the archive is proven on its
+oldest supported glibc. The C archive is built and verified by the workflow but not
+published yet.
+
+### Release C++ archives
+
+The two Linux x86_64 C++ archives, `vsag-vX.Y.Z-pre-cxx11-abi.tar.gz` and
+`vsag-vX.Y.Z-cxx11-abi.tar.gz`, are built exactly once from the pinned `source_sha`. Before the
+container build, `scripts/release/tag_source.sh` tags the checked-out commit with the final
+version and asserts that `git describe` resolves to that tag alone, so the version embedded in
+`libvsag.so` and recorded in `BUILD_INFO` is the release version. Each archive must contain the
+exact, delimited marker `VSAG_RELEASE_VERSION=<tag>`; a library built from another revision (for
+example `v9.9.90` or `v9.9.9-dirty`) fails instead of matching the tag as a substring.
+
+Each archive is then verified the way users receive it: downloaded into a clean Ubuntu 24.04
+environment, installed, and exercised once per supported libstdc++ ABI with GCC 13 and Clang 20.
+For every combination the workflow checks that
+
+- a C++17 client compiles, links and runs against the archive with the matching
+  `_GLIBCXX_USE_CXX11_ABI` value;
+- the highest required glibc symbol version stays within the archive baseline: 2.17 for the
+  pre-C++11 ABI (manylinux2014) and 2.28 for the C++11 ABI (manylinux_2_28);
+- `libvsag.so` exports `vsag::init()`, `vsag::version()` and `vsag::Factory::CreateIndex(...)`,
+  embeds the exact `VSAG_RELEASE_VERSION=vX.Y.Z` marker, and ships the public headers, the `vsag`
+  CMake package and a `BUILD_INFO` whose tag, version and commit match;
+- every `NEEDED` entry resolves and no build-machine path leaks into `RPATH`/`RUNPATH`.
+
+Two independent gates must pass before anything is published. The source-build check builds the
+pinned commit from source with GCC 13 and Clang 20 for both libstdc++ ABI values, runs the
+existing unit tests, audits the C++ standard level of the debug and release objects, and runs a
+C++17 client against the installed library. The archive check exercises the two produced
+archives the way users receive them, as described above. Only when both gates succeed does the
+workflow publish, and publication requires the archive bytes to match the SHA-256 digests
+recorded by each successful archive verification job: every verification job records the digest
+of the archive it verified, and the publish job asserts that all four records exist, that each
+archive has two matching records, and that every recorded digest equals the digest of the file
+it uploads. Publication therefore only re-uploads archives that the verification jobs themselves
+digested; it is not a byte-for-byte reproducibility claim about independent rebuilds.
+
+Both archives need a C++17 toolchain configured for the matching ABI
+(`-D_GLIBCXX_USE_CXX11_ABI=0` or `1`; a mismatch fails to link) and the following runtime
+libraries, which mainstream distributions provide: glibc at or above the baseline above,
+`libaio` (`libaio.so.1`), the GNU OpenMP runtime (`libgomp.so.1`), `libm` and `libgcc_s`. The
+C++ standard library is linked into `libvsag.so` statically, so the archive adds no `libstdc++`
+runtime dependency; your client still links the standard library from its own toolchain.
+Ubuntu 24.04 and later ship only the time64 rebuild of `libaio` as `libaio.so.1t64`; there the
+archive needs a `libaio.so.1` compatibility link, which the verification environments create.
 
 ### Datacell compile parallelism
 
