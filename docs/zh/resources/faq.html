@@ -165,7 +165,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-32794163.js";
+            window.path_to_searchindex_js = "../searchindex-22a8b80c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-35b608f1.js"></script>
@@ -580,6 +580,50 @@ HGraph 可以在图遍历过程中基于这段字节做过滤。
 <p>相关页面：<a href="../advanced/filtered_search.html">带过滤的搜索</a>、
 <a href="../advanced/attribute_filter.html">属性过滤</a>、
 <a href="../advanced/extra_info.html">Extra Info（附加信息）</a>。</p>
+<h2 id="为什么公开-c-abi-结构体使用小写而内部-c-和测试代码中的结构体要求-camelcase"><a class="header" href="#为什么公开-c-abi-结构体使用小写而内部-c-和测试代码中的结构体要求-camelcase">为什么公开 C ABI 结构体使用小写，而内部 C++ 和测试代码中的结构体要求 <code>CamelCase</code>？</a></h2>
+<p>VSAG 在不同代码层次上刻意采用了分层命名策略，核心目标是在<strong>对外保持地道 C/FFI 习惯</strong>与<strong>对内保持统一、低维护成本的代码风格</strong>之间取得平衡。</p>
+<ol>
+<li>
+<p><strong>公开 C ABI 的不透明句柄使用小写 <code>lower_case</code>（<code>vsag_*</code>）</strong></p>
+<p>在 <code>include/vsag/vsag_c_api.h</code> 中，公开 C ABI 暴露的不透明句柄（opaque handle）统一采用带库前缀的小写形式，例如 <code>struct vsag_index</code>（<code>vsag_index_t</code>）、<code>struct vsag_dataset</code>（<code>vsag_dataset_t</code>）、<code>struct vsag_error</code>（<code>vsag_error_t</code>）。</p>
+<p>原因：</p>
+<ul>
+<li>C ABI 面向纯 C 宿主和跨语言 FFI 绑定（Python、Go、Rust、Java、Node.js），而不是 C++ 调用方。</li>
+<li>带库前缀的小写 <code>snake_case</code>（<code>&lt;lib&gt;_&lt;type&gt;</code> / <code>&lt;lib&gt;_&lt;type&gt;_t</code>）是 C 生态最常见、最自然的约定，也被 RocksDB、DuckDB、SQLite、libuv、libgit2 等主流引擎的 C API 广泛采用。</li>
+<li>如果为了迎合 C++ 规则把公开句柄改成 <code>CamelCase</code>，既违背 C 生态习惯，也会影响 ABI 与源码层面的稳定性。因此 VSAG 仅在 <code>.clang-tidy</code>（<code>StructIgnoredRegexp</code>）和 <code>scripts/linters/check-struct-names.py</code> 中对这一组有限的公开句柄做了精确白名单豁免。</li>
+</ul>
+</li>
+<li>
+<p><strong>内部 C++ 结构体一律使用 <code>CamelCase</code>（包括 C ABI 的实现文件内部）</strong></p>
+<p>即使是在 <code>src/vsag_c_api.cpp</code> 和 <code>src/vsag_c_api_internal.h</code> 中，除了上述公开句柄的定义外，所有内部辅助结构体（例如 <code>DatasetView</code>、<code>EngineState</code>、<code>LogSink</code>）都必须使用 <code>CamelCase</code>。</p>
+<p>原因：</p>
+<ul>
+<li>VSAG 是以 C++ 为主的代码库，整体遵循 Google C++ 命名风格：类型名（<code>class</code>、<code>struct</code>、类型模板参数）用 <code>CamelCase</code>，变量和自由函数用 <code>lower_case</code>。</li>
+<li>让类型名在视觉上与变量名、函数名清晰区分，有助于阅读复杂的模板、RAII 封装和距离计算代码。</li>
+<li>将小写白名单严格收敛在“公开声明的 C ABI 句柄”上，可以防止 C 风格内部结构体蔓延到 C++ 实现中，避免代码库分裂成两套风格。</li>
+</ul>
+</li>
+<li>
+<p><strong>纯 <code>.c</code> 测试与客户端文件目前也统一使用 <code>CamelCase</code> 结构体</strong></p>
+<p>像 <code>tests/c_client/vsag_c_client.c</code> 这样的纯 C 客户端测试同样在 <code>scripts/linters/check-struct-names.py</code> 的检查范围内，因此其中的局部结构体也使用 <code>CamelCase</code>（例如 <code>struct MemoryStorage</code>）。</p>
+<p>原因：</p>
+<ul>
+<li>在 C/C++ 混合仓库里，对 <code>.c</code> 文件通常有两种工程取舍：
+<ul>
+<li><strong>按语言分治</strong>：把 <code>.c</code> 文件排除在 C++ 命名检查之外，允许 <code>.c</code> 代码使用 C 惯用的 <code>snake_case</code> 结构体。当仓库维护了较大规模的独立 C 代码或大量 C 示例时，这种方式更友好。</li>
+<li><strong>全仓统一规则 + 最小白名单</strong>：对所有被跟踪的 C/C++ 文件统一执行 <code>CamelCase</code>，仅对公开 C ABI 句柄做白名单豁免。</li>
+</ul>
+</li>
+<li>VSAG 目前 99% 以上是 C++ 代码，<code>.c</code> 文件极少（主要是 C ABI 冒烟测试和构建探针）。采用全仓单一规则能够让 lint 工具保持简单、避免按后缀豁免带来的规则裂口，同时 <code>struct MemoryStorage</code> 在标准 C11 中也是完全合法的写法。如果未来 VSAG 扩展出大规模的独立 C SDK 或大量纯 C 示例，再把 <code>.c</code> 文件单独拆分规则会是更自然的演进方向。</li>
+</ul>
+</li>
+</ol>
+<p>给贡献者的实践准则：</p>
+<ul>
+<li>在 <code>include/vsag/vsag_c_api.h</code> 中新增<strong>公开 C ABI 不透明句柄</strong>：使用 <code>vsag_&lt;name&gt;</code> / <code>vsag_&lt;name&gt;_t</code>，并同步更新 <code>scripts/linters/check-struct-names.py</code> 中的 <code>C_ABI_TAGS</code> 与 <code>.clang-tidy</code> 中的 <code>StructIgnoredRegexp</code>（由 <code>tests/scripts/check_struct_names_test.py</code> 校验两者一致）。</li>
+<li>新增<strong>其他任何具名 <code>struct</code></strong>（无论是 C++ 核心代码、C ABI 内部辅助结构，还是 C 客户端测试）：统一使用 <code>CamelCase</code>。</li>
+</ul>
+<p>相关页面：<a href="../development/coding_style.html">C++ 编码指南</a>、<a href="../guide/c_api.html">C API</a>。</p>
 
                     </main>
 

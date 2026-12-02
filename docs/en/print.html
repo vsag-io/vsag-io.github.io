@@ -166,7 +166,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-2a346678.js";
+            window.path_to_searchindex_js = "searchindex-d7477be1.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-587ddf82.js"></script>
@@ -770,6 +770,10 @@ that want opaque handles and plain C functions. The header can be included from 
 <p><code>libvsag_c</code> (shared library, built with <code>ENABLE_PYBINDS=ON</code>) exports only <code>vsag_*</code> symbols.
 The C API is versioned with <code>VSAG_C_API_VERSION</code>; a binding should compare it with
 <code>vsag_c_api_version()</code> when it loads the library.</p>
+<p>A standalone C archive for Linux x86_64 (<code>vsag-c-&lt;version&gt;-linux-x86_64.tar.gz</code>) ships the
+C headers, <code>libvsag_c.so</code> and their runtime requirements, so a pure C program can consume
+VSAG without a C++ toolchain. See
+<a href="#standalone-c-archive">Standalone C archive</a>.</p>
 <h2 id="conventions"><a class="header" href="#conventions">Conventions</a></h2>
 <ul>
 <li><strong>Opaque handles:</strong> <code>vsag_index_t</code>, <code>vsag_dataset_t</code>, <code>vsag_filter_t</code>, <code>vsag_search_result_t</code>
@@ -1589,6 +1593,8 @@ records cross-index defaults and the top-level common fields.</p>
 <tr><td><code>ef_construction</code></td><td>int</td><td><code>400</code></td><td>Candidate list size during build (higher = better recall, slower build)</td></tr>
 <tr><td><code>alpha</code></td><td>float</td><td><code>1.0</code></td><td>Final robust-pruning factor; PiPNN requires a finite value at least <code>1.0</code>.</td></tr>
 <tr><td><code>graph_type</code></td><td>string</td><td><code>"nsw"</code></td><td>Graph algorithm: <code>nsw</code>, <code>odescent</code>, or <code>pipnn</code></td></tr>
+<tr><td><code>pipnn_incremental_add</code></td><td>bool</td><td><code>false</code></td><td>Persist PiPNN state for incremental Add with dense FP32 input.</td></tr>
+<tr><td><code>pipnn_add_use_codes</code></td><td>bool</td><td><code>false</code></td><td>Use stored code distances for incremental PiPNN routing, leaf neighbors and pruning. Requires <code>pipnn_incremental_add</code>.</td></tr>
 <tr><td><code>pipnn_max_leaf_size</code></td><td>int</td><td><code>1024</code></td><td>Maximum partition leaf size. Larger leaves increase candidate coverage and leaf distance work.</td></tr>
 <tr><td><code>pipnn_min_leaf_size</code></td><td>int</td><td><code>64</code></td><td>Target used when merging undersized leaves.</td></tr>
 <tr><td><code>pipnn_leader_sample_rate</code></td><td>float</td><td><code>0.005</code></td><td>Fraction sampled as partition leaders; each partition uses at least <code>2</code> and at most <code>1000</code> leaders, bounded by its point count.</td></tr>
@@ -1710,6 +1716,11 @@ The <code>pipnn_*</code> parameters in the table above tune this builder;
 final pruning. Keep <code>OPENBLAS_NUM_THREADS=1</code> when benchmarking so BLAS threads do not obscure
 builder scaling. The reproducible <code>tools/eval/pipnn_parallel.yaml</code> workload compares NSW,
 ODescent, and PiPNN at a matched Recall@10 target on SIFT1M and query-validates every graph.</p>
+<h3 id="incremental-pipnn-add"><a class="header" href="#incremental-pipnn-add">Incremental PiPNN Add</a></h3>
+<p>Set <code>graph_type: "pipnn"</code> and <code>pipnn_incremental_add: true</code> before the initial Build. The default uses ordinary Add. In the default distance mode, incremental PiPNN uses the original FP32 rows for partition routing, projections, leaf neighbors, hash selection and graph pruning. Add reuses the quantizers trained during Build. SQ8 and ordinary RaBitQ use base codes. For split RaBitQ set the base and precise bit counts and use RaBitQ reorder. For 3-bit RaBitQ with independent SQ8 reorder set <code>rabitq_bits_per_dim_base: 3</code>, <code>use_reorder: true</code> and <code>precise_quantization_type: "sq8"</code>. Omit <code>rabitq_bits_per_dim_precise</code> in this configuration.</p>
+<p>In the default exact mode, HGraph and PiPNN share FP32 rows when the base, reorder, or raw store retains the input coordinates in memory and duplicate detection is disabled. For cosine, the FP32 store must retain the original coordinates and their norm. The snapshot stores these rows once. Without an eligible store, PiPNN retains its own FP32 rows. When loading an older exact snapshot, HGraph compares the historical rows with the candidate store in bounded blocks and shares matching data. If Tune removes the shared store, PiPNN retains the historical inputs for future Add calls.</p>
+<p>Set <code>pipnn_add_use_codes: true</code> before Build or when loading an exact incremental snapshot. Loading in code mode keeps the existing graph and drops PiPNN’s historical FP32 rows. Future Add calls use stored codes. Save and reload the converted snapshot with code mode enabled. Build uses its FP32 input and saves the leaf top-k and hash projections. Add uses stored code distances for new comparisons, including splits and RobustPrune. Split RaBitQ uses both code segments. A 3-bit RaBitQ base with independent SQ8 reorder uses the SQ8 codes when <code>build_by_base</code> is false. Set <code>store_raw_vector: false</code> to omit the separate original-vector store as well. For plain RaBitQ without reorder, set <code>store_raw_vector: true</code> and leave <code>build_by_base</code> false. PiPNN then reads distances from that FP32 store and keeps no additional historical FP32 rows. Plain RaBitQ without a symmetric distance source cannot use this mode.</p>
+<p>HGraph applies PiPNN to the bottom graph and uses its existing upper-layer insertion path. When L2 duplicate detection is enabled, incremental PiPNN requires <code>duplicate_distance_threshold: 0</code> and groups byte-identical FP32 rows across batches. Set <code>deduplicate_storage: true</code> to let each group share a physical code slot. Fused RaBitQ storage is outside the incremental mode.</p>
 <h3 id="experimental-pipnn-adaptive-alpha"><a class="header" href="#experimental-pipnn-adaptive-alpha">Experimental PiPNN adaptive alpha</a></h3>
 <p>Set <code>pipnn_adaptive_pruning: true</code> under <code>index_param</code> to apply <a href="https://github.com/antgroup/vsag/pull/2933">PR #2933</a>’s per-node count-based schedule to the final PiPNN reservoir pruning. This opt-in experiment supports L2 and affects the initial batch <code>Build</code> only. It leaves partitioning, leaf neighbors, relative hashes, reservoir contents, incremental <code>Add</code>, and ODescent route-layer construction unchanged.</p>
 <p>For target degree K, scan the existing ordered reservoir at the configured <code>alpha</code>, yielding accepted A and scanned rejects B. Unscanned tail candidates do not count toward B. With a nonzero step, if <code>0 &lt; |A| &lt; K</code>, keep A and retry B with alpha increased by 1, 2, or 3 steps for <code>K/|A| &lt;= 1.5</code>, <code>(1.5, 3]</code>, or <code>&gt; 3</code>. If <code>|A| = K</code>, clear A and rescan the complete original reservoir, including the tail, with alpha decreased by 2, 1, or 0 steps for <code>|B|/K &lt; 2.5</code>, <code>[2.5, 5)</code>, or <code>&gt;= 5</code>. If the tightened pass is short, keep its accepted neighbors and retry its new rejects at the original alpha. Rejected neighbors are never appended unconditionally.</p>
@@ -2463,7 +2474,7 @@ auto result = index-&gt;KnnSearch(
 <tr><td><code>buckets_count</code></td><td>int</td><td><code>10</code></td><td>Number of inverted lists (effective for <code>ivf</code>)</td></tr>
 <tr><td><code>first_order_buckets_count</code></td><td>int</td><td><code>10</code></td><td>First-level count (effective for <code>gno_imi</code>)</td></tr>
 <tr><td><code>second_order_buckets_count</code></td><td>int</td><td><code>10</code></td><td>Second-level count (effective for <code>gno_imi</code>)</td></tr>
-<tr><td><code>ivf_train_type</code></td><td>string</td><td><code>"kmeans"</code></td><td>Centroid training: <code>kmeans</code>, <code>e_means</code> (mini-batch EMA clustering, <a href="https://arxiv.org/abs/2611.09501">arXiv:2611.09501</a>; <code>partition_strategy_type: "ivf"</code> only) or <code>random</code></td></tr>
+<tr><td><code>ivf_train_type</code></td><td>string</td><td><code>"kmeans"</code></td><td>Centroid training: <code>kmeans</code>, <code>e_means</code> (mini-batch EMA clustering, <a href="https://arxiv.org/abs/2611.09501">arXiv:2611.09501</a>; <code>partition_strategy_type: "ivf"</code> only), <code>kmedoids</code> (real document centers, FP32 and <code>partition_strategy_type: "ivf"</code> only), or <code>random</code></td></tr>
 <tr><td><code>e_means_epochs</code></td><td>int</td><td><code>3</code></td><td>Passes over the training sample (effective with <code>ivf_train_type: "e_means"</code>).</td></tr>
 <tr><td><code>kmeans_iter_count</code></td><td>int</td><td><code>25</code> (<code>ivf</code>), <code>30</code> (<code>gno_imi</code>)</td><td>KMeans training iterations for centroid training (effective with <code>ivf_train_type: "kmeans"</code>). Higher → better bucket quality, longer build.</td></tr>
 <tr><td><code>enable_gpu_build</code></td><td>bool</td><td><code>false</code></td><td>Use the CUDA backend while building (effective for <code>ivf</code>); see <a href="#gpu-accelerated-build">GPU-accelerated build</a></td></tr>
@@ -2507,6 +2518,7 @@ auto result = index-&gt;KnnSearch(
 </tbody>
 </table>
 </div>
+<p>With <code>ivf_train_type: "kmedoids"</code>, single-query KNN requests with <code>distance_batch_func_</code> score every medoid document ID in batches of up to <code>distance_batch_size_</code>, select the <code>scan_buckets_count</code> lowest-scoring buckets (ties by bucket ID), and use the same callback on candidates in those buckets. Explicit <code>bucket_ids_</code> bypasses callback routing. Without a callback, routing still uses vector distances; other training modes continue to use vector routing even with a callback. Query filters do not apply to medoids during routing. Keep all medoid IDs scoreable, including when using a separately trained or exported model. Removing or renaming medoid IDs is rejected.</p>
 <p><code>precise_codes_layout: "bucket"</code> requires <code>use_reorder: true</code>. It supports
 <code>memory_io</code>, <code>block_memory_io</code>, <code>buffer_io</code>, <code>async_io</code>, and <code>uring_io</code>
 (when io_uring is available).
@@ -3283,11 +3295,12 @@ is computed via <strong>MaxSim</strong> (sum of maximum per-query-token similari
 </ul>
 <h2 id="how-it-works-5"><a class="header" href="#how-it-works-5">How it works</a></h2>
 <ol>
-<li><strong>Graph-driven token partitioning.</strong> Tokens are encoded in a temporary pool. Sampled real tokens initialize an HGraph; remaining tokens route through the graph, and oversized partitions split dynamically. This is not iterative k-means.</li>
+<li><strong>Graph-driven token partitioning.</strong> Tokens are encoded in a temporary pool. Sampled real tokens initialize an HGraph (batch-built with PiPNN by default); remaining tokens route through the graph, and oversized partitions split dynamically. This is not iterative k-means.</li>
 <li><strong>Representative graph routing.</strong> Each partition selects a real member token as its representative. A quantized HGraph routes each query token to candidate partitions, whose document lists form a coarse-ranked candidate set.</li>
 <li><strong>MaxSim reranking.</strong> The top <code>rerank_k</code> candidate documents are read from memory or disk and decoded. MaxSim is evaluated over these stored representations. With lossy quantization this is not exact scoring against the original FP32 input.</li>
 </ol>
-<p>Each document enters the coarse candidate set once per query, including when its accumulated coarse score is zero or contributions from query tokens cancel out.</p>
+<p>The nested HGraph uses <code>graph_type="pipnn"</code> for one-shot batch construction. This offers faster build times than the default NSW but requires dense floating-point inputs.</p>
+<p>Each document reachable through the representative graph enters the coarse candidate set once per query, including when its accumulated coarse score is zero or contributions from query tokens cancel out. On very small datasets or with certain quantizations, PiPNN may form fewer clusters than the document count — undivided documents are still guaranteed unique and valid, but the per-query candidate count may be lower.</p>
 <p>The two-stage pipeline trades candidate recall, quantization error, memory, and latency.</p>
 <h2 id="quick-start-6"><a class="header" href="#quick-start-6">Quick start</a></h2>
 <pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
@@ -3664,13 +3677,15 @@ auto result = index-&gt;KnnSearch(
 <tr><td><code>tq_chain</code></td><td>string</td><td>—</td><td>Transform chain used when <code>base_quantization_type</code> is <code>tq</code>, for example <code>"mrle, rabitq"</code>.</td></tr>
 <tr><td><code>mrle_dim</code></td><td>int</td><td><code>0</code></td><td>Prefix dimension retained by MRLE; <code>0</code> keeps the input dimension.</td></tr>
 <tr><td><code>max_degree</code></td><td>int</td><td><code>64</code></td><td>Maximum out-degree per node within a sub-graph.</td></tr>
-<tr><td><code>graph_type</code></td><td>string</td><td><code>"nsw"</code></td><td><code>nsw</code>, <code>odescent</code>, or <code>pipnn</code>. PiPNN batch-builds every constructed graph in each hierarchy, including root routing layers for <code>multi_layer</code> roots.</td></tr>
+<tr><td><code>graph_type</code></td><td>string</td><td><code>"nsw"</code></td><td><code>nsw</code>, <code>odescent</code>, or <code>pipnn</code>. With <code>pipnn</code>, PiPNN builds the root bottom graph and path graphs. ODescent builds the routing layers of a <code>multi_layer</code> root by default. With <code>pipnn_incremental_add</code>, PiPNN builds and maintains these layers.</td></tr>
 <tr><td><code>graph_storage_type</code></td><td>string</td><td><code>"flat"</code></td><td>Bottom-graph storage for a <code>multi_layer</code> root: <code>flat</code> favors construction and search speed, while <code>compressed</code> reduces graph memory. Compressed storage requires <code>max_degree &lt;= 255</code>. Single-layer roots, routing graphs, and child graphs remain sparse.</td></tr>
 <tr><td><code>ef_construction</code></td><td>int</td><td><code>400</code></td><td>Candidate list size for <code>nsw</code> builds.</td></tr>
 <tr><td><code>alpha</code></td><td>float</td><td><code>1.2</code></td><td>Pruning factor during graph construction; PiPNN requires a finite value at least <code>1.0</code>.</td></tr>
 <tr><td><code>adaptive_pruning</code></td><td>boolean</td><td><code>false</code></td><td>Optional NSW bottom forward/reverse L2 selector; see <a href="#experimental-adaptive-nsw-pruning">configuration and scope</a>.</td></tr>
 <tr><td><code>graph_iter_turn</code></td><td>int</td><td>—</td><td>ODescent iterations (effective with <code>graph_type: "odescent"</code>).</td></tr>
 <tr><td><code>neighbor_sample_rate</code></td><td>float</td><td>—</td><td>ODescent neighbor sampling rate.</td></tr>
+<tr><td><code>pipnn_incremental_add</code></td><td>bool</td><td><code>false</code></td><td>Persist PiPNN state for incremental Add with dense FP32 input.</td></tr>
+<tr><td><code>pipnn_add_use_codes</code></td><td>bool</td><td><code>false</code></td><td>Use stored code distances for incremental PiPNN routing, leaf neighbors and pruning. Requires <code>pipnn_incremental_add</code>.</td></tr>
 <tr><td><code>pipnn_max_leaf_size</code></td><td>int</td><td><code>1024</code></td><td>Maximum PiPNN partition leaf size.</td></tr>
 <tr><td><code>pipnn_min_leaf_size</code></td><td>int</td><td><code>64</code></td><td>Target used when PiPNN merges undersized leaves.</td></tr>
 <tr><td><code>pipnn_leader_sample_rate</code></td><td>float</td><td><code>0.005</code></td><td>Fraction sampled as leaders; each partition uses <code>2</code> to <code>1000</code>, bounded by its point count.</td></tr>
@@ -3685,6 +3700,8 @@ auto result = index-&gt;KnnSearch(
 <tr><td><code>precise_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Quantizer for reordering. Use <code>"rabitq"</code> with <code>rabitq_bits_per_dim_precise</code> to enable RaBitQ x+y split reorder from base storage.</td></tr>
 <tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td><code>1</code></td><td>RaBitQ stored-code bits. In x+y split mode, this is <code>x</code>, the filter bits used during graph traversal; allowed range is <code>[1, 8]</code>.</td></tr>
 <tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>unset</td><td>RaBitQ split <code>y</code> bits. When set with <code>base_quantization_type: "rabitq"</code> and <code>precise_quantization_type: "rabitq"</code>, Pyramid uses split storage; <code>rabitq_bits_per_dim_base</code> remains <code>x</code>, and <code>x + y &lt;= 8</code>.</td></tr>
+<tr><td><code>rabitq_fused_datacell</code></td><td>bool</td><td><code>false</code></td><td>Store the 64-slot root adjacency, label, cluster ID and short RaBitQ code together. Requires L2 or IP, in-memory filter codes, <code>max_degree=64</code>, split RaBitQ and reordering.</td></tr>
+<tr><td><code>rabitq_fused_layout</code></td><td>string</td><td><code>"external_supplement"</code> when enabled</td><td>Each internal ID has one separate supplement record, in memory or on disk. Full-root KNN uses the fused filter scan and lower-bound reranker. Routed path graphs retain their own adjacency and access the same vector codes. In a named hierarchy configuration the lexicographically first root owns the records.</td></tr>
 <tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td>Use the fast multi-bit RaBitQ encoder for RaBitQ base or precise storage; set to <code>false</code> for the exact encoder.</td></tr>
 <tr><td><code>fast_encode_rabitq_rounds</code></td><td>int</td><td><code>6</code></td><td>Fast RaBitQ refinement rounds in <code>[1, 32]</code>.</td></tr>
 <tr><td><code>saq_avg_bits</code></td><td>float</td><td><code>4.0</code></td><td>SAQ average record bits per dimension, in <code>[1, 8]</code>.</td></tr>
@@ -3705,7 +3722,7 @@ auto result = index-&gt;KnnSearch(
 <tr><td><code>base_pq_dim</code></td><td>int</td><td><code>1</code></td><td>Product Quantizer subspace dimension. Effective only when <code>base_quantization_type</code> is <code>pq</code> or <code>pqfs</code>.</td></tr>
 <tr><td><code>base_supplement_io_type</code></td><td>string</td><td>—</td><td>Separate IO backend for RaBitQ split supplement planes. Supported values: <code>block_memory_io</code>, <code>async_io</code>, <code>buffer_io</code>. When this key is omitted, the supplement shares <code>base_io_type</code>. Homogeneous backends (same type for base and supplement) are always supported. Mixed backends support only <code>base_io_type</code> = <code>block_memory_io</code> with <code>base_supplement_io_type</code> = <code>async_io</code> (falls back to <code>buffer_io</code> when libaio is unavailable). <code>uring_io</code> is not supported for split supplements regardless of the base backend. Effective only in RaBitQ split mode.</td></tr>
 <tr><td><code>base_supplement_file_path</code></td><td>string</td><td>—</td><td>File path for the RaBitQ supplement IO backend, required when <code>base_supplement_io_type</code> is disk-backed.</td></tr>
-<tr><td><code>build_block_size</code></td><td>int</td><td><code>10000</code></td><td>ODescent block construction size; effective only with <code>graph_type: "odescent"</code>.</td></tr>
+<tr><td><code>build_block_size</code></td><td>int</td><td><code>10000</code></td><td>Number of points per ODescent build block. A single-thread PiPNN root routing build uses one block per layer if this value is nonpositive. Multi-thread PiPNN routing sizes blocks by layer and worker count.</td></tr>
 <tr><td><code>min_in_degree</code></td><td>int</td><td><code>1</code></td><td>ODescent minimum in-degree; effective only with <code>graph_type: "odescent"</code>.</td></tr>
 <tr><td><code>extra_info</code></td><td>object</td><td><code>{"io_params": {...block_memory_io...}}</code></td><td>IO configuration for the extra-info block associated with each bottom-graph node. Use when <code>extra_info_size</code> is set in the common parameters.</td></tr>
 <tr><td><code>persist_source_id</code></td><td>bool</td><td><code>false</code></td><td>Persist the SourceID table so build-cache imports can match source identities across builds. Set to <code>true</code> before serializing an index whose cache will be reused.</td></tr>
@@ -3731,6 +3748,10 @@ behavior. Levels in <code>no_build_levels</code> are still skipped.
 The <code>pipnn_*</code> values are global to the Pyramid index; hierarchy objects may continue to override
 <code>max_degree</code> and <code>alpha</code>, and those overrides are applied when PiPNN builds that hierarchy.
 <code>ef_construction</code> does not tune PiPNN.</p>
+<h3 id="incremental-pipnn-add-1"><a class="header" href="#incremental-pipnn-add-1">Incremental PiPNN Add</a></h3>
+<p>Set <code>graph_type: "pipnn"</code> and <code>pipnn_incremental_add: true</code> before the initial Build. The default uses ordinary Add. In the default distance mode, incremental PiPNN uses the original FP32 rows for partition routing, projections, leaf neighbors, hash selection and graph pruning. Add reuses the quantizers trained during Build. SQ8 and ordinary RaBitQ use base codes. For split RaBitQ set the base and precise bit counts and use RaBitQ reorder. For 3-bit RaBitQ with independent SQ8 reorder set <code>rabitq_bits_per_dim_base: 3</code>, <code>use_reorder: true</code> and <code>precise_quantization_type: "sq8"</code>. Omit <code>rabitq_bits_per_dim_precise</code> in this configuration.</p>
+<p>Set <code>pipnn_add_use_codes: true</code> before Build or when loading an exact incremental snapshot (Pyramid v2). Loading in code mode keeps the existing graph and drops PiPNN’s historical FP32 rows. Future Add calls use stored codes. Save and reload the converted snapshot with code mode enabled. Build uses its FP32 input and saves the leaf top-k and hash projections. Add uses stored code distances for new comparisons, including splits and RobustPrune. Split RaBitQ uses both code segments. A 3-bit RaBitQ base with independent SQ8 reorder uses the SQ8 codes. Set <code>store_raw_vector: false</code> to omit the separate original-vector store as well. For plain RaBitQ without reorder, set <code>store_raw_vector: true</code>. PiPNN then reads distances from that FP32 store and keeps no additional historical FP32 rows. Plain RaBitQ without a symmetric distance source cannot use this mode. Pyramid stores projections by global ID so flat nodes can be promoted after a reload.</p>
+<p>In the default distance mode, Pyramid keeps one exact row per global internal ID across all paths and root routing layers, including points in flat nodes. On promotion it can build from the original old and new rows after a reload. When exact FP32 codes are available it borrows them. Otherwise its shared FP32 payload costs 4 × dimension bytes per point (3.84 GB for one million 960-dimensional points), in addition to graph state and query codes. File-stream and BinarySet snapshots save this shared payload once. Chunked streaming export is unavailable in incremental mode. Loading an ordinary snapshot, including a chunked snapshot, without incremental state retains ordinary Add. Incremental Pyramid does not support duplicate tracking.</p>
 <h3 id="adaptive-pipnn-pruning"><a class="header" href="#adaptive-pipnn-pruning">Adaptive PiPNN pruning</a></h3>
 <p>Set the following fields under <code>index_param</code> to enable the same final-reservoir pruning policy
 used by HGraph PiPNN:</p>
@@ -6390,7 +6411,10 @@ on Markdown or other non-C++ text.</p>
 </div>
 <p><code>make lint</code> also runs <code>scripts/linters/check-struct-names.py</code>. It checks named struct definitions
 across tracked project C/C++ files, including files outside the normal clang-tidy source scope.
-Therefore, all new named structs must use <code>CamelCase</code>.</p>
+Therefore, all new named structs must use <code>CamelCase</code> (except the explicitly allowlisted public C
+ABI opaque handles). For the rationale behind this boundary across C ABI, C++ implementation, and
+pure C test files, see the
+<a href="#why-do-c-abi-structs-use-lower_case-while-internal-c-and-test-structs-use-camelcase">FAQ</a>.</p>
 <p>For entities without an explicit project rule, follow the Google C++ style and the convention in
 the surrounding code.</p>
 <h2 id="choosing-between-class-and-struct"><a class="header" href="#choosing-between-class-and-struct">Choosing between <code>class</code> and <code>struct</code></a></h2>
@@ -6802,10 +6826,10 @@ or a measurement of generated build artifacts alone.</p>
 <p><strong>Legacy no-op measurements are not trustworthy until <a href="https://github.com/antgroup/vsag/pull/2899">#2899</a>.</strong> The standalone workflow deliberately fails its preflight on collectors without the supported schema 3 <code>true_noop</code> reporting. Separating PR builds does not itself fix the collector. While the prerequisite is unmerged, scheduled runs fail clearly instead of publishing misleading legacy baselines.</p>
 </blockquote>
 <p>PR CI’s <strong>ASan Build X86</strong> runs one <code>make asan COMPILE_JOBS=3</code>, with Ninja, compile commands, system OpenBLAS, examples and tools enabled. The Makefile still enables tests, Sanitize and ASan/UBSan; changed-source lint, downstream tests, compatibility checks and build artifacts retain their existing contracts. <code>ccache --zero-stats</code> resets counters, <strong>not cached objects</strong>. The build step logs elapsed time, and an always-run step prints verbose/fallback cache diagnostics without hiding a build failure. ccache stays enabled in its default directory on the disposable GitHub-hosted VM; no compiler cache is restored or saved between jobs. PR X86 dependency archives intentionally change from restore-and-save to <strong>restore-only</strong> (<code>actions/cache/restore@v5</code>), preventing PR contexts from writing archives back to the shared cache; this policy is not limited to the standalone benchmark.</p>
-<p>The <strong>Nightly CI / Build Performance X86</strong> profile (<code>.github/workflows/daily_test.yml</code>, <code>profile=build-performance</code>) runs weekly on Mondays at 03:23 UTC on upstream <code>main</code>, or manually from Actions. It is not a PR required check and uses separate concurrency, an Ubuntu 24.04 hosted runner, a 180-minute timeout and 14-day report retention. Once the workflow is on the default branch, for example:</p>
-<pre><code class="language-bash">gh workflow run daily_test.yml --ref main -f profile=build-performance -f ref=main
+<p>The <strong>Nightly CI / Build Performance X86</strong> profile (<code>.github/workflows/nightly-ci.yml</code>, <code>profile=build-performance</code>) runs weekly on Mondays at 03:23 UTC on upstream <code>main</code>, or manually from Actions. It is not a PR required check and uses separate concurrency, an Ubuntu 24.04 hosted runner, a 180-minute timeout and 14-day report retention. Once the workflow is on the default branch, for example:</p>
+<pre><code class="language-bash">gh workflow run nightly-ci.yml --ref main -f profile=build-performance -f ref=main
 # Or use a full 40-character commit SHA reachable from this repository's main:
-gh workflow run daily_test.yml --ref main -f profile=build-performance -f ref=&lt;full-main-history-sha&gt;
+gh workflow run nightly-ci.yml --ref main -f profile=build-performance -f ref=&lt;full-main-history-sha&gt;
 </code></pre>
 <p>The workflow must itself be dispatched from <code>main</code> (other workflow branches are skipped). It explicitly checks out <code>antgroup/vsag</code> upstream <code>main</code>, accepts only <code>main</code> or a full SHA in that fetched upstream history, and records the actual checked-out SHA (not the dispatch event SHA) and the main baseline in <code>target.txt</code>. PR refs, arbitrary branches and unmerged feature commits are intentionally rejected. Therefore a draft migration branch cannot benchmark itself through this entry point; hosted dispatch and end-to-end validation remain pending until the workflow and supported collector are available on main. Scheduled execution is disabled on forks.</p>
 <p>Security is deliberately conservative: read-only contents permission, no business secrets, no persisted checkout credentials, quoted environment input with SHA/ancestry validation, and a fixed workflow-owned Ubuntu package list instead of privileged installation scripts from the selected ref. Packages match the PR’s OpenBLAS-only host setup; keep these lists synchronized. Dependencies are checked out at pinned revisions by the existing composite action; download archives are restored <strong>without saving</strong>. There is no compiler-cache restore/save. The fresh benchmark job owns <code>build/</code> and <code>.benchmark-ccache</code>; <code>--clear-ccache</code> never touches the normal PR cache. Default <code>build/</code> retains compatibility with the existing collector/Makefile API.</p>
@@ -6884,13 +6908,38 @@ make dist-libcxx          # libc++ (Clang)
 </code></pre>
 <p>The produced tarballs contain headers, static/shared libraries, and version metadata.</p>
 <h2 id="release-publishing"><a class="header" href="#release-publishing">Release Publishing</a></h2>
-<p>To publish a new GitHub Release, use the <code>Build and Publish Release</code> workflow in the GitHub
-Actions tab and run it manually with:</p>
+<p>To publish a new GitHub Release, run the <code>Release</code> workflow from <code>main</code> in the GitHub Actions tab
+with <code>operation=release</code> and these inputs:</p>
 <ul>
-<li><code>branch</code>: the branch, tag, or commit SHA to release from</li>
-<li><code>tag_name</code>: the new release tag, such as <code>v1.0.0</code></li>
-<li><code>prerelease</code>: whether to mark the release as a prerelease</li>
+<li><code>release_version</code>: the stable release version as <code>X.Y.Z</code> without the <code>v</code> prefix. The workflow
+derives the tag <code>vX.Y.Z</code>, which must not already exist on the remote.</li>
+<li><code>source_sha</code>: the full 40-character commit SHA to release; it must be a commit reachable from
+<code>main</code>. The candidate’s <code>scripts/release/</code> must be identical to the workflow revision
+running the release, because release jobs run those helpers from the pinned checkout;
+otherwise the <code>candidate</code> job rejects it and a newer <code>source_sha</code> must be chosen.</li>
 </ul>
+<p>Only users with the <code>Maintain</code> or <code>Admin</code> repository role may start the workflow. Any other
+initiator, a non-<code>main</code> ref, an invalid version, or a commit outside <code>main</code> is rejected before any
+build starts. Every job builds from the pinned commit, so the release keeps that SHA even if <code>main</code>
+advances during the run. Prereleases are not supported.</p>
+<h3 id="pyvsag-release-wheels"><a class="header" href="#pyvsag-release-wheels">pyvsag release wheels</a></h3>
+<p>The same <code>operation=release</code> run also builds the three final pyvsag wheels from the pinned
+commit: Linux x86_64, Linux aarch64 (manylinux 2.28) and macOS 15 arm64. The checkout is tagged
+<code>vX.Y.Z</code> before the build, so the wheel metadata and the bundled <code>libvsag_c</code> both report exactly
+<code>X.Y.Z</code>, and a verification job accepts exactly these three files:</p>
+<ul>
+<li><code>pyvsag-X.Y.Z-py3-none-manylinux_2_28_x86_64.whl</code></li>
+<li><code>pyvsag-X.Y.Z-py3-none-manylinux_2_28_aarch64.whl</code></li>
+<li><code>pyvsag-X.Y.Z-py3-none-macosx_15_0_arm64.whl</code></li>
+</ul>
+<p>That job checks each wheel’s <code>METADATA</code> name/version, its <code>WHEEL</code> tag, the required
+<code>pyvsag/_version.py</code> member (which must declare <code>X.Y.Z</code>) and the delimited
+<code>VSAG_RELEASE_VERSION=vX.Y.Z</code> marker embedded in the native library, and records
+its SHA-256 and size. The marker must match exactly, including its <code>VSAG_RELEASE_VERSION=</code> prefix
+and its NUL terminator, so a library carrying <code>vX.Y.Z0</code> or <code>vX.Y.Z-dirty</code> is rejected. Every wheel
+is then installed and exercised on its target platform (Linux x86_64, Linux aarch64 and macOS 15
+arm64), and the installed <code>pyvsag.__version__</code> must equal <code>X.Y.Z</code>. Publishing these wheels to
+PyPI and GitHub Releases is a separate, later step; this workflow only builds and validates them.</p>
 <p>For a local dry run of the same packaging script, run:</p>
 <pre><code class="language-bash">COMPILE_JOBS=6 bash ./scripts/release/dist.sh
 </code></pre>
@@ -6909,6 +6958,80 @@ CMake prefers pinned names over legacy names and retains default URLs as downloa
 An unset path preserves existing behavior; an explicitly empty or unreadable path is an error.</p>
 <p>You can increase <code>COMPILE_JOBS</code> if your machine has enough memory, but the default is conservative
 to avoid out-of-memory failures in CI runners.</p>
+<h3 id="standalone-c-archive"><a class="header" href="#standalone-c-archive">Standalone C archive</a></h3>
+<p><code>bash scripts/release/dist_c.sh</code> builds <code>dist/vsag-c-&lt;tag&gt;-linux-x86_64.tar.gz</code>, a C-only
+package for hosts that have no C++ toolchain. Docker is required. The archive is built in
+the same <code>manylinux_2_28</code> image as the C++ packages, with the <code>vsag_c</code> options of
+<code>python/setup.py</code> (<code>ENABLE_PYBINDS=ON</code>), so it ships exactly the library <code>pyvsag</code> loads.
+<code>COMPILE_JOBS</code> and the optional <code>VSAG_THIRDPARTY_ENV_FILE</code> behave as in <code>dist.sh</code>.</p>
+<p>The tarball contains:</p>
+<ul>
+<li><code>include/vsag/vsag_c_api.h</code>: the public C ABI (<code>vsag_*</code> functions and opaque handles).</li>
+<li><code>include/vsag/vsag_eval_c_api.h</code>: the evaluation extension of the same ABI.</li>
+<li><code>lib/libvsag_c.so</code>: the shared library. <code>libstdc++</code> and <code>libgcc</code> are linked statically and
+only <code>vsag_*</code> symbols are exported.</li>
+<li><code>README.txt</code>: the runtime requirements of that exact binary.</li>
+<li><code>LICENSE</code> and <code>NOTICE</code> when the source tree provides them.</li>
+</ul>
+<p>Runtime requirements are Linux x86_64 with glibc &gt;= 2.28, plus the <code>DT_NEEDED</code> libraries
+listed in <code>README.txt</code> (the C library and the GCC OpenMP runtime <code>libgomp.so.1</code>). No C++
+runtime package is needed, so a C client builds with:</p>
+<pre><code class="language-bash">cc -std=c11 -I&lt;prefix&gt;/include client.c -L&lt;prefix&gt;/lib -lvsag_c
+</code></pre>
+<p><code>bash scripts/release/check_c_archive.sh &lt;archive&gt; &lt;tag&gt;</code> validates an archive without a
+build tree. It checks the layout, that every required glibc symbol version is at most
+<code>VSAG_MAX_GLIBC</code> (default <code>2.28</code>), that every shipped header preprocesses cleanly against the
+packaged <code>include/</code> directory (a compiler failure fails the check), that every exported dynamic
+symbol starts with <code>vsag_</code> and that every function declared by those headers is exported, that
+<code>DT_NEEDED</code> stays within the runtime allowlist (no <code>libstdc++</code>, <code>libgcc_s</code>, <code>libgfortran</code>,
+<code>libaio</code> or <code>liburing</code>), that no absolute <code>RPATH</code>/<code>RUNPATH</code> leaked, and that the library
+contains the exact NUL-terminated marker string <code>VSAG_RELEASE_VERSION=&lt;tag&gt;</code>. That line must
+match in full, so <code>v1.2.30</code> or <code>v1.2.3-dirty</code> never satisfies a <code>v1.2.3</code> archive. It then
+compiles <code>tests/c_client/vsag_c_client.c</code> against the packaged headers and library as a pure C
+client (<code>-std=c11</code>, no <code>-lstdc++</code>, linked with <code>-lm</code>), and runs it. The <code>Release</code> workflow runs
+that verifier in an AlmaLinux 8 (glibc 2.28) container, so the archive is proven on its
+oldest supported glibc. The C archive is built and verified by the workflow but not
+published yet.</p>
+<h3 id="release-c-archives"><a class="header" href="#release-c-archives">Release C++ archives</a></h3>
+<p>The two Linux x86_64 C++ archives, <code>vsag-vX.Y.Z-pre-cxx11-abi.tar.gz</code> and
+<code>vsag-vX.Y.Z-cxx11-abi.tar.gz</code>, are built exactly once from the pinned <code>source_sha</code>. Before the
+container build, <code>scripts/release/tag_source.sh</code> tags the checked-out commit with the final
+version and asserts that <code>git describe</code> resolves to that tag alone, so the version embedded in
+<code>libvsag.so</code> and recorded in <code>BUILD_INFO</code> is the release version. Each archive must contain the
+exact, delimited marker <code>VSAG_RELEASE_VERSION=&lt;tag&gt;</code>; a library built from another revision (for
+example <code>v9.9.90</code> or <code>v9.9.9-dirty</code>) fails instead of matching the tag as a substring.</p>
+<p>Each archive is then verified the way users receive it: downloaded into a clean Ubuntu 24.04
+environment, installed, and exercised once per supported libstdc++ ABI with GCC 13 and Clang 20.
+For every combination the workflow checks that</p>
+<ul>
+<li>a C++17 client compiles, links and runs against the archive with the matching
+<code>_GLIBCXX_USE_CXX11_ABI</code> value;</li>
+<li>the highest required glibc symbol version stays within the archive baseline: 2.17 for the
+pre-C++11 ABI (manylinux2014) and 2.28 for the C++11 ABI (manylinux_2_28);</li>
+<li><code>libvsag.so</code> exports <code>vsag::init()</code>, <code>vsag::version()</code> and <code>vsag::Factory::CreateIndex(...)</code>,
+embeds the exact <code>VSAG_RELEASE_VERSION=vX.Y.Z</code> marker, and ships the public headers, the <code>vsag</code>
+CMake package and a <code>BUILD_INFO</code> whose tag, version and commit match;</li>
+<li>every <code>NEEDED</code> entry resolves and no build-machine path leaks into <code>RPATH</code>/<code>RUNPATH</code>.</li>
+</ul>
+<p>Two independent gates must pass before anything is published. The source-build check builds the
+pinned commit from source with GCC 13 and Clang 20 for both libstdc++ ABI values, runs the
+existing unit tests, audits the C++ standard level of the debug and release objects, and runs a
+C++17 client against the installed library. The archive check exercises the two produced
+archives the way users receive them, as described above. Only when both gates succeed does the
+workflow publish, and publication requires the archive bytes to match the SHA-256 digests
+recorded by each successful archive verification job: every verification job records the digest
+of the archive it verified, and the publish job asserts that all four records exist, that each
+archive has two matching records, and that every recorded digest equals the digest of the file
+it uploads. Publication therefore only re-uploads archives that the verification jobs themselves
+digested; it is not a byte-for-byte reproducibility claim about independent rebuilds.</p>
+<p>Both archives need a C++17 toolchain configured for the matching ABI
+(<code>-D_GLIBCXX_USE_CXX11_ABI=0</code> or <code>1</code>; a mismatch fails to link) and the following runtime
+libraries, which mainstream distributions provide: glibc at or above the baseline above,
+<code>libaio</code> (<code>libaio.so.1</code>), the GNU OpenMP runtime (<code>libgomp.so.1</code>), <code>libm</code> and <code>libgcc_s</code>. The
+C++ standard library is linked into <code>libvsag.so</code> statically, so the archive adds no <code>libstdc++</code>
+runtime dependency; your client still links the standard library from its own toolchain.
+Ubuntu 24.04 and later ship only the time64 rebuild of <code>libaio</code> as <code>libaio.so.1t64</code>; there the
+archive needs a <code>libaio.so.1</code> compatibility link, which the verification environments create.</p>
 <h3 id="datacell-compile-parallelism"><a class="header" href="#datacell-compile-parallelism">Datacell compile parallelism</a></h3>
 <p><code>COMPILE_JOBS</code> controls the whole build. <code>DATACELL_COMPILE_JOBS=0</code> (the default)
 adds no separate cap: datacell and RaBitQ factory files use that same global job budget.
@@ -14937,6 +15060,36 @@ fresh-HNSW and DiskANN fixtures remain excluded; an empty maintained set cannot 
 CI cache/download producers must separately verify the complete expected asset manifest and
 hashes before publishing inputs. In particular, an entirely missing triplet or a same-size
 corrupted vector file cannot be detected from directory enumeration and size alone.</p>
+<h2 id="release-gate"><a class="header" href="#release-gate">Release Gate</a></h2>
+<p>Release candidates are gated on the pinned compatibility fixtures by two jobs in
+<code>.github/workflows/release.yml</code> that run on the pinned candidate commit.</p>
+<h3 id="pinned-fixture-inventory"><a class="header" href="#pinned-fixture-inventory">Pinned fixture inventory</a></h3>
+<p><code>scripts/release/compatibility_fixtures.json</code> is the reviewed inventory of the fixtures a
+release must load. It records the <code>compatibility-indexes</code> release id and the name, asset id,
+size and SHA-256 digest of every fixture: <code>random_512d_10K.bin</code>, plus, for each published
+<code>v*_hgraph.index</code>, that index and its <code>_build.json</code> and <code>_search.json</code> sidecars. HNSW,
+fresh-HNSW and DiskANN fixtures and orphan sidecars without an index are excluded.</p>
+<p>Refresh the inventory with an authenticated <code>gh</code> and review the result like any other code
+change:</p>
+<pre><code class="language-bash">python3 scripts/release/pin_compatibility_fixtures.py \
+  --output scripts/release/compatibility_fixtures.json
+</code></pre>
+<p><code>scripts/release/fetch_compatibility_fixtures.py</code> downloads exactly the pinned assets by
+asset id into a fresh directory, copies the manifest into it, and verifies the complete
+inventory, sizes and digests. A missing fixture or asset id is a hard failure that names the
+fixture. The release job then runs <code>scripts/check_compatibility.sh</code> against that directory
+and requires <code>Checking compatibility for: &lt;identifier&gt;</code> for every pinned identifier and the
+final <code>All compatibility checks passed</code> line.</p>
+<h3 id="hgraph-concurrency"><a class="header" href="#hgraph-concurrency">HGraph concurrency</a></h3>
+<p>On Linux x86_64 the release runs the full-size <code>(Daily) HGraph Concurrent Add</code> and
+<code>(Daily) HGraph Concurrent Add Search Remove</code> cases from <code>tests/test_hgraph.cpp</code> with a
+300-minute timeout. Every <code>VSAG_DAILY_*</code> variable is explicitly unset so the Daily planner
+cannot reduce the workload. The Catch2 JUnit report must contain exactly those two passed
+cases, with no failures, errors or skipped cases.</p>
+<h3 id="nightly-evidence"><a class="header" href="#nightly-evidence">Nightly evidence</a></h3>
+<p>Version 1 of these gates never reuses Nightly evidence: both gates always run for the
+candidate commit, so their result never depends on matching a Nightly source SHA, fixture
+inventory or test configuration.</p>
 <h2 id="local-entry-point"><a class="header" href="#local-entry-point">Local Entry Point</a></h2>
 <p>A short local pointer is kept at <code>tools/check_compatibility/README.md</code> for developers browsing the
 tool directory.</p>
@@ -15222,6 +15375,85 @@ to expand more candidates to collect enough valid results. For HGraph, consider
 to brute-force scanning.</p>
 <p>Related pages: <a href="#filtered-search">Filtered Search</a>,
 <a href="#attribute-filter-hybrid-search">Attribute Filter</a>, <a href="#extra-info">Extra Info</a>.</p>
+<h2 id="why-do-c-abi-structs-use-lower_case-while-internal-c-and-test-structs-use-camelcase"><a class="header" href="#why-do-c-abi-structs-use-lower_case-while-internal-c-and-test-structs-use-camelcase">Why do C ABI structs use <code>lower_case</code> while internal C++ and test structs use <code>CamelCase</code>?</a></h2>
+<p>VSAG intentionally separates naming rules across three layers so the public C
+interface stays idiomatic for C/FFI callers while the rest of the repository
+stays consistent and easy to lint.</p>
+<ol>
+<li>
+<p><strong>Public C ABI opaque handles use <code>lower_case</code> (<code>vsag_*</code>)</strong></p>
+<p>The public C ABI in <code>include/vsag/vsag_c_api.h</code> exposes opaque handles such as
+<code>struct vsag_index</code> (<code>vsag_index_t</code>), <code>struct vsag_dataset</code> (<code>vsag_dataset_t</code>),
+and <code>struct vsag_error</code> (<code>vsag_error_t</code>).</p>
+<p>Why:</p>
+<ul>
+<li>This boundary is designed for pure C hosts and cross-language FFI bindings
+(Python, Go, Rust, Java, Node.js), not C++ callers.</li>
+<li>Prefixed lowercase <code>snake_case</code> (<code>&lt;lib&gt;_&lt;type&gt;</code> / <code>&lt;lib&gt;_&lt;type&gt;_t</code>) is the
+established C ecosystem convention used by widely adopted C APIs of C++
+engines (for example RocksDB, DuckDB, SQLite, libuv, and libgit2).</li>
+<li>Renaming these public handle tags to <code>CamelCase</code> would go against C idioms
+and break ABI/source expectations, so VSAG explicitly allowlists only this
+finite set of public C ABI handle tags in both <code>.clang-tidy</code>
+(<code>StructIgnoredRegexp</code>) and <code>scripts/linters/check-struct-names.py</code>.</li>
+</ul>
+</li>
+<li>
+<p><strong>Internal C++ structs use <code>CamelCase</code> (including inside C ABI implementation files)</strong></p>
+<p>Even inside <code>src/vsag_c_api.cpp</code> and <code>src/vsag_c_api_internal.h</code>, internal
+helper structs such as <code>DatasetView</code>, <code>EngineState</code>, and <code>LogSink</code> must use
+<code>CamelCase</code>.</p>
+<p>Why:</p>
+<ul>
+<li>VSAG is a C++-first codebase following Google C++ naming conventions: types
+(<code>class</code>, <code>struct</code>, type template parameters) use <code>CamelCase</code>, while
+variables and free functions use <code>lower_case</code>.</li>
+<li>Keeping types visually distinct from variables and functions makes
+template-heavy code, RAII wrappers, and distance kernels easier to read.</li>
+<li>Limiting the <code>lower_case</code> allowlist to the declared public opaque handles
+prevents C-style internal structs from leaking into the C++ implementation
+and splitting the codebase into two competing styles.</li>
+</ul>
+</li>
+<li>
+<p><strong>Pure <code>.c</code> test and client files also use <code>CamelCase</code> structs today</strong></p>
+<p>Files such as <code>tests/c_client/vsag_c_client.c</code> are also checked by
+<code>scripts/linters/check-struct-names.py</code> and therefore name local structs in
+<code>CamelCase</code> (for example <code>struct MemoryStorage</code>).</p>
+<p>Why:</p>
+<ul>
+<li>Mixed C/C++ repositories generally choose between two trade-offs for <code>.c</code>
+files:
+<ul>
+<li><em>Language-split rules</em>: exempt <code>.c</code> files from C++ naming checks so C
+tests and examples can use C-style <code>snake_case</code> structs. This pays off
+when a repository maintains a large standalone C codebase or many C
+examples.</li>
+<li><em>Single repository-wide rule with a minimal allowlist</em>: enforce
+<code>CamelCase</code> across all tracked C/C++ files and exempt only the declared
+public C ABI handles.</li>
+</ul>
+</li>
+<li>Because VSAG is predominantly C++ and only maintains a handful of <code>.c</code>
+files (mainly C ABI smoke tests and build probes), a single repository-wide
+rule keeps linter maintenance minimal, avoids file-extension loopholes, and
+remains completely valid standard C11. If VSAG later grows a large
+standalone C SDK or extensive C examples, scoping <code>.c</code> files under a
+separate C naming rule would be a natural evolution.</li>
+</ul>
+</li>
+</ol>
+<p>Practical rule of thumb for contributors:</p>
+<ul>
+<li>Adding a new <strong>public C ABI opaque handle</strong> in <code>include/vsag/vsag_c_api.h</code>:
+use <code>vsag_&lt;name&gt;</code> / <code>vsag_&lt;name&gt;_t</code>, and update both <code>C_ABI_TAGS</code> in
+<code>scripts/linters/check-struct-names.py</code> and <code>StructIgnoredRegexp</code> in
+<code>.clang-tidy</code> (verified by <code>tests/scripts/check_struct_names_test.py</code>).</li>
+<li>Adding <strong>any other named <code>struct</code></strong> (in C++ code, C ABI implementation
+helpers, or C client tests): use <code>CamelCase</code>.</li>
+</ul>
+<p>Related pages: <a href="#c-coding-guide">C++ Coding Guide</a>,
+<a href="#c-api">C API</a>.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="release-notes"><a class="header" href="#release-notes">Release Notes</a></h1>
 <p>VSAG website release notes are maintained by <code>MAJOR.MINOR</code> series. Each series page covers the

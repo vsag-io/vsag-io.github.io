@@ -166,7 +166,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-32794163.js";
+            window.path_to_searchindex_js = "searchindex-22a8b80c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-35b608f1.js"></script>
@@ -760,6 +760,9 @@ false；true 也不是所有执行路径均已插桩的证明。请结合支持�
 和 C++ 包含。</p>
 <p><code>libvsag_c</code>（共享库，需 <code>ENABLE_PYBINDS=ON</code> 构建）只导出 <code>vsag_*</code> 符号。C API 通过
 <code>VSAG_C_API_VERSION</code> 标识版本，绑定在加载库时应将其与 <code>vsag_c_api_version()</code> 比较。</p>
+<p>面向 Linux x86_64 的独立 C 产物包（<code>vsag-c-&lt;version&gt;-linux-x86_64.tar.gz</code>）包含 C 头文件、
+<code>libvsag_c.so</code> 及其运行时依赖说明，纯 C 程序无需 C++ 工具链即可使用 VSAG。参见
+<a href="#独立-c-产物包">独立 C 产物包</a>。</p>
 <h2 id="约定"><a class="header" href="#约定">约定</a></h2>
 <ul>
 <li><strong>不透明句柄：</strong> <code>vsag_index_t</code>、<code>vsag_dataset_t</code>、<code>vsag_filter_t</code>、<code>vsag_search_result_t</code> 和
@@ -1497,6 +1500,8 @@ auto result = index-&gt;KnnSearch(
 <tr><td><code>ef_construction</code></td><td>int</td><td><code>400</code></td><td>构建阶段的候选集大小（越大召回越高，构建越慢）</td></tr>
 <tr><td><code>alpha</code></td><td>float</td><td><code>1.0</code></td><td>最终 robust pruning 的系数；PiPNN 要求有限且不小于 <code>1.0</code></td></tr>
 <tr><td><code>graph_type</code></td><td>string</td><td><code>"nsw"</code></td><td>构图算法：<code>nsw</code>、<code>odescent</code> 或 <code>pipnn</code></td></tr>
+<tr><td><code>pipnn_incremental_add</code></td><td>bool</td><td><code>false</code></td><td>保存 PiPNN 分区及叶内状态，支持稠密 FP32 输入的增量 Add。</td></tr>
+<tr><td><code>pipnn_add_use_codes</code></td><td>bool</td><td><code>false</code></td><td>增量 PiPNN 使用已存储的编码估算路由、叶内近邻和剪枝距离。需开启 <code>pipnn_incremental_add</code>。</td></tr>
 <tr><td><code>pipnn_max_leaf_size</code></td><td>int</td><td><code>1024</code></td><td>分区叶子的最大点数；越大候选覆盖可能越高，叶内距离计算也越多</td></tr>
 <tr><td><code>pipnn_min_leaf_size</code></td><td>int</td><td><code>64</code></td><td>合并过小叶子时使用的目标规模</td></tr>
 <tr><td><code>pipnn_leader_sample_rate</code></td><td>float</td><td><code>0.005</code></td><td>分区 leader 的采样比率；每个分区最少使用 <code>2</code> 个、最多 <code>1000</code> 个 leader，且不超过分区点数</td></tr>
@@ -1611,6 +1616,11 @@ HGraph 现有的路由层、向量存储、搜索、过滤、精排、增量 <co
 <code>OPENBLAS_NUM_THREADS=1</code>，避免 BLAS 线程影响构建线程扩展性。可复现配置
 <code>tools/eval/pipnn_parallel.yaml</code> 会在 SIFT1M 上以相同 Recall@10 目标比较 NSW、ODescent 和
 PiPNN，并通过查询验证每一份生成的图。</p>
+<h3 id="pipnn-增量-add"><a class="header" href="#pipnn-增量-add">PiPNN 增量 Add</a></h3>
+<p>在首次 Build 前设置 <code>graph_type: "pipnn"</code> 和 <code>pipnn_incremental_add: true</code>，默认仍使用普通 Add。默认距离模式接收稠密 FP32，分区路由、投影、叶内近邻、哈希筛选和图剪枝均读取原始行。Add 复用首次 Build 训练的查询量化器。SQ8 和普通 RaBitQ 使用底层码。RaBitQ split 同时指定基础位宽、补充位宽和 RaBitQ 精排。3-bit RaBitQ 配独立 SQ8 精排时，设置 <code>rabitq_bits_per_dim_base: 3</code>、<code>use_reorder: true</code>、<code>precise_quantization_type: "sq8"</code>，省略 <code>rabitq_bits_per_dim_precise</code>。</p>
+<p>默认精确模式下，底层码、精排码或原始向量存储只要在内存中保留了输入的 FP32 坐标，且未开启向量去重，HGraph 和 PiPNN 就共用这份向量，快照也只写一份。余弦距离要求 FP32 存储保留原坐标及其范数。没有合适的存储时，PiPNN 单独保存 FP32 行。加载旧版精确快照时，HGraph 分块核对历史坐标，完全一致才共用存储。Tune 移除共享存储时，PiPNN 会保留历史坐标供后续 Add 使用。</p>
+<p>在 Build 前或加载已有的精确增量快照时设置 <code>pipnn_add_use_codes: true</code>。切换后保留原图，释放 PiPNN 为历史点保存的 FP32 行，后续 Add 使用量化码估距。转换后的快照需使用编码模式重载。首次 Build 使用输入 FP32，并保存叶内 top-k 和哈希投影。Add 的新距离计算（含叶分裂和 RobustPrune）使用已存储的编码，split RaBitQ 同时使用两段码。3-bit RaBitQ 加独立 SQ8 精排且 <code>build_by_base=false</code> 时，增量构图使用 SQ8 码。设置 <code>store_raw_vector: false</code> 可同时省去独立的原始向量存储。普通 RaBitQ 无精排时，开启 <code>store_raw_vector: true</code>并保持 <code>build_by_base=false</code>可让 PiPNN 复用这份 FP32 存储计算距离，无需再保存一份历史原始向量。普通 RaBitQ 缺少对称距离源时不支持此模式。</p>
+<p>HGraph 的底图使用 PiPNN，上层使用 HGraph 的路由插入逻辑。开启 L2 向量去重时，增量 PiPNN 要求 <code>duplicate_distance_threshold: 0</code>，按 FP32 行的字节内容跨批分组。设置 <code>deduplicate_storage: true</code> 后，同组向量共用一个物理码槽。增量模式暂不支持 fused RaBitQ 存储。</p>
 <h3 id="实验性-pipnn-动态-alpha"><a class="header" href="#实验性-pipnn-动态-alpha">实验性 PiPNN 动态 alpha</a></h3>
 <p>在 <code>index_param</code> 中设置 <code>pipnn_adaptive_pruning: true</code>，将 <a href="https://github.com/antgroup/vsag/pull/2933">PR #2933</a> 的逐点计数反馈规则用于 PiPNN 最终 reservoir 剪枝。此实验功能默认关闭，仅支持 L2 和初始批量 <code>Build</code>；分区、leaf 内候选、relative hash、reservoir 内容、后续增量 <code>Add</code> 及 ODescent 路由层构建保持原有行为。</p>
 <p>设目标度数为 K，首轮按配置的 alpha 扫描原有有序 reservoir，得到接受集合 A 和已扫描的拒绝集合 B；未扫描尾部不计入 B。步长非零时，若 <code>0 &lt; |A| &lt; K</code>，保留 A，根据 <code>K/|A| &lt;= 1.5</code>、<code>(1.5, 3]</code>、<code>&gt; 3</code> 分别将 alpha 增加 1、2、3 个步长，重扫 B。若 <code>|A| = K</code>，根据 <code>|B|/K &lt; 2.5</code>、<code>[2.5, 5)</code>、<code>&gt;= 5</code> 分别将 alpha 减少 2、1、0 个步长，清空 A 并重扫完整原候选列表（包括首轮未扫描尾部）。收紧后若不足 K，保留当前接受项，按原 alpha 重扫收紧阶段新产生的拒绝集合。不会无条件补入被拒绝的邻居。</p>
@@ -2237,7 +2247,7 @@ auto result = index-&gt;KnnSearch(
 <tr><td><code>buckets_count</code></td><td>int</td><td><code>10</code></td><td>倒排列表数量（<code>ivf</code> 策略下生效）</td></tr>
 <tr><td><code>first_order_buckets_count</code></td><td>int</td><td><code>10</code></td><td>第一级桶数（<code>gno_imi</code> 策略下生效）</td></tr>
 <tr><td><code>second_order_buckets_count</code></td><td>int</td><td><code>10</code></td><td>第二级桶数（<code>gno_imi</code> 策略下生效）</td></tr>
-<tr><td><code>ivf_train_type</code></td><td>string</td><td><code>"kmeans"</code></td><td>中心训练方式：<code>kmeans</code>、<code>e_means</code>（mini-batch EMA 聚类，<a href="https://arxiv.org/abs/2611.09501">arXiv:2611.09501</a>，仅 <code>partition_strategy_type: "ivf"</code> 支持）或 <code>random</code></td></tr>
+<tr><td><code>ivf_train_type</code></td><td>string</td><td><code>"kmeans"</code></td><td>中心训练方式：<code>kmeans</code>、<code>e_means</code>（mini-batch EMA 聚类，<a href="https://arxiv.org/abs/2611.09501">arXiv:2611.09501</a>，仅 <code>partition_strategy_type: "ivf"</code> 支持）、<code>kmedoids</code>（真实文档作为中心，仅支持 FP32 和 <code>partition_strategy_type: "ivf"</code>）或 <code>random</code></td></tr>
 <tr><td><code>e_means_epochs</code></td><td>int</td><td><code>3</code></td><td>训练采样的遍历轮数（<code>ivf_train_type: "e_means"</code> 时生效）。</td></tr>
 <tr><td><code>kmeans_iter_count</code></td><td>int</td><td><code>25</code>（<code>ivf</code>）、<code>30</code>（<code>gno_imi</code>）</td><td>KMeans 质心训练的迭代次数（<code>ivf_train_type: "kmeans"</code> 时生效）。越大桶划分质量越好，构建越慢。</td></tr>
 <tr><td><code>enable_gpu_build</code></td><td>bool</td><td><code>false</code></td><td>构建时使用 CUDA 后端（<code>ivf</code> 策略下生效），参见 <a href="#gpu-加速构建">GPU 加速构建</a></td></tr>
@@ -2281,6 +2291,7 @@ auto result = index-&gt;KnnSearch(
 </tbody>
 </table>
 </div>
+<p>设为 <code>ivf_train_type: "kmedoids"</code> 时，单查询 KNN 若提供 <code>distance_batch_func_</code>，会按 <code>distance_batch_size_</code> 分批对所有 medoid 文档 ID 打分，选出分数最低的 <code>scan_buckets_count</code> 个桶（同分按桶号排序），再用同一回调给桶内候选打分。显式指定 <code>bucket_ids_</code> 时跳过回调选桶；无回调或其他训练方式仍按向量距离选桶。查询过滤器不影响选桶时的 medoid 打分。即使使用单独训练或导出的模型，也要保证所有 medoid ID 可打分。删除或重命名 medoid ID 会被拒绝。</p>
 <p><code>precise_codes_layout: "bucket"</code> 要求 <code>use_reorder: true</code>，支持 <code>memory_io</code>、
 <code>block_memory_io</code>、<code>buffer_io</code>、<code>async_io</code> 和 <code>uring_io</code>
 （需要构建环境支持 io_uring）。不支持 <code>mmap_io</code> 和 <code>pqfs</code> 精排量化。bucket 布局当前
@@ -2958,11 +2969,12 @@ SINDI_V2 仍保留 term-first posting 布局。发布时间过滤支持 mutable�
 </ul>
 <h2 id="工作原理-4"><a class="header" href="#工作原理-4">工作原理</a></h2>
 <ol>
-<li><strong>图驱动 token 分区。</strong> token 编码存入临时池，抽样真实 token 建立初始 HGraph；其余 token 通过图搜索分配到分区，过大分区动态切分。这不是迭代 k-means。</li>
+<li><strong>图驱动 token 分区。</strong> token 编码存入临时池，抽样真实 token 建立初始 HGraph（默认用 PiPNN 批量构建）；其余 token 通过图搜索分配到分区，过大分区动态切分。这不是迭代 k-means。</li>
 <li><strong>代表图粗排。</strong> 每个分区选择真实成员 token 作为代表，用量化 HGraph 为各查询 token 路由，展开分区文档列表并聚合粗排分数。</li>
 <li><strong>MaxSim 精排。</strong> 读取前 <code>rerank_k</code> 个候选文档的存储编码并解码，在存储表示上计算 MaxSim。使用有损量化时，这不等于对原始 FP32 输入的精确打分。</li>
 </ol>
-<p>每篇文档在一次查询中只进入粗排候选集一次，即使累计粗排分数为零，或不同查询 token 的分数贡献相互抵消。</p>
+<p>嵌套 HGraph 默认使用 <code>graph_type="pipnn"</code> 进行一次性批量构建，构建速度优于 NSW 但需要稠密浮点输入。</p>
+<p>每篇可达的代表图范围内的文档在一次查询中只进入粗排候选集一次，即使累计粗排分数为零，或不同查询 token 的分数贡献相互抵消。在极小型数据集或特定量化下，PiPNN 的聚类中心数可能少于文档数 —— 缺失聚类的文档仍保证结果唯一有效，但单次查询的候选数可能较少。</p>
 <p>两阶段检索在候选召回、量化误差、内存和延迟之间提供权衡。</p>
 <h2 id="快速开始-6"><a class="header" href="#快速开始-6">快速开始</a></h2>
 <pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
@@ -3315,13 +3327,15 @@ auto result = index-&gt;KnnSearch(
 <tr><td><code>tq_chain</code></td><td>string</td><td>—</td><td><code>base_quantization_type</code> 为 <code>tq</code> 时使用的变换链，例如 <code>"mrle, rabitq"</code>。</td></tr>
 <tr><td><code>mrle_dim</code></td><td>int</td><td><code>0</code></td><td>MRLE 保留的前缀维度；<code>0</code> 表示保持输入维度。</td></tr>
 <tr><td><code>max_degree</code></td><td>int</td><td><code>64</code></td><td>子图内节点的最大出度</td></tr>
-<tr><td><code>graph_type</code></td><td>string</td><td><code>"nsw"</code></td><td><code>nsw</code>、<code>odescent</code> 或 <code>pipnn</code>。PiPNN 批量构建每棵 hierarchy 中所有实际构建的图，包括 <code>multi_layer</code> 根节点的 routing 层。</td></tr>
+<tr><td><code>graph_type</code></td><td>string</td><td><code>"nsw"</code></td><td><code>nsw</code>、<code>odescent</code> 或 <code>pipnn</code>。选择 <code>pipnn</code> 时，PiPNN 构建根节点底图和路径子图，默认由 ODescent 构建 <code>multi_layer</code> 根节点的导航层。启用 <code>pipnn_incremental_add</code> 时，由 PiPNN 构建和维护这些导航层。</td></tr>
 <tr><td><code>graph_storage_type</code></td><td>string</td><td><code>"flat"</code></td><td><code>multi_layer</code> 根节点的底图存储：<code>flat</code> 偏向构建和检索速度，<code>compressed</code> 减少图内存。压缩存储要求 <code>max_degree &lt;= 255</code>。单层根图、路由图和子图仍使用 Sparse。</td></tr>
 <tr><td><code>ef_construction</code></td><td>int</td><td><code>400</code></td><td><code>nsw</code> 构图时的候选集大小</td></tr>
 <tr><td><code>alpha</code></td><td>float</td><td><code>1.2</code></td><td>构图剪枝系数；PiPNN 要求有限且不小于 <code>1.0</code></td></tr>
 <tr><td><code>adaptive_pruning</code></td><td>boolean</td><td><code>false</code></td><td>可选的 NSW 底图正向/反向 L2 选择器；见<a href="#实验性-nsw-自适应剪枝">配置与范围</a>。</td></tr>
 <tr><td><code>graph_iter_turn</code></td><td>int</td><td>—</td><td>ODescent 迭代轮数（<code>graph_type: "odescent"</code> 时生效）</td></tr>
 <tr><td><code>neighbor_sample_rate</code></td><td>float</td><td>—</td><td>ODescent 的邻居采样比率</td></tr>
+<tr><td><code>pipnn_incremental_add</code></td><td>bool</td><td><code>false</code></td><td>保存 PiPNN 分区及叶内状态，支持稠密 FP32 输入的增量 Add。</td></tr>
+<tr><td><code>pipnn_add_use_codes</code></td><td>bool</td><td><code>false</code></td><td>增量 PiPNN 使用已存储的编码估算路由、叶内近邻和剪枝距离。需开启 <code>pipnn_incremental_add</code>。</td></tr>
 <tr><td><code>pipnn_max_leaf_size</code></td><td>int</td><td><code>1024</code></td><td>PiPNN 分区叶子的最大点数</td></tr>
 <tr><td><code>pipnn_min_leaf_size</code></td><td>int</td><td><code>64</code></td><td>PiPNN 合并过小叶子时的目标规模</td></tr>
 <tr><td><code>pipnn_leader_sample_rate</code></td><td>float</td><td><code>0.005</code></td><td>分区 leader 的采样比率；每个分区使用 <code>2</code> 到 <code>1000</code> 个 leader，且不超过分区点数</td></tr>
@@ -3336,6 +3350,8 @@ auto result = index-&gt;KnnSearch(
 <tr><td><code>precise_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>精排使用的量化类型。与 <code>rabitq_bits_per_dim_precise</code> 配合设为 <code>"rabitq"</code> 时，可启用从 base storage 重排的 RaBitQ x+y split。</td></tr>
 <tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td><code>1</code></td><td>RaBitQ 底库存储码的每维位数。在 x+y split 模式下表示 <code>x</code>，即图遍历使用的 filter bits；范围为 <code>[1, 8]</code>。</td></tr>
 <tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>未设置</td><td>RaBitQ split 的 <code>y</code> bits。和 <code>base_quantization_type: "rabitq"</code>、<code>precise_quantization_type: "rabitq"</code> 一起设置时，Pyramid 使用 split storage；<code>rabitq_bits_per_dim_base</code> 仍表示 <code>x</code>，且 <code>x + y &lt;= 8</code>。</td></tr>
+<tr><td><code>rabitq_fused_datacell</code></td><td>bool</td><td><code>false</code></td><td>将根图的 64 个邻居槽、label、cluster ID 和 RaBitQ 短码放入同一条记录。需要 L2 或 IP、内存短码、<code>max_degree=64</code>、RaBitQ split 和精排。</td></tr>
+<tr><td><code>rabitq_fused_layout</code></td><td>string</td><td>启用时为 <code>"external_supplement"</code></td><td>每个内部 ID 对应一份独立的 supplement 记录，可放内存或磁盘。全库根图 KNN 复用 fused 扫描和下界精排。路径子图保留自己的邻接表并共享向量码。多命名层级按名称字典序选择第一个根图保存融合记录。</td></tr>
 <tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td>对 RaBitQ 底层或精排存储使用多 bit 快速编码器；设为 <code>false</code> 使用精确编码器</td></tr>
 <tr><td><code>fast_encode_rabitq_rounds</code></td><td>int</td><td><code>6</code></td><td>RaBitQ 快速编码的微调轮数，范围 <code>[1, 32]</code></td></tr>
 <tr><td><code>saq_avg_bits</code></td><td>float</td><td><code>4.0</code></td><td>SAQ 每维平均记录位预算，范围 <code>[1, 8]</code></td></tr>
@@ -3356,7 +3372,7 @@ auto result = index-&gt;KnnSearch(
 <tr><td><code>base_pq_dim</code></td><td>int</td><td><code>1</code></td><td>Product Quantizer（PQ）子空间维度。仅在 <code>base_quantization_type</code> 为 <code>pq</code> 或 <code>pqfs</code> 时生效。</td></tr>
 <tr><td><code>base_supplement_io_type</code></td><td>string</td><td>—</td><td>RaBitQ split 补充 plane 的独立 IO 后端。支持的值：<code>block_memory_io</code>、<code>async_io</code>、<code>buffer_io</code>。不传该键时补充 plane 共享 <code>base_io_type</code>。后端同构（base 与 supplement 使用同一 IO 类型）始终支持。混合后端仅支持 <code>base_io_type</code> = <code>block_memory_io</code> 搭配 <code>base_supplement_io_type</code> = <code>async_io</code>（无 libaio 时回退为 <code>buffer_io</code>）。无论 base 使用何种后端，split 补充 plane 均不支持 <code>uring_io</code>。仅在 RaBitQ split 模式下生效。</td></tr>
 <tr><td><code>base_supplement_file_path</code></td><td>string</td><td>—</td><td>RaBitQ 补充 IO 后端的文件路径；<code>base_supplement_io_type</code> 为磁盘后端时必须设置。</td></tr>
-<tr><td><code>build_block_size</code></td><td>int</td><td><code>10000</code></td><td>ODescent 构图的分块大小；仅在 <code>graph_type: "odescent"</code> 时生效。</td></tr>
+<tr><td><code>build_block_size</code></td><td>int</td><td><code>10000</code></td><td>ODescent 每个构建分块的点数。PiPNN 单线程构建根导航层时，非正值表示整层作为一个分块。多线程构建导航层时，按该层点数和线程数分块。</td></tr>
 <tr><td><code>min_in_degree</code></td><td>int</td><td><code>1</code></td><td>ODescent 节点的最小入度；仅在 <code>graph_type: "odescent"</code> 时生效。</td></tr>
 <tr><td><code>extra_info</code></td><td>object</td><td><code>{"io_params": {...block_memory_io...}}</code></td><td>每个底图节点附加信息块的 IO 配置。在公共参数中设置 <code>extra_info_size</code> 时使用。</td></tr>
 <tr><td><code>persist_source_id</code></td><td>bool</td><td><code>false</code></td><td>持久化 SourceID 表，使构建缓存在跨构建时可以匹配源标识。在对缓存在后续构建中将重用的索引进行序列化前设为 <code>true</code>。</td></tr>
@@ -3379,6 +3395,10 @@ auto result = index-&gt;KnnSearch(
 <code>pipnn_*</code> 参数在整个 Pyramid 索引中共享；hierarchy 对象仍可分别覆盖
 <code>max_degree</code> 和 <code>alpha</code>，PiPNN 构建该 hierarchy 时会使用这些覆盖值。
 <code>ef_construction</code> 不调节 PiPNN。</p>
+<h3 id="pipnn-增量-add-1"><a class="header" href="#pipnn-增量-add-1">PiPNN 增量 Add</a></h3>
+<p>在首次 Build 前设置 <code>graph_type: "pipnn"</code> 和 <code>pipnn_incremental_add: true</code>，默认仍使用普通 Add。默认距离模式接收稠密 FP32，分区路由、投影、叶内近邻、哈希筛选和图剪枝均读取原始行。Add 复用首次 Build 训练的查询量化器。SQ8 和普通 RaBitQ 使用底层码。RaBitQ split 同时指定基础位宽、补充位宽和 RaBitQ 精排。3-bit RaBitQ 配独立 SQ8 精排时，设置 <code>rabitq_bits_per_dim_base: 3</code>、<code>use_reorder: true</code>、<code>precise_quantization_type: "sq8"</code>，省略 <code>rabitq_bits_per_dim_precise</code>。</p>
+<p>在 Build 前或加载已有的精确增量快照（Pyramid v2）时设置 <code>pipnn_add_use_codes: true</code>。切换后保留原图，释放 PiPNN 为历史点保存的 FP32 行，后续 Add 使用量化码估距。转换后的快照需使用编码模式重载。首次 Build 使用输入 FP32，并保存叶内 top-k 和哈希投影。Add 的新距离计算（含叶分裂和 RobustPrune）使用已存储的编码，split RaBitQ 同时使用两段码。3-bit RaBitQ 加独立 SQ8 精排时，增量构图使用 SQ8 码。设置 <code>store_raw_vector: false</code> 可同时省去独立的原始向量存储。普通 RaBitQ 无精排时，开启 <code>store_raw_vector: true</code>可让 PiPNN 复用这份 FP32 存储计算距离，无需再保存一份历史原始向量。普通 RaBitQ 缺少对称距离源时不支持此模式。Pyramid 按全局 ID 保存投影，重载后平铺节点升级时也能取回旧点投影。</p>
+<p>默认距离模式下，Pyramid 以全局内部 ID 共享 FP32 行，平铺节点中的旧点也会保留原值。路径节点升级及根路由层可在重载后读取同一份数据。已有能精确还原原行的 FP32 存储时直接复用，否则额外保存每点 4 × 维度字节，100 万条 960 维向量合计 3.84 GB，另计查询码和图状态。文件流和 BinarySet 快照只保存一份共享行。增量模式不支持分块 streaming 写出。已有的普通快照（含分块格式）缺少增量状态时，加载后仍使用普通 Add。Pyramid 增量模式暂不支持重复向量跟踪。</p>
 <h3 id="pipnn-动态-alpha-剪枝"><a class="header" href="#pipnn-动态-alpha-剪枝">PiPNN 动态 alpha 剪枝</a></h3>
 <p>在 <code>index_param</code> 下设置以下字段，即可启用 HGraph PiPNN 使用的最终候选池剪枝策略：</p>
 <pre><code class="language-json">{
@@ -5775,8 +5795,10 @@ private:
 </table>
 </div>
 <p><code>make lint</code> 还会运行 <code>scripts/linters/check-struct-names.py</code>，检查所有已被 Git 跟踪的项目 C/C++
-文件中的具名结构体，包括 clang-tidy 常规检查范围之外的文件。因此，新建的具名结构体都必须使用
-<code>CamelCase</code>。</p>
+文件中的具名结构体，包括 clang-tidy 常规检查范围之外的文件。因此，除显式白名单豁免的公开 C ABI
+不透明句柄外，新建的具名结构体都必须使用 <code>CamelCase</code>。关于公开 C ABI、内部 C++ 与纯 C 测试文件
+之间这一命名边界的设计原因，请参阅
+<a href="#为什么公开-c-abi-结构体使用小写而内部-c-和测试代码中的结构体要求-camelcase">FAQ 常见问题</a>。</p>
 <p>对于没有项目专用规则的对象，请遵循 Google C++ 风格以及所在模块的现有约定。</p>
 <h2 id="选择-class-还是-struct"><a class="header" href="#选择-class-还是-struct">选择 <code>class</code> 还是 <code>struct</code></a></h2>
 <p>当类型是被动、值语义的数据载体时，使用 <code>struct</code>：</p>
@@ -6161,10 +6183,10 @@ stamp、日志和元数据不计入 <code>local_bytes</code>，也不计入准�
 <p><strong><a href="https://github.com/antgroup/vsag/pull/2899"> #2899 </a> 修复前，旧版 no-op 测量不可信。</strong> 独立工作流会对缺少受支持 schema 3 <code>true_noop</code> 报告能力的 collector 明确预检失败。拆分 PR 构建本身并不修复 collector；前置 PR 尚未合并时，定时任务会失败，而不是发布误导性的旧版基线。</p>
 </blockquote>
 <p>PR CI 的 <strong>ASan Build X86</strong> 只运行一次 <code>make asan COMPILE_JOBS=3</code>，保留 Ninja、compile commands、system OpenBLAS、examples 和 tools。Makefile 仍启用 tests、Sanitize 和 ASan/UBSan，changed-source lint、下游测试、兼容性检查及构建产物契约保持不变。<code>ccache --zero-stats</code> 只重置统计，<strong>不删除缓存对象</strong>。构建步骤记录耗时，always 步骤输出 verbose/兼容回退缓存诊断，不掩盖真实构建失败；ccache 仍启用并使用一次性 GitHub-hosted VM 上的默认目录，不跨 job 恢复或保存编译缓存。PR X86 的依赖归档缓存有意从恢复并保存改为<strong>只恢复</strong>（<code>actions/cache/restore@v5</code>），防止 PR 上下文将归档写回共享缓存；这项策略并不只适用于独立 benchmark。</p>
-<p><strong>Nightly CI / Build Performance X86</strong> 配置（<code>.github/workflows/daily_test.yml</code>, <code>profile=build-performance</code>）每周一 UTC 03:23 测 upstream <code>main</code>，也可通过 Actions 手动运行。它不是 PR required check，使用独立 concurrency、Ubuntu 24.04 hosted runner、180 分钟超时和 14 天报告保留期。工作流进入默认分支后，可运行：</p>
-<pre><code class="language-bash">gh workflow run daily_test.yml --ref main -f profile=build-performance -f ref=main
+<p><strong>Nightly CI / Build Performance X86</strong> 配置（<code>.github/workflows/nightly-ci.yml</code>, <code>profile=build-performance</code>）每周一 UTC 03:23 测 upstream <code>main</code>，也可通过 Actions 手动运行。它不是 PR required check，使用独立 concurrency、Ubuntu 24.04 hosted runner、180 分钟超时和 14 天报告保留期。工作流进入默认分支后，可运行：</p>
+<pre><code class="language-bash">gh workflow run nightly-ci.yml --ref main -f profile=build-performance -f ref=main
 # 或指定本仓库 main 历史中可达的完整 40 位 commit SHA：
-gh workflow run daily_test.yml --ref main -f profile=build-performance -f ref=&lt;full-main-history-sha&gt;
+gh workflow run nightly-ci.yml --ref main -f profile=build-performance -f ref=&lt;full-main-history-sha&gt;
 </code></pre>
 <p>工作流本身必须从 <code>main</code> dispatch（其他工作流分支会被跳过），并显式 checkout <code>antgroup/vsag</code> upstream <code>main</code>，只接受 <code>main</code> 或该已获取 upstream 历史中的完整 SHA，并将实际 checkout 的 SHA（不是 dispatch 事件 SHA）及 main 基线写入 <code>target.txt</code>。PR ref、任意分支和未合并功能提交均被有意拒绝，因此迁移草稿分支无法通过此入口测量自己；hosted dispatch 和端到端验收需等工作流及受支持 collector 进入 main 后完成。fork 的定时任务被禁用。</p>
 <p>安全边界采取保守策略：contents 只读权限、不使用业务 secrets、不保留 checkout 凭据，通过环境变量传递并引用输入，校验 SHA 及祖先关系；Ubuntu 安装使用工作流自身固定的包列表，而不以特权运行目标 ref 的安装脚本。包列表与 PR 的 OpenBLAS-only host 准备一致，后续应保持同步。现有 composite action checkout 固定版本的依赖源码；下载归档缓存只恢复、<strong>不保存</strong>，编译缓存完全不跨运行恢复或保存。全新 benchmark job 独占 <code>build/</code> 和 <code>.benchmark-ccache</code>，<code>--clear-ccache</code> 不触碰普通 PR 缓存；保留默认 <code>build/</code> 以兼容现有 collector/Makefile API。</p>
@@ -6241,12 +6263,20 @@ Docker 构建中。安装 wheel、使用源码树中的构建结果以及运行�
 <code>VSAG_THIRDPARTY_*</code> 环境变量，从本地路径或内网镜像（内网 HTTP 服务、OSS 存储桶等）获取每个
 压缩包。完整的变量列表与示例见<a href="#离线--内网环境构建-1">离线 / 内网环境构建</a>。</p>
 <h2 id="发布流程"><a class="header" href="#发布流程">发布流程</a></h2>
-<p>如果要在 GitHub 上手动发布 Release，请到 GitHub Actions 页面运行 <code>Build and Publish Release</code> 工作流，并填写以下参数：</p>
+<p>如果要在 GitHub 上手动发布 Release，请在 <code>main</code> 分支上运行 <code>Release</code> 工作流，选择 <code>operation=release</code> 并填写以下参数：</p>
 <ul>
-<li><code>branch</code>：要发布的分支、tag 或 commit SHA</li>
-<li><code>tag_name</code>：新的发布标签，例如 <code>v1.0.0</code></li>
-<li><code>prerelease</code>：是否标记为预发布版本</li>
+<li><code>release_version</code>：稳定版本号 <code>X.Y.Z</code>（不带 <code>v</code> 前缀）。工作流据此推导发布标签 <code>vX.Y.Z</code>，该标签不能已存在于远端。</li>
+<li><code>source_sha</code>：要发布的完整 40 位 commit SHA，必须是 <code>main</code> 上可达的提交。候选提交的 <code>scripts/release/</code> 必须与执行发布的工作流版本完全一致（发布任务从固定的候选提交运行这些脚本），否则会在 candidate 阶段被拒绝，需要选择更新的 <code>source_sha</code>。</li>
 </ul>
+<p>只有仓库角色为 <code>Maintain</code> 或 <code>Admin</code> 的用户才能启动该工作流。其他发起人、非 <code>main</code> 的分支、非法版本号或在 <code>main</code> 之外的提交都会在开始构建前被拒绝。所有 job 都基于该固定提交构建，即使运行期间 <code>main</code> 继续前进，发布内容也保持不变。不支持预发布版本。</p>
+<h3 id="pyvsag-发布-wheel"><a class="header" href="#pyvsag-发布-wheel">pyvsag 发布 wheel</a></h3>
+<p>同一次 <code>operation=release</code> 运行还会基于固定提交构建最终发布的三个 pyvsag wheel：Linux x86_64、Linux aarch64（manylinux 2.28）和 macOS 15 arm64。构建前会把该检出打上 <code>vX.Y.Z</code> 标签，因此 wheel 元数据和内置的 <code>libvsag_c</code> 都恰好报告 <code>X.Y.Z</code>，校验 job 只接受以下三个文件：</p>
+<ul>
+<li><code>pyvsag-X.Y.Z-py3-none-manylinux_2_28_x86_64.whl</code></li>
+<li><code>pyvsag-X.Y.Z-py3-none-manylinux_2_28_aarch64.whl</code></li>
+<li><code>pyvsag-X.Y.Z-py3-none-macosx_15_0_arm64.whl</code></li>
+</ul>
+<p>该校验 job 会检查每个 wheel 的 <code>METADATA</code> 名称与版本、<code>WHEEL</code> 标签、必需的 <code>pyvsag/_version.py</code>（其内容必须声明 <code>X.Y.Z</code>），以及原生库中嵌入的、带分隔符的 <code>VSAG_RELEASE_VERSION=vX.Y.Z</code> 标记，并记录其 SHA-256 和大小。该标记必须精确匹配，包括前缀 <code>VSAG_RELEASE_VERSION=</code> 和结尾的 NUL 字节，因此携带 <code>vX.Y.Z0</code> 或 <code>vX.Y.Z-dirty</code> 的原生库会被拒绝。随后每个 wheel 都会在对应的目标平台上安装并实际运行测试（Linux x86_64、Linux aarch64 和 macOS 15 arm64），安装后的 <code>pyvsag.__version__</code> 必须等于 <code>X.Y.Z</code>。把这些 wheel 发布到 PyPI 和 GitHub Releases 属于后续独立步骤；本工作流只负责构建与校验。</p>
 <p>如果你想在本地手动执行同样的打包流程，可以运行：</p>
 <pre><code class="language-bash">COMPILE_JOBS=6 bash ./scripts/release/dist.sh
 </code></pre>
@@ -6262,6 +6292,65 @@ CMake 优先使用带版本后缀的变量，再使用旧变量，并保留默�
 不设置该路径时保持原有行为；显式设置为空或不可读路径会报错。</p>
 <p>如果机器内存足够，可以适当调大 <code>COMPILE_JOBS</code>；默认值会比较保守，以避免 CI 里再次触发
 内存不足。</p>
+<h3 id="独立-c-产物包"><a class="header" href="#独立-c-产物包">独立 C 产物包</a></h3>
+<p><code>bash scripts/release/dist_c.sh</code> 生成 <code>dist/vsag-c-&lt;tag&gt;-linux-x86_64.tar.gz</code>，供没有 C++ 工具链的
+宿主使用，需要 Docker。产物在与 C++ 包相同的 <code>manylinux_2_28</code> 镜像中构建，使用
+<code>python/setup.py</code> 里 <code>vsag_c</code> 的选项（<code>ENABLE_PYBINDS=ON</code>），因此其中就是 <code>pyvsag</code> 加载的那个库。
+<code>COMPILE_JOBS</code> 与可选的 <code>VSAG_THIRDPARTY_ENV_FILE</code> 的用法与 <code>dist.sh</code> 相同。</p>
+<p>压缩包内容：</p>
+<ul>
+<li><code>include/vsag/vsag_c_api.h</code>：公开 C ABI（<code>vsag_*</code> 函数与不透明句柄）。</li>
+<li><code>include/vsag/vsag_eval_c_api.h</code>：同一 ABI 的评测扩展。</li>
+<li><code>lib/libvsag_c.so</code>：共享库；<code>libstdc++</code> 与 <code>libgcc</code> 静态链接，只导出 <code>vsag_*</code> 符号。</li>
+<li><code>README.txt</code>：该二进制自身的运行时依赖说明。</li>
+<li>源码树提供时包含 <code>LICENSE</code> 和 <code>NOTICE</code>。</li>
+</ul>
+<p>运行时要求为 Linux x86_64、glibc &gt;= 2.28，以及 <code>README.txt</code> 中列出的 <code>DT_NEEDED</code> 依赖
+（C 库与 GCC OpenMP 运行时 <code>libgomp.so.1</code>）。不需要任何 C++ 运行时包，C 客户端可直接构建：</p>
+<pre><code class="language-bash">cc -std=c11 -I&lt;prefix&gt;/include client.c -L&lt;prefix&gt;/lib -lvsag_c
+</code></pre>
+<p><code>bash scripts/release/check_c_archive.sh &lt;archive&gt; &lt;tag&gt;</code> 不需要构建目录即可校验产物：检查目录结构，
+所有必需的 glibc 符号版本不超过 <code>VSAG_MAX_GLIBC</code>（默认 <code>2.28</code>），随包的每个头文件都能针对包内
+<code>include/</code> 目录正常完成预处理（编译失败即校验失败），所有导出的动态符号以 <code>vsag_</code> 开头且这些头文件
+声明的每个函数都已导出，<code>DT_NEEDED</code> 位于运行时白名单内（不允许 <code>libstdc++</code>、<code>libgcc_s</code>、<code>libgfortran</code>、
+<code>libaio</code>、<code>liburing</code>），没有泄漏绝对 <code>RPATH</code>/<code>RUNPATH</code>，并且库中包含完整的、以 NUL 结尾的标记串
+<code>VSAG_RELEASE_VERSION=&lt;tag&gt;</code>。该行必须整行匹配，因此 <code>v1.2.30</code> 或 <code>v1.2.3-dirty</code> 无法满足 <code>v1.2.3</code>
+的产物。随后它把 <code>tests/c_client/vsag_c_client.c</code> 当作纯 C 客户端编译（<code>-std=c11</code>，不带 <code>-lstdc++</code>，
+并链接 <code>-lm</code>），并用包中的库运行。<code>Release</code> 工作流在 AlmaLinux 8（glibc 2.28）容器中运行该校验，因此
+产物在支持的最老 glibc 上得到验证。该 C 产物当前由工作流构建并校验，但尚未发布。</p>
+<h3 id="发布用-c-压缩包"><a class="header" href="#发布用-c-压缩包">发布用 C++ 压缩包</a></h3>
+<p>两个 Linux x86_64 C++ 压缩包 <code>vsag-vX.Y.Z-pre-cxx11-abi.tar.gz</code> 与
+<code>vsag-vX.Y.Z-cxx11-abi.tar.gz</code> 只基于固定的 <code>source_sha</code> 构建一次。容器构建前，
+<code>scripts/release/tag_source.sh</code> 会用最终版本号给检出的提交打标签，并断言 <code>git describe</code>
+只会解析出该标签，因此 <code>libvsag.so</code> 中嵌入的版本与 <code>BUILD_INFO</code> 记录的版本就是发布版本。
+每个压缩包都必须包含精确、带分隔符的标记 <code>VSAG_RELEASE_VERSION=&lt;tag&gt;</code>；由其他修订构建的库
+（例如 <code>v9.9.90</code> 或 <code>v9.9.9-dirty</code>）不会被当作子串命中，而是直接失败。</p>
+<p>随后按用户实际获取的方式校验每个压缩包：下载到干净的 Ubuntu 24.04 环境、安装，并针对每种
+受支持的 libstdc++ ABI，分别使用 GCC 13 与 Clang 20 执行以下检查：</p>
+<ul>
+<li>使用匹配的 <code>_GLIBCXX_USE_CXX11_ABI</code> 值编译、链接并运行 C++17 客户端；</li>
+<li>最高所需的 glibc 符号版本不超过压缩包基线：pre-C++11 ABI 为 2.17（manylinux2014），
+C++11 ABI 为 2.28（manylinux_2_28）；</li>
+<li><code>libvsag.so</code> 导出 <code>vsag::init()</code>、<code>vsag::version()</code> 与 <code>vsag::Factory::CreateIndex(...)</code>，
+嵌入精确的 <code>VSAG_RELEASE_VERSION=vX.Y.Z</code> 标记，并附带公开头文件、<code>vsag</code> CMake 包，以及与
+tag、version、commit 匹配的 <code>BUILD_INFO</code>；</li>
+<li>所有 <code>NEEDED</code> 条目均可解析，且 <code>RPATH</code>/<code>RUNPATH</code> 中不残留构建机路径。</li>
+</ul>
+<p>发布前必须通过两道相互独立的校验。源码构建校验会在固定提交上用 GCC 13 与 Clang 20、针对
+两种 libstdc++ ABI 从源码构建 VSAG，运行既有单元测试，审计 debug 与 release 产物的 C++
+标准等级，并针对安装后的库编译运行 C++17 客户端。压缩包校验则按用户实际获取的方式校验
+上述两个压缩包。只有两道校验都通过才会发布；同时，发布要求压缩包的实际字节与每个成功的
+压缩包校验任务记录的 SHA-256 摘要一致：每个校验任务都会记录它所校验压缩包的摘要，发布
+任务会断言四条记录齐备、每个压缩包各有两条匹配记录，且每条记录的摘要都等于它即将上传的
+文件摘要。因此发布阶段只会重新上传已被校验任务记录摘要的压缩包，这并不等于声称独立重建
+可以逐字节复现。</p>
+<p>两个压缩包在构建时需要按对应 ABI 配置的 C++17 工具链（<code>-D_GLIBCXX_USE_CXX11_ABI=0</code> 或
+<code>1</code>，不匹配会导致链接失败），运行时需要以下库，主流发行版均已提供：不低于上述基线的
+glibc、<code>libaio</code>（<code>libaio.so.1</code>）、GNU OpenMP 运行时（<code>libgomp.so.1</code>）、<code>libm</code> 与
+<code>libgcc_s</code>。C++ 标准库已静态链接进 <code>libvsag.so</code>，因此该压缩包不会额外引入 <code>libstdc++</code>
+运行时依赖；客户端仍会从自己的工具链链接标准库。Ubuntu 24.04 及更高版本只提供 libaio 的
+time64 重建版本 <code>libaio.so.1t64</code>，此时需要为压缩包创建 <code>libaio.so.1</code> 兼容链接，校验环境
+即按此方式准备。</p>
 <h3 id="datacell-编译并行度"><a class="header" href="#datacell-编译并行度">Datacell 编译并行度</a></h3>
 <p><code>COMPILE_JOBS</code> 控制整个项目的编译并行度。<code>DATACELL_COMPILE_JOBS=0</code>（默认值）
 不添加单独上限，datacell 和 RaBitQ factory 文件与其他文件共享总并行额度。
@@ -13631,6 +13720,29 @@ cmake --build build-release -j
 查询并核对原始 ID。已移除的 HNSW、fresh-HNSW、DiskANN 索引继续排除；没有受维护索引时不能通过。</p>
 <p>上述检查验证本地文件结构，不验证发布资产全集及内容摘要。CI 缓存或下载的生成方必须在发布输入前
 独立核对完整预期资产清单和摘要；仅枚举目录、检查大小无法识别整个索引文件组缺失或同长度向量文件损坏。</p>
+<h2 id="发布门禁"><a class="header" href="#发布门禁">发布门禁</a></h2>
+<p>发布候选版本由 <code>.github/workflows/release.yml</code> 中的两个任务把关，两者都在固定的候选提交上运行。</p>
+<h3 id="固定的索引文件清单"><a class="header" href="#固定的索引文件清单">固定的索引文件清单</a></h3>
+<p><code>scripts/release/compatibility_fixtures.json</code> 是经过评审的兼容性索引文件清单，记录了发布必须成功
+加载的全部文件。它保存 <code>compatibility-indexes</code> 发布的 release id，以及每个文件的名称、资产 id、大小
+和 SHA-256 摘要：<code>random_512d_10K.bin</code>，以及每个已发布的 <code>v*_hgraph.index</code> 及其 <code>_build.json</code> 和
+<code>_search.json</code> 配套文件。HNSW、fresh-HNSW、DiskANN 索引以及没有对应索引的孤立配套文件不在清单内。</p>
+<p>需要更新清单时，使用已认证的 <code>gh</code> 重新生成，并把结果作为普通代码变更评审：</p>
+<pre><code class="language-bash">python3 scripts/release/pin_compatibility_fixtures.py \
+  --output scripts/release/compatibility_fixtures.json
+</code></pre>
+<p><code>scripts/release/fetch_compatibility_fixtures.py</code> 按资产 id 只下载清单中固定的文件到一个全新目录，
+把清单复制到该目录，然后校验文件全集、大小和摘要。缺少任何文件或资产 id 都会直接失败，并在错误
+信息中指出该文件。随后发布任务在该目录上运行 <code>scripts/check_compatibility.sh</code>，要求每个固定标识都
+出现 <code>Checking compatibility for: &lt;标识&gt;</code>，并以 <code>All compatibility checks passed</code> 结尾。</p>
+<h3 id="hgraph-并发测试"><a class="header" href="#hgraph-并发测试">HGraph 并发测试</a></h3>
+<p>在 Linux x86_64 上，发布流程会以完整规模运行 <code>tests/test_hgraph.cpp</code> 中的
+<code>(Daily) HGraph Concurrent Add</code> 与 <code>(Daily) HGraph Concurrent Add Search Remove</code> 两个用例，超时时间
+为 300 分钟。运行时显式清除所有 <code>VSAG_DAILY_*</code> 变量，避免 Daily 规划器缩减工作量。Catch2 的 JUnit
+报告必须恰好包含这两个通过的用例，不允许失败、错误或跳过。</p>
+<h3 id="nightly-证据"><a class="header" href="#nightly-证据">Nightly 证据</a></h3>
+<p>v1 的发布门禁不复用 Nightly 证据：两个门禁始终在候选提交上执行，因此结果不依赖于 Nightly 的源码
+SHA、索引文件清单或测试配置是否一致。</p>
 <h2 id="本地入口"><a class="header" href="#本地入口">本地入口</a></h2>
 <p><code>tools/check_compatibility/README_zh.md</code> 保留为浏览工具目录时的简短入口。</p>
 <div style="break-before: page; page-break-before: always;"></div>
@@ -13910,6 +14022,50 @@ HGraph 可以在图遍历过程中基于这段字节做过滤。
 <p>相关页面：<a href="#带过滤的搜索">带过滤的搜索</a>、
 <a href="#属性过滤混合搜索">属性过滤</a>、
 <a href="#extra-info附加信息">Extra Info（附加信息）</a>。</p>
+<h2 id="为什么公开-c-abi-结构体使用小写而内部-c-和测试代码中的结构体要求-camelcase"><a class="header" href="#为什么公开-c-abi-结构体使用小写而内部-c-和测试代码中的结构体要求-camelcase">为什么公开 C ABI 结构体使用小写，而内部 C++ 和测试代码中的结构体要求 <code>CamelCase</code>？</a></h2>
+<p>VSAG 在不同代码层次上刻意采用了分层命名策略，核心目标是在<strong>对外保持地道 C/FFI 习惯</strong>与<strong>对内保持统一、低维护成本的代码风格</strong>之间取得平衡。</p>
+<ol>
+<li>
+<p><strong>公开 C ABI 的不透明句柄使用小写 <code>lower_case</code>（<code>vsag_*</code>）</strong></p>
+<p>在 <code>include/vsag/vsag_c_api.h</code> 中，公开 C ABI 暴露的不透明句柄（opaque handle）统一采用带库前缀的小写形式，例如 <code>struct vsag_index</code>（<code>vsag_index_t</code>）、<code>struct vsag_dataset</code>（<code>vsag_dataset_t</code>）、<code>struct vsag_error</code>（<code>vsag_error_t</code>）。</p>
+<p>原因：</p>
+<ul>
+<li>C ABI 面向纯 C 宿主和跨语言 FFI 绑定（Python、Go、Rust、Java、Node.js），而不是 C++ 调用方。</li>
+<li>带库前缀的小写 <code>snake_case</code>（<code>&lt;lib&gt;_&lt;type&gt;</code> / <code>&lt;lib&gt;_&lt;type&gt;_t</code>）是 C 生态最常见、最自然的约定，也被 RocksDB、DuckDB、SQLite、libuv、libgit2 等主流引擎的 C API 广泛采用。</li>
+<li>如果为了迎合 C++ 规则把公开句柄改成 <code>CamelCase</code>，既违背 C 生态习惯，也会影响 ABI 与源码层面的稳定性。因此 VSAG 仅在 <code>.clang-tidy</code>（<code>StructIgnoredRegexp</code>）和 <code>scripts/linters/check-struct-names.py</code> 中对这一组有限的公开句柄做了精确白名单豁免。</li>
+</ul>
+</li>
+<li>
+<p><strong>内部 C++ 结构体一律使用 <code>CamelCase</code>（包括 C ABI 的实现文件内部）</strong></p>
+<p>即使是在 <code>src/vsag_c_api.cpp</code> 和 <code>src/vsag_c_api_internal.h</code> 中，除了上述公开句柄的定义外，所有内部辅助结构体（例如 <code>DatasetView</code>、<code>EngineState</code>、<code>LogSink</code>）都必须使用 <code>CamelCase</code>。</p>
+<p>原因：</p>
+<ul>
+<li>VSAG 是以 C++ 为主的代码库，整体遵循 Google C++ 命名风格：类型名（<code>class</code>、<code>struct</code>、类型模板参数）用 <code>CamelCase</code>，变量和自由函数用 <code>lower_case</code>。</li>
+<li>让类型名在视觉上与变量名、函数名清晰区分，有助于阅读复杂的模板、RAII 封装和距离计算代码。</li>
+<li>将小写白名单严格收敛在“公开声明的 C ABI 句柄”上，可以防止 C 风格内部结构体蔓延到 C++ 实现中，避免代码库分裂成两套风格。</li>
+</ul>
+</li>
+<li>
+<p><strong>纯 <code>.c</code> 测试与客户端文件目前也统一使用 <code>CamelCase</code> 结构体</strong></p>
+<p>像 <code>tests/c_client/vsag_c_client.c</code> 这样的纯 C 客户端测试同样在 <code>scripts/linters/check-struct-names.py</code> 的检查范围内，因此其中的局部结构体也使用 <code>CamelCase</code>（例如 <code>struct MemoryStorage</code>）。</p>
+<p>原因：</p>
+<ul>
+<li>在 C/C++ 混合仓库里，对 <code>.c</code> 文件通常有两种工程取舍：
+<ul>
+<li><strong>按语言分治</strong>：把 <code>.c</code> 文件排除在 C++ 命名检查之外，允许 <code>.c</code> 代码使用 C 惯用的 <code>snake_case</code> 结构体。当仓库维护了较大规模的独立 C 代码或大量 C 示例时，这种方式更友好。</li>
+<li><strong>全仓统一规则 + 最小白名单</strong>：对所有被跟踪的 C/C++ 文件统一执行 <code>CamelCase</code>，仅对公开 C ABI 句柄做白名单豁免。</li>
+</ul>
+</li>
+<li>VSAG 目前 99% 以上是 C++ 代码，<code>.c</code> 文件极少（主要是 C ABI 冒烟测试和构建探针）。采用全仓单一规则能够让 lint 工具保持简单、避免按后缀豁免带来的规则裂口，同时 <code>struct MemoryStorage</code> 在标准 C11 中也是完全合法的写法。如果未来 VSAG 扩展出大规模的独立 C SDK 或大量纯 C 示例，再把 <code>.c</code> 文件单独拆分规则会是更自然的演进方向。</li>
+</ul>
+</li>
+</ol>
+<p>给贡献者的实践准则：</p>
+<ul>
+<li>在 <code>include/vsag/vsag_c_api.h</code> 中新增<strong>公开 C ABI 不透明句柄</strong>：使用 <code>vsag_&lt;name&gt;</code> / <code>vsag_&lt;name&gt;_t</code>，并同步更新 <code>scripts/linters/check-struct-names.py</code> 中的 <code>C_ABI_TAGS</code> 与 <code>.clang-tidy</code> 中的 <code>StructIgnoredRegexp</code>（由 <code>tests/scripts/check_struct_names_test.py</code> 校验两者一致）。</li>
+<li>新增<strong>其他任何具名 <code>struct</code></strong>（无论是 C++ 核心代码、C ABI 内部辅助结构，还是 C 客户端测试）：统一使用 <code>CamelCase</code>。</li>
+</ul>
+<p>相关页面：<a href="#c-编码指南">C++ 编码指南</a>、<a href="#c-api">C API</a>。</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="版本日志"><a class="header" href="#版本日志">版本日志</a></h1>
 <p>VSAG 网站的版本日志按 <code>MAJOR.MINOR</code> 系列维护。

@@ -165,7 +165,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-32794163.js";
+            window.path_to_searchindex_js = "../searchindex-22a8b80c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-35b608f1.js"></script>
@@ -376,6 +376,8 @@ auto result = index-&gt;KnnSearch(
 <tr><td><code>ef_construction</code></td><td>int</td><td><code>400</code></td><td>构建阶段的候选集大小（越大召回越高，构建越慢）</td></tr>
 <tr><td><code>alpha</code></td><td>float</td><td><code>1.0</code></td><td>最终 robust pruning 的系数；PiPNN 要求有限且不小于 <code>1.0</code></td></tr>
 <tr><td><code>graph_type</code></td><td>string</td><td><code>"nsw"</code></td><td>构图算法：<code>nsw</code>、<code>odescent</code> 或 <code>pipnn</code></td></tr>
+<tr><td><code>pipnn_incremental_add</code></td><td>bool</td><td><code>false</code></td><td>保存 PiPNN 分区及叶内状态，支持稠密 FP32 输入的增量 Add。</td></tr>
+<tr><td><code>pipnn_add_use_codes</code></td><td>bool</td><td><code>false</code></td><td>增量 PiPNN 使用已存储的编码估算路由、叶内近邻和剪枝距离。需开启 <code>pipnn_incremental_add</code>。</td></tr>
 <tr><td><code>pipnn_max_leaf_size</code></td><td>int</td><td><code>1024</code></td><td>分区叶子的最大点数；越大候选覆盖可能越高，叶内距离计算也越多</td></tr>
 <tr><td><code>pipnn_min_leaf_size</code></td><td>int</td><td><code>64</code></td><td>合并过小叶子时使用的目标规模</td></tr>
 <tr><td><code>pipnn_leader_sample_rate</code></td><td>float</td><td><code>0.005</code></td><td>分区 leader 的采样比率；每个分区最少使用 <code>2</code> 个、最多 <code>1000</code> 个 leader，且不超过分区点数</td></tr>
@@ -490,6 +492,11 @@ HGraph 现有的路由层、向量存储、搜索、过滤、精排、增量 <co
 <code>OPENBLAS_NUM_THREADS=1</code>，避免 BLAS 线程影响构建线程扩展性。可复现配置
 <code>tools/eval/pipnn_parallel.yaml</code> 会在 SIFT1M 上以相同 Recall@10 目标比较 NSW、ODescent 和
 PiPNN，并通过查询验证每一份生成的图。</p>
+<h3 id="pipnn-增量-add"><a class="header" href="#pipnn-增量-add">PiPNN 增量 Add</a></h3>
+<p>在首次 Build 前设置 <code>graph_type: "pipnn"</code> 和 <code>pipnn_incremental_add: true</code>，默认仍使用普通 Add。默认距离模式接收稠密 FP32，分区路由、投影、叶内近邻、哈希筛选和图剪枝均读取原始行。Add 复用首次 Build 训练的查询量化器。SQ8 和普通 RaBitQ 使用底层码。RaBitQ split 同时指定基础位宽、补充位宽和 RaBitQ 精排。3-bit RaBitQ 配独立 SQ8 精排时，设置 <code>rabitq_bits_per_dim_base: 3</code>、<code>use_reorder: true</code>、<code>precise_quantization_type: "sq8"</code>，省略 <code>rabitq_bits_per_dim_precise</code>。</p>
+<p>默认精确模式下，底层码、精排码或原始向量存储只要在内存中保留了输入的 FP32 坐标，且未开启向量去重，HGraph 和 PiPNN 就共用这份向量，快照也只写一份。余弦距离要求 FP32 存储保留原坐标及其范数。没有合适的存储时，PiPNN 单独保存 FP32 行。加载旧版精确快照时，HGraph 分块核对历史坐标，完全一致才共用存储。Tune 移除共享存储时，PiPNN 会保留历史坐标供后续 Add 使用。</p>
+<p>在 Build 前或加载已有的精确增量快照时设置 <code>pipnn_add_use_codes: true</code>。切换后保留原图，释放 PiPNN 为历史点保存的 FP32 行，后续 Add 使用量化码估距。转换后的快照需使用编码模式重载。首次 Build 使用输入 FP32，并保存叶内 top-k 和哈希投影。Add 的新距离计算（含叶分裂和 RobustPrune）使用已存储的编码，split RaBitQ 同时使用两段码。3-bit RaBitQ 加独立 SQ8 精排且 <code>build_by_base=false</code> 时，增量构图使用 SQ8 码。设置 <code>store_raw_vector: false</code> 可同时省去独立的原始向量存储。普通 RaBitQ 无精排时，开启 <code>store_raw_vector: true</code>并保持 <code>build_by_base=false</code>可让 PiPNN 复用这份 FP32 存储计算距离，无需再保存一份历史原始向量。普通 RaBitQ 缺少对称距离源时不支持此模式。</p>
+<p>HGraph 的底图使用 PiPNN，上层使用 HGraph 的路由插入逻辑。开启 L2 向量去重时，增量 PiPNN 要求 <code>duplicate_distance_threshold: 0</code>，按 FP32 行的字节内容跨批分组。设置 <code>deduplicate_storage: true</code> 后，同组向量共用一个物理码槽。增量模式暂不支持 fused RaBitQ 存储。</p>
 <h3 id="实验性-pipnn-动态-alpha"><a class="header" href="#实验性-pipnn-动态-alpha">实验性 PiPNN 动态 alpha</a></h3>
 <p>在 <code>index_param</code> 中设置 <code>pipnn_adaptive_pruning: true</code>，将 <a href="https://github.com/antgroup/vsag/pull/2933">PR #2933</a> 的逐点计数反馈规则用于 PiPNN 最终 reservoir 剪枝。此实验功能默认关闭，仅支持 L2 和初始批量 <code>Build</code>；分区、leaf 内候选、relative hash、reservoir 内容、后续增量 <code>Add</code> 及 ODescent 路由层构建保持原有行为。</p>
 <p>设目标度数为 K，首轮按配置的 alpha 扫描原有有序 reservoir，得到接受集合 A 和已扫描的拒绝集合 B；未扫描尾部不计入 B。步长非零时，若 <code>0 &lt; |A| &lt; K</code>，保留 A，根据 <code>K/|A| &lt;= 1.5</code>、<code>(1.5, 3]</code>、<code>&gt; 3</code> 分别将 alpha 增加 1、2、3 个步长，重扫 B。若 <code>|A| = K</code>，根据 <code>|B|/K &lt; 2.5</code>、<code>[2.5, 5)</code>、<code>&gt;= 5</code> 分别将 alpha 减少 2、1、0 个步长，清空 A 并重扫完整原候选列表（包括首轮未扫描尾部）。收紧后若不足 K，保留当前接受项，按原 alpha 重扫收紧阶段新产生的拒绝集合。不会无条件补入被拒绝的邻居。</p>
