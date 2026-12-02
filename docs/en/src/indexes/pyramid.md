@@ -130,13 +130,15 @@ Build-time parameters live under `index_param`.
 | `tq_chain` | string | — | Transform chain used when `base_quantization_type` is `tq`, for example `"mrle, rabitq"`. |
 | `mrle_dim` | int | `0` | Prefix dimension retained by MRLE; `0` keeps the input dimension. |
 | `max_degree` | int | `64` | Maximum out-degree per node within a sub-graph. |
-| `graph_type` | string | `"nsw"` | `nsw`, `odescent`, or `pipnn`. PiPNN batch-builds every constructed graph in each hierarchy, including root routing layers for `multi_layer` roots. |
+| `graph_type` | string | `"nsw"` | `nsw`, `odescent`, or `pipnn`. With `pipnn`, PiPNN builds the root bottom graph and path graphs. ODescent builds the routing layers of a `multi_layer` root by default. With `pipnn_incremental_add`, PiPNN builds and maintains these layers. |
 | `graph_storage_type` | string | `"flat"` | Bottom-graph storage for a `multi_layer` root: `flat` favors construction and search speed, while `compressed` reduces graph memory. Compressed storage requires `max_degree <= 255`. Single-layer roots, routing graphs, and child graphs remain sparse. |
 | `ef_construction` | int | `400` | Candidate list size for `nsw` builds. |
 | `alpha` | float | `1.2` | Pruning factor during graph construction; PiPNN requires a finite value at least `1.0`. |
 | `adaptive_pruning` | boolean | `false` | Optional NSW bottom forward/reverse L2 selector; see [configuration and scope](#experimental-adaptive-nsw-pruning). |
 | `graph_iter_turn` | int | — | ODescent iterations (effective with `graph_type: "odescent"`). |
 | `neighbor_sample_rate` | float | — | ODescent neighbor sampling rate. |
+| `pipnn_incremental_add` | bool | `false` | Persist PiPNN state for incremental Add with dense FP32 input. |
+| `pipnn_add_use_codes` | bool | `false` | Use stored code distances for incremental PiPNN routing, leaf neighbors and pruning. Requires `pipnn_incremental_add`. |
 | `pipnn_max_leaf_size` | int | `1024` | Maximum PiPNN partition leaf size. |
 | `pipnn_min_leaf_size` | int | `64` | Target used when PiPNN merges undersized leaves. |
 | `pipnn_leader_sample_rate` | float | `0.005` | Fraction sampled as leaders; each partition uses `2` to `1000`, bounded by its point count. |
@@ -151,6 +153,8 @@ Build-time parameters live under `index_param`.
 | `precise_quantization_type` | string | `"fp32"` | Quantizer for reordering. Use `"rabitq"` with `rabitq_bits_per_dim_precise` to enable RaBitQ x+y split reorder from base storage. |
 | `rabitq_bits_per_dim_base` | int | `1` | RaBitQ stored-code bits. In x+y split mode, this is `x`, the filter bits used during graph traversal; allowed range is `[1, 8]`. |
 | `rabitq_bits_per_dim_precise` | int | unset | RaBitQ split `y` bits. When set with `base_quantization_type: "rabitq"` and `precise_quantization_type: "rabitq"`, Pyramid uses split storage; `rabitq_bits_per_dim_base` remains `x`, and `x + y <= 8`. |
+| `rabitq_fused_datacell` | bool | `false` | Store the 64-slot root adjacency, label, cluster ID and short RaBitQ code together. Requires L2 or IP, in-memory filter codes, `max_degree=64`, split RaBitQ and reordering. |
+| `rabitq_fused_layout` | string | `"external_supplement"` when enabled | Each internal ID has one separate supplement record, in memory or on disk. Full-root KNN uses the fused filter scan and lower-bound reranker. Routed path graphs retain their own adjacency and access the same vector codes. In a named hierarchy configuration the lexicographically first root owns the records. |
 | `fast_encode_rabitq` | bool | `true` | Use the fast multi-bit RaBitQ encoder for RaBitQ base or precise storage; set to `false` for the exact encoder. |
 | `fast_encode_rabitq_rounds` | int | `6` | Fast RaBitQ refinement rounds in `[1, 32]`. |
 | `saq_avg_bits` | float | `4.0` | SAQ average record bits per dimension, in `[1, 8]`. |
@@ -171,7 +175,7 @@ Build-time parameters live under `index_param`.
 | `base_pq_dim` | int | `1` | Product Quantizer subspace dimension. Effective only when `base_quantization_type` is `pq` or `pqfs`. |
 | `base_supplement_io_type` | string | — | Separate IO backend for RaBitQ split supplement planes. Supported values: `block_memory_io`, `async_io`, `buffer_io`. When this key is omitted, the supplement shares `base_io_type`. Homogeneous backends (same type for base and supplement) are always supported. Mixed backends support only `base_io_type` = `block_memory_io` with `base_supplement_io_type` = `async_io` (falls back to `buffer_io` when libaio is unavailable). `uring_io` is not supported for split supplements regardless of the base backend. Effective only in RaBitQ split mode. |
 | `base_supplement_file_path` | string | — | File path for the RaBitQ supplement IO backend, required when `base_supplement_io_type` is disk-backed. |
-| `build_block_size` | int | `10000` | ODescent block construction size; effective only with `graph_type: "odescent"`. |
+| `build_block_size` | int | `10000` | Number of points per ODescent build block. A single-thread PiPNN root routing build uses one block per layer if this value is nonpositive. Multi-thread PiPNN routing sizes blocks by layer and worker count. |
 | `min_in_degree` | int | `1` | ODescent minimum in-degree; effective only with `graph_type: "odescent"`. |
 | `extra_info` | object | `{"io_params": {...block_memory_io...}}` | IO configuration for the extra-info block associated with each bottom-graph node. Use when `extra_info_size` is set in the common parameters. |
 | `persist_source_id` | bool | `false` | Persist the SourceID table so build-cache imports can match source identities across builds. Set to `true` before serializing an index whose cache will be reused. |
@@ -195,6 +199,14 @@ behavior. Levels in `no_build_levels` are still skipped.
 The `pipnn_*` values are global to the Pyramid index; hierarchy objects may continue to override
 `max_degree` and `alpha`, and those overrides are applied when PiPNN builds that hierarchy.
 `ef_construction` does not tune PiPNN.
+
+### Incremental PiPNN Add
+
+Set `graph_type: "pipnn"` and `pipnn_incremental_add: true` before the initial Build. The default uses ordinary Add. In the default distance mode, incremental PiPNN uses the original FP32 rows for partition routing, projections, leaf neighbors, hash selection and graph pruning. Add reuses the quantizers trained during Build. SQ8 and ordinary RaBitQ use base codes. For split RaBitQ set the base and precise bit counts and use RaBitQ reorder. For 3-bit RaBitQ with independent SQ8 reorder set `rabitq_bits_per_dim_base: 3`, `use_reorder: true` and `precise_quantization_type: "sq8"`. Omit `rabitq_bits_per_dim_precise` in this configuration.
+
+Set `pipnn_add_use_codes: true` before Build or when loading an exact incremental snapshot (Pyramid v2). Loading in code mode keeps the existing graph and drops PiPNN’s historical FP32 rows. Future Add calls use stored codes. Save and reload the converted snapshot with code mode enabled. Build uses its FP32 input and saves the leaf top-k and hash projections. Add uses stored code distances for new comparisons, including splits and RobustPrune. Split RaBitQ uses both code segments. A 3-bit RaBitQ base with independent SQ8 reorder uses the SQ8 codes. Set `store_raw_vector: false` to omit the separate original-vector store as well. For plain RaBitQ without reorder, set `store_raw_vector: true`. PiPNN then reads distances from that FP32 store and keeps no additional historical FP32 rows. Plain RaBitQ without a symmetric distance source cannot use this mode. Pyramid stores projections by global ID so flat nodes can be promoted after a reload.
+
+In the default distance mode, Pyramid keeps one exact row per global internal ID across all paths and root routing layers, including points in flat nodes. On promotion it can build from the original old and new rows after a reload. When exact FP32 codes are available it borrows them. Otherwise its shared FP32 payload costs 4 × dimension bytes per point (3.84 GB for one million 960-dimensional points), in addition to graph state and query codes. File-stream and BinarySet snapshots save this shared payload once. Chunked streaming export is unavailable in incremental mode. Loading an ordinary snapshot, including a chunked snapshot, without incremental state retains ordinary Add. Incremental Pyramid does not support duplicate tracking.
 
 ### Adaptive PiPNN pruning
 

@@ -94,12 +94,12 @@ stamp、日志和元数据不计入 `local_bytes`，也不计入准备阶段表�
 
 PR CI 的 **ASan Build X86** 只运行一次 `make asan COMPILE_JOBS=3`，保留 Ninja、compile commands、system OpenBLAS、examples 和 tools。Makefile 仍启用 tests、Sanitize 和 ASan/UBSan，changed-source lint、下游测试、兼容性检查及构建产物契约保持不变。`ccache --zero-stats` 只重置统计，**不删除缓存对象**。构建步骤记录耗时，always 步骤输出 verbose/兼容回退缓存诊断，不掩盖真实构建失败；ccache 仍启用并使用一次性 GitHub-hosted VM 上的默认目录，不跨 job 恢复或保存编译缓存。PR X86 的依赖归档缓存有意从恢复并保存改为**只恢复**（`actions/cache/restore@v5`），防止 PR 上下文将归档写回共享缓存；这项策略并不只适用于独立 benchmark。
 
-**Nightly CI / Build Performance X86** 配置（`.github/workflows/daily_test.yml`, `profile=build-performance`）每周一 UTC 03:23 测 upstream `main`，也可通过 Actions 手动运行。它不是 PR required check，使用独立 concurrency、Ubuntu 24.04 hosted runner、180 分钟超时和 14 天报告保留期。工作流进入默认分支后，可运行：
+**Nightly CI / Build Performance X86** 配置（`.github/workflows/nightly-ci.yml`, `profile=build-performance`）每周一 UTC 03:23 测 upstream `main`，也可通过 Actions 手动运行。它不是 PR required check，使用独立 concurrency、Ubuntu 24.04 hosted runner、180 分钟超时和 14 天报告保留期。工作流进入默认分支后，可运行：
 
 ```bash
-gh workflow run daily_test.yml --ref main -f profile=build-performance -f ref=main
+gh workflow run nightly-ci.yml --ref main -f profile=build-performance -f ref=main
 # 或指定本仓库 main 历史中可达的完整 40 位 commit SHA：
-gh workflow run daily_test.yml --ref main -f profile=build-performance -f ref=<full-main-history-sha>
+gh workflow run nightly-ci.yml --ref main -f profile=build-performance -f ref=<full-main-history-sha>
 ```
 
 工作流本身必须从 `main` dispatch（其他工作流分支会被跳过），并显式 checkout `antgroup/vsag` upstream `main`，只接受 `main` 或该已获取 upstream 历史中的完整 SHA，并将实际 checkout 的 SHA（不是 dispatch 事件 SHA）及 main 基线写入 `target.txt`。PR ref、任意分支和未合并功能提交均被有意拒绝，因此迁移草稿分支无法通过此入口测量自己；hosted dispatch 和端到端验收需等工作流及受支持 collector 进入 main 后完成。fork 的定时任务被禁用。
@@ -223,11 +223,22 @@ VSAG 会在配置 / 构建阶段下载第三方库。在离线或网络受限的
 
 ## 发布流程
 
-如果要在 GitHub 上手动发布 Release，请到 GitHub Actions 页面运行 `Build and Publish Release` 工作流，并填写以下参数：
+如果要在 GitHub 上手动发布 Release，请在 `main` 分支上运行 `Release` 工作流，选择 `operation=release` 并填写以下参数：
 
-- `branch`：要发布的分支、tag 或 commit SHA
-- `tag_name`：新的发布标签，例如 `v1.0.0`
-- `prerelease`：是否标记为预发布版本
+- `release_version`：稳定版本号 `X.Y.Z`（不带 `v` 前缀）。工作流据此推导发布标签 `vX.Y.Z`，该标签不能已存在于远端。
+- `source_sha`：要发布的完整 40 位 commit SHA，必须是 `main` 上可达的提交。候选提交的 `scripts/release/` 必须与执行发布的工作流版本完全一致（发布任务从固定的候选提交运行这些脚本），否则会在 candidate 阶段被拒绝，需要选择更新的 `source_sha`。
+
+只有仓库角色为 `Maintain` 或 `Admin` 的用户才能启动该工作流。其他发起人、非 `main` 的分支、非法版本号或在 `main` 之外的提交都会在开始构建前被拒绝。所有 job 都基于该固定提交构建，即使运行期间 `main` 继续前进，发布内容也保持不变。不支持预发布版本。
+
+### pyvsag 发布 wheel
+
+同一次 `operation=release` 运行还会基于固定提交构建最终发布的三个 pyvsag wheel：Linux x86_64、Linux aarch64（manylinux 2.28）和 macOS 15 arm64。构建前会把该检出打上 `vX.Y.Z` 标签，因此 wheel 元数据和内置的 `libvsag_c` 都恰好报告 `X.Y.Z`，校验 job 只接受以下三个文件：
+
+- `pyvsag-X.Y.Z-py3-none-manylinux_2_28_x86_64.whl`
+- `pyvsag-X.Y.Z-py3-none-manylinux_2_28_aarch64.whl`
+- `pyvsag-X.Y.Z-py3-none-macosx_15_0_arm64.whl`
+
+该校验 job 会检查每个 wheel 的 `METADATA` 名称与版本、`WHEEL` 标签、必需的 `pyvsag/_version.py`（其内容必须声明 `X.Y.Z`），以及原生库中嵌入的、带分隔符的 `VSAG_RELEASE_VERSION=vX.Y.Z` 标记，并记录其 SHA-256 和大小。该标记必须精确匹配，包括前缀 `VSAG_RELEASE_VERSION=` 和结尾的 NUL 字节，因此携带 `vX.Y.Z0` 或 `vX.Y.Z-dirty` 的原生库会被拒绝。随后每个 wheel 都会在对应的目标平台上安装并实际运行测试（Linux x86_64、Linux aarch64 和 macOS 15 arm64），安装后的 `pyvsag.__version__` 必须等于 `X.Y.Z`。把这些 wheel 发布到 PyPI 和 GitHub Releases 属于后续独立步骤；本工作流只负责构建与校验。
 
 如果你想在本地手动执行同样的打包流程，可以运行：
 
@@ -251,6 +262,75 @@ CMake 优先使用带版本后缀的变量，再使用旧变量，并保留默�
 
 如果机器内存足够，可以适当调大 `COMPILE_JOBS`；默认值会比较保守，以避免 CI 里再次触发
 内存不足。
+
+### 独立 C 产物包
+
+`bash scripts/release/dist_c.sh` 生成 `dist/vsag-c-<tag>-linux-x86_64.tar.gz`，供没有 C++ 工具链的
+宿主使用，需要 Docker。产物在与 C++ 包相同的 `manylinux_2_28` 镜像中构建，使用
+`python/setup.py` 里 `vsag_c` 的选项（`ENABLE_PYBINDS=ON`），因此其中就是 `pyvsag` 加载的那个库。
+`COMPILE_JOBS` 与可选的 `VSAG_THIRDPARTY_ENV_FILE` 的用法与 `dist.sh` 相同。
+
+压缩包内容：
+
+- `include/vsag/vsag_c_api.h`：公开 C ABI（`vsag_*` 函数与不透明句柄）。
+- `include/vsag/vsag_eval_c_api.h`：同一 ABI 的评测扩展。
+- `lib/libvsag_c.so`：共享库；`libstdc++` 与 `libgcc` 静态链接，只导出 `vsag_*` 符号。
+- `README.txt`：该二进制自身的运行时依赖说明。
+- 源码树提供时包含 `LICENSE` 和 `NOTICE`。
+
+运行时要求为 Linux x86_64、glibc >= 2.28，以及 `README.txt` 中列出的 `DT_NEEDED` 依赖
+（C 库与 GCC OpenMP 运行时 `libgomp.so.1`）。不需要任何 C++ 运行时包，C 客户端可直接构建：
+
+```bash
+cc -std=c11 -I<prefix>/include client.c -L<prefix>/lib -lvsag_c
+```
+
+`bash scripts/release/check_c_archive.sh <archive> <tag>` 不需要构建目录即可校验产物：检查目录结构，
+所有必需的 glibc 符号版本不超过 `VSAG_MAX_GLIBC`（默认 `2.28`），随包的每个头文件都能针对包内
+`include/` 目录正常完成预处理（编译失败即校验失败），所有导出的动态符号以 `vsag_` 开头且这些头文件
+声明的每个函数都已导出，`DT_NEEDED` 位于运行时白名单内（不允许 `libstdc++`、`libgcc_s`、`libgfortran`、
+`libaio`、`liburing`），没有泄漏绝对 `RPATH`/`RUNPATH`，并且库中包含完整的、以 NUL 结尾的标记串
+`VSAG_RELEASE_VERSION=<tag>`。该行必须整行匹配，因此 `v1.2.30` 或 `v1.2.3-dirty` 无法满足 `v1.2.3`
+的产物。随后它把 `tests/c_client/vsag_c_client.c` 当作纯 C 客户端编译（`-std=c11`，不带 `-lstdc++`，
+并链接 `-lm`），并用包中的库运行。`Release` 工作流在 AlmaLinux 8（glibc 2.28）容器中运行该校验，因此
+产物在支持的最老 glibc 上得到验证。该 C 产物当前由工作流构建并校验，但尚未发布。
+
+### 发布用 C++ 压缩包
+
+两个 Linux x86_64 C++ 压缩包 `vsag-vX.Y.Z-pre-cxx11-abi.tar.gz` 与
+`vsag-vX.Y.Z-cxx11-abi.tar.gz` 只基于固定的 `source_sha` 构建一次。容器构建前，
+`scripts/release/tag_source.sh` 会用最终版本号给检出的提交打标签，并断言 `git describe`
+只会解析出该标签，因此 `libvsag.so` 中嵌入的版本与 `BUILD_INFO` 记录的版本就是发布版本。
+每个压缩包都必须包含精确、带分隔符的标记 `VSAG_RELEASE_VERSION=<tag>`；由其他修订构建的库
+（例如 `v9.9.90` 或 `v9.9.9-dirty`）不会被当作子串命中，而是直接失败。
+
+随后按用户实际获取的方式校验每个压缩包：下载到干净的 Ubuntu 24.04 环境、安装，并针对每种
+受支持的 libstdc++ ABI，分别使用 GCC 13 与 Clang 20 执行以下检查：
+
+- 使用匹配的 `_GLIBCXX_USE_CXX11_ABI` 值编译、链接并运行 C++17 客户端；
+- 最高所需的 glibc 符号版本不超过压缩包基线：pre-C++11 ABI 为 2.17（manylinux2014），
+  C++11 ABI 为 2.28（manylinux_2_28）；
+- `libvsag.so` 导出 `vsag::init()`、`vsag::version()` 与 `vsag::Factory::CreateIndex(...)`，
+  嵌入精确的 `VSAG_RELEASE_VERSION=vX.Y.Z` 标记，并附带公开头文件、`vsag` CMake 包，以及与
+  tag、version、commit 匹配的 `BUILD_INFO`；
+- 所有 `NEEDED` 条目均可解析，且 `RPATH`/`RUNPATH` 中不残留构建机路径。
+
+发布前必须通过两道相互独立的校验。源码构建校验会在固定提交上用 GCC 13 与 Clang 20、针对
+两种 libstdc++ ABI 从源码构建 VSAG，运行既有单元测试，审计 debug 与 release 产物的 C++
+标准等级，并针对安装后的库编译运行 C++17 客户端。压缩包校验则按用户实际获取的方式校验
+上述两个压缩包。只有两道校验都通过才会发布；同时，发布要求压缩包的实际字节与每个成功的
+压缩包校验任务记录的 SHA-256 摘要一致：每个校验任务都会记录它所校验压缩包的摘要，发布
+任务会断言四条记录齐备、每个压缩包各有两条匹配记录，且每条记录的摘要都等于它即将上传的
+文件摘要。因此发布阶段只会重新上传已被校验任务记录摘要的压缩包，这并不等于声称独立重建
+可以逐字节复现。
+
+两个压缩包在构建时需要按对应 ABI 配置的 C++17 工具链（`-D_GLIBCXX_USE_CXX11_ABI=0` 或
+`1`，不匹配会导致链接失败），运行时需要以下库，主流发行版均已提供：不低于上述基线的
+glibc、`libaio`（`libaio.so.1`）、GNU OpenMP 运行时（`libgomp.so.1`）、`libm` 与
+`libgcc_s`。C++ 标准库已静态链接进 `libvsag.so`，因此该压缩包不会额外引入 `libstdc++`
+运行时依赖；客户端仍会从自己的工具链链接标准库。Ubuntu 24.04 及更高版本只提供 libaio 的
+time64 重建版本 `libaio.so.1t64`，此时需要为压缩包创建 `libaio.so.1` 兼容链接，校验环境
+即按此方式准备。
 
 ### Datacell 编译并行度
 
