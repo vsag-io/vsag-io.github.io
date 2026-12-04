@@ -166,7 +166,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-d7477be1.js";
+            window.path_to_searchindex_js = "searchindex-c52ced4e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-587ddf82.js"></script>
@@ -351,7 +351,7 @@ docker run -it --rm -v $(pwd):/work -w /work vsaglib/vsag:ubuntu bash
 <h3 id="requirements"><a class="header" href="#requirements">Requirements</a></h3>
 <ul>
 <li><strong>Operating System</strong>: Ubuntu 20.04+, CentOS 7+, or macOS 15+ on Apple Silicon</li>
-<li><strong>Compiler</strong>: GCC 9.4.0+, Clang 13.0.0+, or Apple Clang from Xcode Command Line Tools</li>
+<li><strong>Compiler</strong>: GCC 10.5.0+, Clang 13.0.0+, or Apple Clang from Xcode Command Line Tools</li>
 <li><strong>CMake</strong>: 3.18.0+</li>
 <li><strong>clang-format / clang-tidy</strong>: exactly version <strong>20</strong> (enforced by <code>make fmt</code> / <code>make lint</code>)</li>
 </ul>
@@ -1346,6 +1346,7 @@ complete HGraph example.</p>
 <tr><td><code>pipnn_leaf_neighbor_count</code></td><td><code>5</code></td><td>Positive nearest-candidate count per point and leaf; undersized leaves use at least <code>4</code>.</td></tr>
 <tr><td><code>pipnn_hash_plane_count</code></td><td><code>12</code></td><td>Direction-hash bits in <code>[1, 15]</code>; <code>max_degree &lt;= 2^pipnn_hash_plane_count</code>.</td></tr>
 <tr><td><code>pipnn_reservoir_size</code></td><td><code>64</code></td><td>Positive per-point candidate capacity before final pruning; effective capacity is <code>max(value, max_degree)</code> and must not exceed <code>65535</code>.</td></tr>
+<tr><td><code>pipnn_build_quantization_type</code></td><td><code>"fp32"</code></td><td>Internal precision for CPU PiPNN batch graph construction: <code>"fp32"</code> (default, lossless) or <code>"sq8_local"</code> (opt-in per-vector asymmetric 8-bit quantization with SIMD kernels; requires <code>dim &lt;= 65535</code>, initial <code>Build</code> only).</td></tr>
 </tbody>
 </table>
 </div>
@@ -1604,6 +1605,7 @@ records cross-index defaults and the top-level common fields.</p>
 <tr><td><code>pipnn_reservoir_size</code></td><td>int</td><td><code>64</code></td><td>Candidate slots retained per point before final pruning; effective capacity is at least <code>max_degree</code>.</td></tr>
 <tr><td><code>pipnn_adaptive_pruning</code></td><td>bool</td><td><code>false</code></td><td>Experimental per-point alpha adjustment in PiPNN final pruning; L2 only.</td></tr>
 <tr><td><code>pipnn_adaptive_pruning_adjust_step</code></td><td>float</td><td><code>0.06</code></td><td>Alpha adjustment step; finite, non-negative, <code>alpha - 2*step &gt; 0</code>, and <code>alpha + 3*step</code> finite when enabled.</td></tr>
+<tr><td><code>pipnn_build_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Internal precision used during CPU PiPNN batch graph construction: <code>"fp32"</code> (lossless default) or <code>"sq8_local"</code> (opt-in per-vector asymmetric 8-bit quantization accelerated by CPU SIMD; requires <code>dim &lt;= 65535</code>, affects initial <code>Build</code> only).</td></tr>
 <tr><td><code>use_reverse_edges</code></td><td>bool</td><td><code>false</code></td><td>Track incoming neighbors for O(1) reverse-edge lookup. Roughly doubles edge storage and is unsupported with <code>graph_storage_type: "compressed"</code>.</td></tr>
 <tr><td><code>label_remap_type</code></td><td>string</td><td><code>"pg"</code></td><td>Label-to-inner-ID map implementation: <code>"pg"</code> or <code>"robin"</code>. Keep the same value when restoring or combining compatible indexes.</td></tr>
 <tr><td><code>use_reorder</code></td><td>bool</td><td><code>false</code></td><td>Keep a high-precision copy and re-rank after the coarse search</td></tr>
@@ -3370,7 +3372,17 @@ for (int64_t i = 0; i &lt; result_count; ++i) {
 </code></pre>
 <h2 id="build-parameters-5"><a class="header" href="#build-parameters-5">Build parameters</a></h2>
 <p>SIMQ-specific build parameters live under <code>index_param</code>; common fields stay at the top level.
-Input is FP32 <code>MultiVector</code> data regardless of the internal storage quantization.</p>
+For FP16 input, set <code>"dtype": "float16"</code> and pass <code>vsag::MultiVector16</code> records through <code>Dataset::Float16MultiVectors(...)</code> for both base data and queries. Each record points to <code>len_ * dim</code> contiguous IEEE binary16 bit patterns (<code>uint16_t</code>), not integer-valued coordinates. Set <code>MultiVectorDim(dim)</code> as in the FP32 example. Do not set both multi-vector fields on one Dataset.</p>
+<p>In the example above, use the following in place of the FP32 payload setters (before Build or search). <code>doc_token_bits[i]</code> and <code>query_token_bits</code> point to existing <code>uint16_t</code> FP16 buffers.</p>
+<pre><code class="language-cpp">std::vector&lt;vsag::MultiVector16&gt; half_docs(num_docs);
+for (int64_t i = 0; i &lt; num_docs; ++i) {
+    half_docs[i] = {doc_token_counts[i], doc_token_bits[i]};
+}
+base-&gt;Float16MultiVectors(half_docs.data());
+
+vsag::MultiVector16 half_query{query_token_count, query_token_bits};
+query-&gt;Float16MultiVectors(&amp;half_query);
+</code></pre>
 <h3 id="top-level-common-fields"><a class="header" href="#top-level-common-fields">Top-level common fields</a></h3>
 <div class="table-wrapper">
 <table>
@@ -3379,9 +3391,9 @@ Input is FP32 <code>MultiVector</code> data regardless of the internal storage q
 </thead>
 <tbody>
 <tr><td><code>dim</code></td><td>int</td><td>required</td><td>Positive dimension of every document/query token.</td></tr>
-<tr><td><code>dtype</code></td><td>string</td><td>required</td><td>Must be <code>"float32"</code>; this is the input scalar type, not the storage quantizer.</td></tr>
+<tr><td><code>dtype</code></td><td>string</td><td>required</td><td>Accepts <code>"float32"</code> or <code>"float16"</code>; this is the input scalar type, not the storage quantizer.</td></tr>
 <tr><td><code>metric_type</code></td><td>string</td><td>required</td><td>Must be <code>"ip"</code>.</td></tr>
-<tr><td><code>repr</code></td><td>string</td><td><code>"dense"</code> (common-parser default)</td><td>Optional common layout field; use <code>"multi_vector"</code> to describe this data explicitly. SIMQ’s Build/Add/search APIs still require <code>MultiVectors</code>, not single dense vectors.</td></tr>
+<tr><td><code>repr</code></td><td>string</td><td><code>"dense"</code> (common-parser default)</td><td>Optional common layout field; use <code>"multi_vector"</code> to describe this data explicitly. SIMQ’s Build/Add/search APIs require the multi-vector field matching <code>dtype</code>, not single dense vectors.</td></tr>
 <tr><td><code>extra_info_size</code></td><td>int</td><td><code>0</code></td><td>Shared parser accepts an integer without a non-negative check; positive values initialize inherited extra-info storage, but SIMQ Build/Add and search do not populate or return it. Leave at <code>0</code> for this workflow.</td></tr>
 <tr><td><code>use_old_serial_format</code></td><td>bool</td><td><code>false</code></td><td>Common compatibility flag; SIMQ does not consume it to select its serialization format.</td></tr>
 </tbody>
@@ -3399,7 +3411,7 @@ Input is FP32 <code>MultiVector</code> data regardless of the internal storage q
 <tr><td><code>base_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>Provide a usable file path for disk-backed storage (<code>async_io</code>, <code>uring_io</code>, <code>buffer_io</code>, <code>mmap_io</code>); the default is a placeholder.</td></tr>
 <tr><td><code>base_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>Enable the optional LRU page cache for <code>async_io</code>, <code>uring_io</code>, <code>buffer_io</code>, and <code>reader_io</code>. Ignored by <code>memory_io</code>, <code>block_memory_io</code>, and <code>mmap_io</code> (<code>NoCache</code>).</td></tr>
 <tr><td><code>base_cache_total_size</code></td><td>unsigned int</td><td><code>268435456</code> (256 MiB)</td><td>Non-negative byte budget for that cache. Capacity is rounded down to 128 KiB pages; less than one page (including <code>0</code>) disables caching even when enabled. Applies to the document-code IO instance, not the representative graph.</td></tr>
-<tr><td><code>quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Factory-supported document/graph storage types: <code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8_uniform</code>, <code>int8</code>. See the <code>int8</code> caveat below; this does not change FP32 input requirements.</td></tr>
+<tr><td><code>quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Factory-supported document/graph storage types: <code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8_uniform</code>, <code>int8</code>. See the <code>int8</code> caveat below; this is independent of the input <code>dtype</code>.</td></tr>
 <tr><td><code>build_thread_count</code></td><td>unsigned int</td><td><code>1</code></td><td>Shared parser accepts non-negative integers without a SIMQ-specific positive check; use <code>&gt;= 1</code>. Controls construction/representative HGraphs and clustering work, not a per-query parallelism override. Clustering uses at least one worker.</td></tr>
 <tr><td><code>enable_build_centroid_updates</code></td><td>bool</td><td><code>false</code></td><td>Update cluster centers as tokens are inserted during the initial Build and enable parallel token insertion. The final representative graph uses cluster means. The default uses fixed seed centers during clustering and selects a representative token per cluster.</td></tr>
 <tr><td><code>init_cluster_ratio</code></td><td>float</td><td><code>0.2</code></td><td>In <code>(0, 1]</code>; fraction of tokens selected as initial seeds. Smaller values tend to produce fewer, larger partitions.</td></tr>
@@ -3521,7 +3533,7 @@ information and fine-grained token-level matching is needed.</li>
 two-stage coarse-then-rerank pipeline provides the right recall/latency
 tradeoff.</li>
 </ul>
-<p>SIMQ only accepts <code>float32</code> multi-vector data with inner-product similarity. It
+<p>SIMQ accepts <code>float32</code> and <code>float16</code> multi-vector data with inner-product similarity. It
 does <strong>not</strong> accept single dense vectors or sparse vectors (use HGraph or SINDI
 for those).</p>
 <h2 id="practical-guidance-1"><a class="header" href="#practical-guidance-1">Practical guidance</a></h2>
@@ -3546,7 +3558,7 @@ overflows; centering it keeps the two halves balanced.</li>
 </thead>
 <tbody>
 <tr><td><code>len_</code></td><td><code>uint32_t</code></td><td>Number of token vectors in this document or query.</td></tr>
-<tr><td><code>vectors_</code></td><td><code>float*</code></td><td>Contiguous array of <code>len_ * dim</code> floats</td></tr>
+<tr><td><code>vectors_</code></td><td><code>float*</code> (<code>MultiVector</code>) or <code>uint16_t*</code> (<code>MultiVector16</code>)</td><td>Contiguous array of <code>len_ * dim</code> FP32 values or FP16 bit patterns</td></tr>
 </tbody>
 </table>
 </div>
@@ -3557,9 +3569,9 @@ overflows; centering it keeps the two halves balanced.</li>
 <li><a href="#k-nearest-neighbor-search">k-Nearest Neighbor Search</a></li>
 </ul>
 <h2 id="quantized-construction-and-incremental-ingestion"><a class="header" href="#quantized-construction-and-incremental-ingestion">Quantized construction and incremental ingestion</a></h2>
-<p>The Dataset input remains FP32 <code>MultiVector</code>, including when <code>quantization_type</code> is <code>fp16</code>, <code>bf16</code>, or <code>sq8_uniform</code>. SIMQ encodes tokens before partition construction and uses the selected quantizer’s native code-to-code distance for partition maintenance. Both construction and representative HGraphs use quantized base storage without an FP32 reorder copy. Temporary FP32 decoding remains necessary for graph insertion/query APIs and mean accumulation; this is not zero-decode construction.</p>
-<p>Construction avoids a full FP32 flattened token copy. It uses a temporary encoded token pool, token-address metadata, and at most 4096 FP32 tokens per training/staging buffer. The encoded pool duplicates document codes until Build returns. Caller-owned FP32 input and O(tokens) metadata still contribute to peak memory. Build passes a deterministic sample of at most 4096 tokens to the document quantizer’s Train method (sampling with replacement for larger inputs); whether training learns data-dependent state is quantizer-specific. Subsequent Add calls reuse the document model without retraining. HGraphs own separate models and never exchange encoded bytes across models.</p>
-<p>Use <code>Build(first_batch)</code> followed by <code>Add(next_batch)</code> for incremental ingestion. The first batch should represent subsequent data. A quantized or incrementally built index need not produce the same partitions or recall as an all-at-once FP32 build; benchmark your workload. FP32/BF16/FP16/SQ8 input and storage types must not be confused. SIMQ continues to accept only FP32 input and inner-product metric.</p>
+<p>Dataset input type and storage quantization are independent. SIMQ encodes tokens before partition construction and uses the selected quantizer’s native code-to-code distance for partition maintenance. Both construction and representative HGraphs use quantized base storage without an FP32 reorder copy. Temporary FP32 decoding remains necessary for graph insertion/query APIs and mean accumulation; this is not zero-decode construction.</p>
+<p>Construction avoids a full FP32 flattened token copy. It uses a temporary encoded token pool, token-address metadata, and at most 4096 FP32 tokens per training/staging buffer. The encoded pool duplicates document codes until Build returns. Caller-owned input and O(tokens) metadata still contribute to peak memory. Build passes a deterministic sample of at most 4096 tokens to the document quantizer’s Train method (sampling with replacement for larger inputs); whether training learns data-dependent state is quantizer-specific. Subsequent Add calls reuse the document model without retraining. HGraphs own separate models and never exchange encoded bytes across models.</p>
+<p>Use <code>Build(first_batch)</code> followed by <code>Add(next_batch)</code> for incremental ingestion. The first batch should represent subsequent data. A quantized or incrementally built index need not produce the same partitions or recall as an all-at-once FP32 build; benchmark your workload. SIMQ supports only the inner-product metric. FP16 input avoids a full FP32 input copy, but individual tokens and queries may still be widened for computation.</p>
 <h3 id="serialization-compatibility"><a class="header" href="#serialization-compatibility">Serialization compatibility</a></h3>
 <p>New readers support legacy, unversioned SIMQ indexes when constructed with matching dimension and document quantization. Legacy representative graphs remain FP32 to preserve existing search behavior. Load reconstructs document-model representative codes and refreshes token distances, requiring an O(tokens) migration pass with bounded vector scratch; subsequent incremental partitions are not promised to match older implementations. Resaving preserves the actual graph quantization and upgraded representative metadata. New writes use SIMQ format version 1; unknown versions and mismatched dimensions/quantizers are rejected. Reading new files with older binaries is not guaranteed.</p>
 <div style="break-before: page; page-break-before: always;"></div>
@@ -3695,12 +3707,14 @@ auto result = index-&gt;KnnSearch(
 <tr><td><code>pipnn_reservoir_size</code></td><td>int</td><td><code>64</code></td><td>Candidate slots retained per point before final pruning; effective capacity is at least <code>max_degree</code>.</td></tr>
 <tr><td><code>pipnn_adaptive_pruning</code></td><td>bool</td><td><code>false</code></td><td>Use HGraph’s shared PiPNN dynamic-alpha selector during L2 batch builds.</td></tr>
 <tr><td><code>pipnn_adaptive_pruning_adjust_step</code></td><td>float</td><td><code>0.06</code></td><td>Alpha adjustment step for the PiPNN selector.</td></tr>
+<tr><td><code>pipnn_build_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Internal precision used during CPU PiPNN batch graph construction: <code>"fp32"</code> (lossless default) or <code>"sq8_local"</code> (opt-in per-vector asymmetric 8-bit quantization accelerated by CPU SIMD; requires <code>dim &lt;= 65535</code>).</td></tr>
 <tr><td><code>no_build_levels</code></td><td>int[]</td><td><code>[]</code></td><td>Tree levels that skip graph construction (0-indexed from the root).</td></tr>
 <tr><td><code>use_reorder</code></td><td>bool</td><td><code>false</code></td><td>Keep a high-precision copy for rescoring.</td></tr>
 <tr><td><code>precise_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Quantizer for reordering. Use <code>"rabitq"</code> with <code>rabitq_bits_per_dim_precise</code> to enable RaBitQ x+y split reorder from base storage.</td></tr>
 <tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td><code>1</code></td><td>RaBitQ stored-code bits. In x+y split mode, this is <code>x</code>, the filter bits used during graph traversal; allowed range is <code>[1, 8]</code>.</td></tr>
 <tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>unset</td><td>RaBitQ split <code>y</code> bits. When set with <code>base_quantization_type: "rabitq"</code> and <code>precise_quantization_type: "rabitq"</code>, Pyramid uses split storage; <code>rabitq_bits_per_dim_base</code> remains <code>x</code>, and <code>x + y &lt;= 8</code>.</td></tr>
 <tr><td><code>rabitq_fused_datacell</code></td><td>bool</td><td><code>false</code></td><td>Store the 64-slot root adjacency, label, cluster ID and short RaBitQ code together. Requires L2 or IP, in-memory filter codes, <code>max_degree=64</code>, split RaBitQ and reordering.</td></tr>
+<tr><td><code>rabitq_fused_train_type</code></td><td>string</td><td><code>"kmeans"</code></td><td>Uses K-means++ training by default. Set to <code>"e_means"</code> to use three passes of mini-batch E-means for the 16 RaBitQ cluster centers. The adjustment applies to newly trained fused models.</td></tr>
 <tr><td><code>rabitq_fused_layout</code></td><td>string</td><td><code>"external_supplement"</code> when enabled</td><td>Each internal ID has one separate supplement record, in memory or on disk. Full-root KNN uses the fused filter scan and lower-bound reranker. Routed path graphs retain their own adjacency and access the same vector codes. In a named hierarchy configuration the lexicographically first root owns the records.</td></tr>
 <tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td>Use the fast multi-bit RaBitQ encoder for RaBitQ base or precise storage; set to <code>false</code> for the exact encoder.</td></tr>
 <tr><td><code>fast_encode_rabitq_rounds</code></td><td>int</td><td><code>6</code></td><td>Fast RaBitQ refinement rounds in <code>[1, 32]</code>.</td></tr>
@@ -4367,7 +4381,7 @@ root object and any keys nested inside <code>warp</code> are ignored. Put search
 </thead>
 <tbody>
 <tr><td><code>dim</code></td><td>positive integer</td><td>Token dimensionality; required</td></tr>
-<tr><td><code>dtype</code></td><td><code>float32</code></td><td>WARP rejects <code>int8</code> (<code>WARP not support int8 datatype</code>); other values are not exercised</td></tr>
+<tr><td><code>dtype</code></td><td><code>float32</code> / <code>float16</code></td><td>Input token type; independent of <code>base_quantization_type</code>.</td></tr>
 <tr><td><code>metric_type</code></td><td><code>ip</code> / <code>l2</code></td><td><code>cosine</code> is rejected at query time by <code>MultiVectorComputer</code></td></tr>
 </tbody>
 </table>
@@ -4392,6 +4406,7 @@ keys are <strong>not</strong> accepted by WARP and raise <code>invalid config pa
 <code>precise_io_type</code>, <code>precise_file_path</code>, <code>base_pq_dim</code>, <code>thread_count</code>, <code>store_raw_vector</code>,
 <code>use_attribute_filter</code>, <code>use_residual</code>. WARP builds a single multi-vector base store with no
 precise codes and no extra-info store.</p>
+<p>For <code>dtype: "float16"</code>, pass IEEE FP16 bit patterns in <code>vsag::MultiVector16</code> rows using <code>Dataset::Float16MultiVectors(...)</code> and set <code>MultiVectorDim</code> as for FP32. Use the same representation for Build, Add, search, and Dataset-based distance by ID. Serialized token storage is unchanged.</p>
 <h2 id="search-parameters-8"><a class="header" href="#search-parameters-8">Search parameters</a></h2>
 <div class="table-wrapper">
 <table>
@@ -6770,7 +6785,7 @@ the sum of simultaneously resident build processes.</p>
 <h2 id="prerequisites"><a class="header" href="#prerequisites">Prerequisites</a></h2>
 <ul>
 <li><strong>OS</strong>: Ubuntu 20.04+, CentOS 7+, or macOS 15+ on Apple Silicon</li>
-<li><strong>Compiler</strong>: GCC 9.4.0+, Clang 13.0.0+, or Apple Clang from Xcode Command Line Tools</li>
+<li><strong>Compiler</strong>: GCC 10.5.0+, Clang 13.0.0+, or Apple Clang from Xcode Command Line Tools</li>
 <li><strong>CMake</strong>: 3.18.0+</li>
 <li><strong>Ninja</strong>: preferred when available; Unix Makefiles are used as the fallback</li>
 <li><strong>clang-format / clang-tidy</strong>: exactly version 20 (enforced)</li>
@@ -6914,10 +6929,20 @@ with <code>operation=release</code> and these inputs:</p>
 <li><code>release_version</code>: the stable release version as <code>X.Y.Z</code> without the <code>v</code> prefix. The workflow
 derives the tag <code>vX.Y.Z</code>, which must not already exist on the remote.</li>
 <li><code>source_sha</code>: the full 40-character commit SHA to release; it must be a commit reachable from
-<code>main</code>. The candidate’s <code>scripts/release/</code> must be identical to the workflow revision
-running the release, because release jobs run those helpers from the pinned checkout;
-otherwise the <code>candidate</code> job rejects it and a newer <code>source_sha</code> must be chosen.</li>
+<code>main</code>. The candidate gate (<code>Require release entry points in the candidate</code>) only requires that
+<code>src/vsag.cpp</code> contains the <code>VSAG_RELEASE_VERSION</code> marker line and that every candidate-side
+build entry point exists at <code>source_sha</code>, so an older candidate commit can be released as long
+as it has them.</li>
 </ul>
+<p>Release tooling is split by what it touches. Verifiers that only inspect finished artifacts
+(<code>release_candidate.py</code>, <code>tag_source.sh</code>, <code>fetch_compatibility_fixtures.py</code> with
+<code>compatibility_fixtures.json</code>, <code>check_concurrency_report.py</code>, <code>check_c_archive.sh</code>,
+<code>check_cxx_archive.sh</code>, <code>check_verified_digests.sh</code>, <code>check_release_wheels.py</code> and
+<code>make_release_manifest.py</code>) run from the workflow commit (<code>github.workflow_sha</code>), extracted
+outside the source tree, so fixing a verifier does not require a new release source; note that
+<code>check_c_archive.sh</code> still compiles the candidate’s own <code>tests/c_client</code>. Build steps and checks
+that build the candidate’s own sources (<code>dist.sh</code>, <code>dist_c.sh</code>, the wheel build/test composite
+actions and the compatibility tests) come from the candidate.</p>
 <p>Only users with the <code>Maintain</code> or <code>Admin</code> repository role may start the workflow. Any other
 initiator, a non-<code>main</code> ref, an invalid version, or a commit outside <code>main</code> is rejected before any
 build starts. Every job builds from the pinned commit, so the release keeps that SHA even if <code>main</code>
@@ -6938,8 +6963,9 @@ commit: Linux x86_64, Linux aarch64 (manylinux 2.28) and macOS 15 arm64. The che
 its SHA-256 and size. The marker must match exactly, including its <code>VSAG_RELEASE_VERSION=</code> prefix
 and its NUL terminator, so a library carrying <code>vX.Y.Z0</code> or <code>vX.Y.Z-dirty</code> is rejected. Every wheel
 is then installed and exercised on its target platform (Linux x86_64, Linux aarch64 and macOS 15
-arm64), and the installed <code>pyvsag.__version__</code> must equal <code>X.Y.Z</code>. Publishing these wheels to
-PyPI and GitHub Releases is a separate, later step; this workflow only builds and validates them.</p>
+arm64), and the installed <code>pyvsag.__version__</code> must equal <code>X.Y.Z</code>. The verified wheels are then
+sealed into the release bundle and, once the release is approved, published as GitHub Release
+assets and to the package index; see <a href="#approving-and-publishing-a-release">Approving and publishing a release</a>.</p>
 <p>For a local dry run of the same packaging script, run:</p>
 <pre><code class="language-bash">COMPILE_JOBS=6 bash ./scripts/release/dist.sh
 </code></pre>
@@ -6990,8 +7016,8 @@ match in full, so <code>v1.2.30</code> or <code>v1.2.3-dirty</code> never satisf
 compiles <code>tests/c_client/vsag_c_client.c</code> against the packaged headers and library as a pure C
 client (<code>-std=c11</code>, no <code>-lstdc++</code>, linked with <code>-lm</code>), and runs it. The <code>Release</code> workflow runs
 that verifier in an AlmaLinux 8 (glibc 2.28) container, so the archive is proven on its
-oldest supported glibc. The C archive is built and verified by the workflow but not
-published yet.</p>
+oldest supported glibc. The archive is then sealed into the release bundle and published with
+the other verified files.</p>
 <h3 id="release-c-archives"><a class="header" href="#release-c-archives">Release C++ archives</a></h3>
 <p>The two Linux x86_64 C++ archives, <code>vsag-vX.Y.Z-pre-cxx11-abi.tar.gz</code> and
 <code>vsag-vX.Y.Z-cxx11-abi.tar.gz</code>, are built exactly once from the pinned <code>source_sha</code>. Before the
@@ -7018,12 +7044,13 @@ pinned commit from source with GCC 13 and Clang 20 for both libstdc++ ABI values
 existing unit tests, audits the C++ standard level of the debug and release objects, and runs a
 C++17 client against the installed library. The archive check exercises the two produced
 archives the way users receive them, as described above. Only when both gates succeed does the
-workflow publish, and publication requires the archive bytes to match the SHA-256 digests
-recorded by each successful archive verification job: every verification job records the digest
-of the archive it verified, and the publish job asserts that all four records exist, that each
-archive has two matching records, and that every recorded digest equals the digest of the file
-it uploads. Publication therefore only re-uploads archives that the verification jobs themselves
-digested; it is not a byte-for-byte reproducibility claim about independent rebuilds.</p>
+workflow seal the archives for publication, and sealing requires the archive bytes to match the
+SHA-256 digests recorded by each successful archive verification job: every verification job
+records the digest of the archive it verified, and the <code>release-manifest</code> job asserts that all
+four records exist, that each archive has two matching records, and that every recorded digest
+equals the digest of the file it seals. Publication therefore only uploads archives that the
+verification jobs themselves digested; it is not a byte-for-byte reproducibility claim about
+independent rebuilds.</p>
 <p>Both archives need a C++17 toolchain configured for the matching ABI
 (<code>-D_GLIBCXX_USE_CXX11_ABI=0</code> or <code>1</code>; a mismatch fails to link) and the following runtime
 libraries, which mainstream distributions provide: glibc at or above the baseline above,
@@ -7032,6 +7059,144 @@ C++ standard library is linked into <code>libvsag.so</code> statically, so the a
 runtime dependency; your client still links the standard library from its own toolchain.
 Ubuntu 24.04 and later ship only the time64 rebuild of <code>libaio</code> as <code>libaio.so.1t64</code>; there the
 archive needs a <code>libaio.so.1</code> compatibility link, which the verification environments create.</p>
+<h3 id="sealing-the-verified-release-files"><a class="header" href="#sealing-the-verified-release-files">Sealing the verified release files</a></h3>
+<p>After every gate passes — compatibility, HGraph concurrency, C archive verification, the C++
+archive verification matrix, toolchain checks, and the wheel checks and install tests — the
+<code>release-manifest</code> job (“Seal the verified release files”) downloads the six final files:
+<code>vsag-vX.Y.Z-pre-cxx11-abi.tar.gz</code>, <code>vsag-vX.Y.Z-cxx11-abi.tar.gz</code>,
+<code>vsag-c-vX.Y.Z-linux-x86_64.tar.gz</code>, and the three
+<code>pyvsag-X.Y.Z-py3-none-{manylinux_2_28_x86_64,manylinux_2_28_aarch64,macosx_15_0_arm64}.whl</code>
+wheels. It re-checks the two C++ archives against the digests recorded by the verification jobs,
+and the C archive against the digest recorded by the glibc 2.28 verification job, then writes
+<code>release-manifest.json</code> with <code>scripts/release/make_release_manifest.py create</code>.</p>
+<p>The manifest records <code>schema_version</code> (<code>1</code>), <code>repository</code>, <code>version</code>, <code>tag</code>, <code>source_sha</code>,
+<code>run_id</code>, <code>run_attempt</code> and <code>files</code>, in that fixed order; every entry in <code>files</code> lists <code>name</code>,
+<code>kind</code> (<code>cxx-archive</code>, <code>c-archive</code> or <code>wheel</code>), <code>size</code> and <code>sha256</code>:</p>
+<pre><code class="language-json">{
+  "schema_version": 1,
+  "repository": "antgroup/vsag",
+  "version": "X.Y.Z",
+  "tag": "vX.Y.Z",
+  "source_sha": "&lt;40-character commit sha&gt;",
+  "run_id": 1234567890,
+  "run_attempt": 1,
+  "files": [
+    {"name": "vsag-vX.Y.Z-pre-cxx11-abi.tar.gz", "kind": "cxx-archive",
+     "size": 96234051, "sha256": "&lt;64 lowercase hex characters&gt;"},
+    ...
+  ]
+}
+</code></pre>
+<p>The run summary shows that manifest table, a table with the result of every gate job, the
+artifact IDs and the recovery deadline.</p>
+<p>The job uploads <code>release-bundle-vX.Y.Z</code>, which holds a <code>files/</code> directory with exactly the six
+files plus <code>release-manifest.json</code>, and <code>release-reports-vX.Y.Z</code>, which holds every validation
+report — including the Linux wheel install-test reports and the installed-client toolchain
+reports — plus the manifest, one directory per source artifact. Both are kept for 30 days from
+upload. The recovery deadline is the earlier of the two artifacts’ actual <code>expires_at</code>, and the
+job fails if the repository’s artifact retention limit would make it shorter than 29 days.
+Publication and recovery must use this bundle before the deadline; after it expires, start a new
+release run.</p>
+<p>Anyone can re-check a downloaded bundle against the manifest, which enforces the exact six-file
+set, every size and every SHA-256:</p>
+<pre><code class="language-bash">python3 scripts/release/make_release_manifest.py verify --manifest release-manifest.json --files-dir files [--version X.Y.Z --tag vX.Y.Z --source-sha &lt;sha&gt;]
+</code></pre>
+<p><code>publish</code> now waits for the sealed bundle and for approval in the <code>release</code> environment, so
+nothing is published unless the bundle was created and re-verified.</p>
+<h3 id="approving-and-publishing-a-release"><a class="header" href="#approving-and-publishing-a-release">Approving and publishing a release</a></h3>
+<p>The “Seal the verified release files” job resolves the package index from the repository variable
+<code>VSAG_RELEASE_PYPI</code> (<code>testpypi</code> by default, or <code>pypi</code>) as soon as the release is sealed, and
+records it in the <code>release-publish-intent-vX.Y.Z</code> artifact next to <code>release-bundle-vX.Y.Z</code>.
+Changing <code>VSAG_RELEASE_PYPI</code> after sealing therefore does not affect that run: publication, and any
+recovery started from the same sealed bundle, always use the recorded index.</p>
+<p>Once <code>release-manifest</code> succeeds, the <code>publish</code> job (“Publish the approved release”) waits for a
+required reviewer of the protected GitHub environment <code>release</code> to approve the run. Repository
+admins designate the reviewers; “Prevent self-review” is left disabled, so an eligible initiator
+who is also a reviewer may approve their own run, and mandatory second-person approval is
+deferred.</p>
+<p>After approval the job downloads <code>release-bundle-vX.Y.Z</code> and <code>release-publish-intent-vX.Y.Z</code> by
+artifact ID, re-verifies the bundle with <code>make_release_manifest.py verify</code> before contacting any
+external service, and checks that the intent belongs to the same tag and the same run. It then:</p>
+<ul>
+<li>publishes to the index recorded in the publication intent, so a changed <code>VSAG_RELEASE_PYPI</code>
+cannot redirect an approved release;</li>
+<li>creates the tag <code>vX.Y.Z</code> at the pinned <code>source_sha</code>; an existing tag must already point to it;</li>
+<li>creates or reuses a draft GitHub Release and uploads the six files plus <code>release-manifest.json</code>.
+Assets that already match are skipped, incomplete uploads are replaced, and a conflicting asset
+stops the run;</li>
+<li>uploads the three wheels with PyPI Trusted Publishing: existing identical files are skipped and a
+different file with the same name stops the run. It then polls the index JSON until all three
+files match the manifest;</li>
+<li>makes the GitHub Release public.</li>
+</ul>
+<p>On <code>antgroup/vsag</code>, a run whose index is <code>testpypi</code> keeps the GitHub Release as a draft:
+production releases are only made public once the wheels go to PyPI
+(<a href="https://github.com/antgroup/vsag/issues/3420">#3420</a>). Publication of one tag is serialized by a
+concurrency group per tag. <code>publish-report</code> always runs after a publication attempt and writes
+the tag, release, asset and index state to the run summary, so a partial publication is visible.</p>
+<p>Prerequisites: the <code>release</code> environment must exist; a Trusted Publisher must be registered on
+the target index (TestPyPI now, PyPI for #3420) for repository <code>antgroup/vsag</code>, workflow
+<code>release.yml</code> and environment <code>release</code>, which is separate from the publisher used by
+<code>pyvsag-testpypi.yml</code>; and the repository variable <code>VSAG_RELEASE_PYPI</code> must be set. Until #3420
+the <code>release.published</code> event still triggers the <code>wheels-build</code>/<code>wheels-publish</code> path that uses
+<code>PYPI_API_TOKEN</code>; releases published by the workflow’s <code>GITHUB_TOKEN</code> do not trigger it.</p>
+<h3 id="verifying-the-published-release"><a class="header" href="#verifying-the-published-release">Verifying the published release</a></h3>
+<p><code>publish-verify</code> runs on Linux x86_64, Linux aarch64 and macOS 15 arm64 after a publication. Each
+job checks that the public tag points at <code>source_sha</code> and that the release is public, then
+downloads the public <code>release-manifest.json</code> (its hash must equal the sealed one) and, on x86_64,
+every asset, comparing size and SHA-256. Each job then installs <code>pyvsag==X.Y.Z</code> from the index
+with <code>pip</code>, retrying while the CDN catches up, checks that the file is the manifest wheel for
+that platform with the same SHA-256 and that the installed version is <code>X.Y.Z</code>, and runs the smoke
+test <code>scripts/release/smoke_pyvsag.py</code>.</p>
+<h3 id="recovering-an-interrupted-publication"><a class="header" href="#recovering-an-interrupted-publication">Recovering an interrupted publication</a></h3>
+<p>If <code>publish</code> stops partway through, do not start a new release run while <code>release-bundle-vX.Y.Z</code>
+is still available. Dispatch the same workflow with <code>operation=recover</code> and <code>original_run_id</code> set
+to the release run whose bundle should be published:</p>
+<pre><code class="language-bash">gh workflow run release.yml -f operation=recover -f original_run_id=&lt;release run id&gt;
+</code></pre>
+<p><code>recover-locate</code> checks that the initiator has the <code>Maintain</code> or <code>Admin</code> role, that the original
+run is a completed <code>workflow_dispatch</code> run of <code>release.yml</code> on <code>main</code> whose “Seal the verified
+release files” job succeeded, and that exactly one non-expired <code>release-bundle-v*</code> artifact
+exists. An expired bundle, or more than one candidate bundle, is rejected; start a new release
+run instead.</p>
+<p><code>recover-locate</code> also requires the <code>release-publish-intent-v*</code> artifact of that same run: recovery
+publishes to the index recorded there, so a run without an intent is rejected. The intent is
+written by the seal job, so every run whose “Seal the verified release files” job succeeded has
+one; a run that never sealed has to be replaced by a new release run.</p>
+<p><code>publish</code> then runs again with a fresh approval and skips everything already published with
+matching hashes — the tag, existing release assets and existing wheels — uploading only what is
+missing. It stops on a hash conflict or on a tag that points to a different commit. Recovery must
+start before the recovery deadline shown in the original run’s summary; the bundle, its reports and
+the intent are all kept for 30 days.</p>
+<h3 id="handling-a-defective-release"><a class="header" href="#handling-a-defective-release">Handling a defective release</a></h3>
+<p>Never delete the published tag or the GitHub Release record: users and mirrors may already hold
+it, and a moved or removed tag breaks reproducibility. Instead:</p>
+<ol>
+<li>Edit the GitHub Release title and notes to state that the release is defective, what is wrong,
+and which version replaces it.</li>
+<li>Decide whether to yank the version on the index: see
+<a href="https://docs.pypi.org/project-management/yanking/">Yanking</a>. Yanking keeps existing pinned
+installs working while new resolution avoids the version, so a wheel that installs incorrectly
+should be yanked.</li>
+<li>Never reuse a version number. Publish a fixed <code>X.Y.(Z+1)</code> through a new release run.</li>
+</ol>
+<h3 id="rehearsing-the-release"><a class="header" href="#rehearsing-the-release">Rehearsing the release</a></h3>
+<p>Rehearse the whole flow after the workflow is merged and before the first production release, in
+a test repository (a fork) against TestPyPI:</p>
+<ul>
+<li>Register a TestPyPI Trusted Publisher for that repository, workflow <code>release.yml</code> and
+environment <code>release</code>, and create the <code>release</code> environment there.</li>
+<li>Keep <code>VSAG_RELEASE_PYPI=testpypi</code>.</li>
+<li>Use a version not yet used on TestPyPI. <code>scripts/release/release_candidate.py</code> only accepts
+<code>antgroup/vsag</code>, so the test repository must adapt <code>REPOSITORY</code> in its copy of that script.</li>
+<li>Scenario 1, normal publication: run <code>operation=release</code>, approve <code>publish</code>, and confirm the
+release, assets, wheels and all three <code>publish-verify</code> jobs.</li>
+<li>Scenario 2, interruption and recovery: cancel <code>publish</code> after some assets were uploaded, then
+run <code>operation=recover</code> and confirm that only the missing files are uploaded.</li>
+<li>Scenario 3, hash conflict: replace one draft asset with a different file, run
+<code>operation=recover</code>, and confirm that <code>publish</code> stops instead of overwriting it.</li>
+</ul>
+<p>Record the run links in <a href="https://github.com/antgroup/vsag/issues/3541">#3541</a>.</p>
 <h3 id="datacell-compile-parallelism"><a class="header" href="#datacell-compile-parallelism">Datacell compile parallelism</a></h3>
 <p><code>COMPILE_JOBS</code> controls the whole build. <code>DATACELL_COMPILE_JOBS=0</code> (the default)
 adds no separate cap: datacell and RaBitQ factory files use that same global job budget.
@@ -7050,7 +7215,7 @@ Higher parallelism needs more memory. This scheduling option does not fix cache 
 make test DEBUG_BUILD_DIR=build_clang20 EXTRA_DEFINED="-DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20"
 </code></pre>
 <p>The Ubuntu dependency installer requires Ubuntu 24.04+ and installs GCC 13 and LLVM 20 (using apt.llvm.org if needed). Other distributions need a matching toolchain prepared manually. Compiler requirements concern source builds, not the glibc baseline of prebuilt packages. Existing manylinux release baselines and both libstdc++ ABI choices are preserved. Installing a package does not require a C++20 client compiler.</p>
-<p>The development toolchain versions are not minimum consumer compiler requirements. The existing GCC 9.4.0 / Clang 13.0.0 source baseline remains a compatibility validation target. C++20 mode here describes the standard used to build this library, not full support for every C++20 feature in those older compilers.</p>
+<p>The development toolchain versions are not minimum consumer compiler requirements. The existing GCC 10.5.0 / Clang 13.0.0 source baseline remains a compatibility validation target. Nightly CI compiles both the library and its test sources with these compilers, while releases re-check the library only. C++20 mode here describes the standard used to build this library, not full support for every C++20 feature in those older compilers.</p>
 <p>When enabling CUDA, choose a host compiler supported by the installed CUDA toolkit independently of the CPU compiler. CMake defaults <code>CMAKE_CUDA_HOST_COMPILER</code> to the CPU compiler; override it with <code>EXTRA_DEFINED="-DENABLE_CUDA=ON -DCMAKE_CUDA_HOST_COMPILER=/path/to/toolkit-supported-g++"</code> when that pair is unsupported. C++17 CUDA mode does not change nvcc’s host-compiler support. CUDA builds still require validation with the actual toolkit; the CPU-only checks do not verify them.</p>
 <p>Maintained CI container images use Ubuntu 26.04 with GCC 13 and LLVM 20. Ubuntu 24.04 remains a development and runtime compatibility target. Published packages retain their existing manylinux/glibc baselines; validate their Ubuntu 24.04 runtime compatibility separately from the Ubuntu 26.04 CI build.</p>
 <div style="break-before: page; page-break-before: always;"></div>

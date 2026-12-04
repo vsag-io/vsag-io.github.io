@@ -165,7 +165,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-d7477be1.js";
+            window.path_to_searchindex_js = "../searchindex-c52ced4e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-587ddf82.js"></script>
@@ -390,7 +390,17 @@ for (int64_t i = 0; i &lt; result_count; ++i) {
 </code></pre>
 <h2 id="build-parameters"><a class="header" href="#build-parameters">Build parameters</a></h2>
 <p>SIMQ-specific build parameters live under <code>index_param</code>; common fields stay at the top level.
-Input is FP32 <code>MultiVector</code> data regardless of the internal storage quantization.</p>
+For FP16 input, set <code>"dtype": "float16"</code> and pass <code>vsag::MultiVector16</code> records through <code>Dataset::Float16MultiVectors(...)</code> for both base data and queries. Each record points to <code>len_ * dim</code> contiguous IEEE binary16 bit patterns (<code>uint16_t</code>), not integer-valued coordinates. Set <code>MultiVectorDim(dim)</code> as in the FP32 example. Do not set both multi-vector fields on one Dataset.</p>
+<p>In the example above, use the following in place of the FP32 payload setters (before Build or search). <code>doc_token_bits[i]</code> and <code>query_token_bits</code> point to existing <code>uint16_t</code> FP16 buffers.</p>
+<pre><code class="language-cpp">std::vector&lt;vsag::MultiVector16&gt; half_docs(num_docs);
+for (int64_t i = 0; i &lt; num_docs; ++i) {
+    half_docs[i] = {doc_token_counts[i], doc_token_bits[i]};
+}
+base-&gt;Float16MultiVectors(half_docs.data());
+
+vsag::MultiVector16 half_query{query_token_count, query_token_bits};
+query-&gt;Float16MultiVectors(&amp;half_query);
+</code></pre>
 <h3 id="top-level-common-fields"><a class="header" href="#top-level-common-fields">Top-level common fields</a></h3>
 <div class="table-wrapper">
 <table>
@@ -399,9 +409,9 @@ Input is FP32 <code>MultiVector</code> data regardless of the internal storage q
 </thead>
 <tbody>
 <tr><td><code>dim</code></td><td>int</td><td>required</td><td>Positive dimension of every document/query token.</td></tr>
-<tr><td><code>dtype</code></td><td>string</td><td>required</td><td>Must be <code>"float32"</code>; this is the input scalar type, not the storage quantizer.</td></tr>
+<tr><td><code>dtype</code></td><td>string</td><td>required</td><td>Accepts <code>"float32"</code> or <code>"float16"</code>; this is the input scalar type, not the storage quantizer.</td></tr>
 <tr><td><code>metric_type</code></td><td>string</td><td>required</td><td>Must be <code>"ip"</code>.</td></tr>
-<tr><td><code>repr</code></td><td>string</td><td><code>"dense"</code> (common-parser default)</td><td>Optional common layout field; use <code>"multi_vector"</code> to describe this data explicitly. SIMQ’s Build/Add/search APIs still require <code>MultiVectors</code>, not single dense vectors.</td></tr>
+<tr><td><code>repr</code></td><td>string</td><td><code>"dense"</code> (common-parser default)</td><td>Optional common layout field; use <code>"multi_vector"</code> to describe this data explicitly. SIMQ’s Build/Add/search APIs require the multi-vector field matching <code>dtype</code>, not single dense vectors.</td></tr>
 <tr><td><code>extra_info_size</code></td><td>int</td><td><code>0</code></td><td>Shared parser accepts an integer without a non-negative check; positive values initialize inherited extra-info storage, but SIMQ Build/Add and search do not populate or return it. Leave at <code>0</code> for this workflow.</td></tr>
 <tr><td><code>use_old_serial_format</code></td><td>bool</td><td><code>false</code></td><td>Common compatibility flag; SIMQ does not consume it to select its serialization format.</td></tr>
 </tbody>
@@ -419,7 +429,7 @@ Input is FP32 <code>MultiVector</code> data regardless of the internal storage q
 <tr><td><code>base_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>Provide a usable file path for disk-backed storage (<code>async_io</code>, <code>uring_io</code>, <code>buffer_io</code>, <code>mmap_io</code>); the default is a placeholder.</td></tr>
 <tr><td><code>base_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>Enable the optional LRU page cache for <code>async_io</code>, <code>uring_io</code>, <code>buffer_io</code>, and <code>reader_io</code>. Ignored by <code>memory_io</code>, <code>block_memory_io</code>, and <code>mmap_io</code> (<code>NoCache</code>).</td></tr>
 <tr><td><code>base_cache_total_size</code></td><td>unsigned int</td><td><code>268435456</code> (256 MiB)</td><td>Non-negative byte budget for that cache. Capacity is rounded down to 128 KiB pages; less than one page (including <code>0</code>) disables caching even when enabled. Applies to the document-code IO instance, not the representative graph.</td></tr>
-<tr><td><code>quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Factory-supported document/graph storage types: <code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8_uniform</code>, <code>int8</code>. See the <code>int8</code> caveat below; this does not change FP32 input requirements.</td></tr>
+<tr><td><code>quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Factory-supported document/graph storage types: <code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8_uniform</code>, <code>int8</code>. See the <code>int8</code> caveat below; this is independent of the input <code>dtype</code>.</td></tr>
 <tr><td><code>build_thread_count</code></td><td>unsigned int</td><td><code>1</code></td><td>Shared parser accepts non-negative integers without a SIMQ-specific positive check; use <code>&gt;= 1</code>. Controls construction/representative HGraphs and clustering work, not a per-query parallelism override. Clustering uses at least one worker.</td></tr>
 <tr><td><code>enable_build_centroid_updates</code></td><td>bool</td><td><code>false</code></td><td>Update cluster centers as tokens are inserted during the initial Build and enable parallel token insertion. The final representative graph uses cluster means. The default uses fixed seed centers during clustering and selects a representative token per cluster.</td></tr>
 <tr><td><code>init_cluster_ratio</code></td><td>float</td><td><code>0.2</code></td><td>In <code>(0, 1]</code>; fraction of tokens selected as initial seeds. Smaller values tend to produce fewer, larger partitions.</td></tr>
@@ -541,7 +551,7 @@ information and fine-grained token-level matching is needed.</li>
 two-stage coarse-then-rerank pipeline provides the right recall/latency
 tradeoff.</li>
 </ul>
-<p>SIMQ only accepts <code>float32</code> multi-vector data with inner-product similarity. It
+<p>SIMQ accepts <code>float32</code> and <code>float16</code> multi-vector data with inner-product similarity. It
 does <strong>not</strong> accept single dense vectors or sparse vectors (use HGraph or SINDI
 for those).</p>
 <h2 id="practical-guidance"><a class="header" href="#practical-guidance">Practical guidance</a></h2>
@@ -566,7 +576,7 @@ overflows; centering it keeps the two halves balanced.</li>
 </thead>
 <tbody>
 <tr><td><code>len_</code></td><td><code>uint32_t</code></td><td>Number of token vectors in this document or query.</td></tr>
-<tr><td><code>vectors_</code></td><td><code>float*</code></td><td>Contiguous array of <code>len_ * dim</code> floats</td></tr>
+<tr><td><code>vectors_</code></td><td><code>float*</code> (<code>MultiVector</code>) or <code>uint16_t*</code> (<code>MultiVector16</code>)</td><td>Contiguous array of <code>len_ * dim</code> FP32 values or FP16 bit patterns</td></tr>
 </tbody>
 </table>
 </div>
@@ -577,9 +587,9 @@ overflows; centering it keeps the two halves balanced.</li>
 <li><a href="../guide/knn_search.html">k-Nearest Neighbor Search</a></li>
 </ul>
 <h2 id="quantized-construction-and-incremental-ingestion"><a class="header" href="#quantized-construction-and-incremental-ingestion">Quantized construction and incremental ingestion</a></h2>
-<p>The Dataset input remains FP32 <code>MultiVector</code>, including when <code>quantization_type</code> is <code>fp16</code>, <code>bf16</code>, or <code>sq8_uniform</code>. SIMQ encodes tokens before partition construction and uses the selected quantizer’s native code-to-code distance for partition maintenance. Both construction and representative HGraphs use quantized base storage without an FP32 reorder copy. Temporary FP32 decoding remains necessary for graph insertion/query APIs and mean accumulation; this is not zero-decode construction.</p>
-<p>Construction avoids a full FP32 flattened token copy. It uses a temporary encoded token pool, token-address metadata, and at most 4096 FP32 tokens per training/staging buffer. The encoded pool duplicates document codes until Build returns. Caller-owned FP32 input and O(tokens) metadata still contribute to peak memory. Build passes a deterministic sample of at most 4096 tokens to the document quantizer’s Train method (sampling with replacement for larger inputs); whether training learns data-dependent state is quantizer-specific. Subsequent Add calls reuse the document model without retraining. HGraphs own separate models and never exchange encoded bytes across models.</p>
-<p>Use <code>Build(first_batch)</code> followed by <code>Add(next_batch)</code> for incremental ingestion. The first batch should represent subsequent data. A quantized or incrementally built index need not produce the same partitions or recall as an all-at-once FP32 build; benchmark your workload. FP32/BF16/FP16/SQ8 input and storage types must not be confused. SIMQ continues to accept only FP32 input and inner-product metric.</p>
+<p>Dataset input type and storage quantization are independent. SIMQ encodes tokens before partition construction and uses the selected quantizer’s native code-to-code distance for partition maintenance. Both construction and representative HGraphs use quantized base storage without an FP32 reorder copy. Temporary FP32 decoding remains necessary for graph insertion/query APIs and mean accumulation; this is not zero-decode construction.</p>
+<p>Construction avoids a full FP32 flattened token copy. It uses a temporary encoded token pool, token-address metadata, and at most 4096 FP32 tokens per training/staging buffer. The encoded pool duplicates document codes until Build returns. Caller-owned input and O(tokens) metadata still contribute to peak memory. Build passes a deterministic sample of at most 4096 tokens to the document quantizer’s Train method (sampling with replacement for larger inputs); whether training learns data-dependent state is quantizer-specific. Subsequent Add calls reuse the document model without retraining. HGraphs own separate models and never exchange encoded bytes across models.</p>
+<p>Use <code>Build(first_batch)</code> followed by <code>Add(next_batch)</code> for incremental ingestion. The first batch should represent subsequent data. A quantized or incrementally built index need not produce the same partitions or recall as an all-at-once FP32 build; benchmark your workload. SIMQ supports only the inner-product metric. FP16 input avoids a full FP32 input copy, but individual tokens and queries may still be widened for computation.</p>
 <h3 id="serialization-compatibility"><a class="header" href="#serialization-compatibility">Serialization compatibility</a></h3>
 <p>New readers support legacy, unversioned SIMQ indexes when constructed with matching dimension and document quantization. Legacy representative graphs remain FP32 to preserve existing search behavior. Load reconstructs document-model representative codes and refreshes token distances, requiring an O(tokens) migration pass with bounded vector scratch; subsequent incremental partitions are not promised to match older implementations. Resaving preserves the actual graph quantization and upgraded representative metadata. New writes use SIMQ format version 1; unknown versions and mismatched dimensions/quantizers are rejected. Reading new files with older binaries is not guaranteed.</p>
 

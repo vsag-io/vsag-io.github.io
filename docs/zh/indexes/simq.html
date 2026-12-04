@@ -165,7 +165,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-22a8b80c.js";
+            window.path_to_searchindex_js = "../searchindex-b2e24bd8.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-35b608f1.js"></script>
@@ -389,7 +389,17 @@ for (int64_t i = 0; i &lt; result_count; ++i) {
 </code></pre>
 <h2 id="构建参数"><a class="header" href="#构建参数">构建参数</a></h2>
 <p>SIMQ 专属构建参数放在 <code>index_param</code> 下；通用字段保留在顶层。
-无论内部采用哪种存储量化，输入仍为 FP32 <code>MultiVector</code> 数据。</p>
+使用 FP16 输入时，将 <code>dtype</code> 设为 <code>"float16"</code>，并在底库和查询数据中使用 <code>Dataset::Float16MultiVectors(...)</code> 传入 <code>vsag::MultiVector16</code> 记录。每条记录指向连续的 <code>len_ * dim</code> 个 IEEE binary16 位模式（<code>uint16_t</code>），不是整数坐标。<code>MultiVectorDim(dim)</code> 的设置与 FP32 示例相同。不要在同一个 Dataset 中同时设置两种多向量字段。</p>
+<p>将上例中的 FP32 载荷设置替换为以下代码（在 Build 或搜索前设置）。<code>doc_token_bits[i]</code> 和 <code>query_token_bits</code> 指向已有的 <code>uint16_t</code> FP16 缓冲区。</p>
+<pre><code class="language-cpp">std::vector&lt;vsag::MultiVector16&gt; half_docs(num_docs);
+for (int64_t i = 0; i &lt; num_docs; ++i) {
+    half_docs[i] = {doc_token_counts[i], doc_token_bits[i]};
+}
+base-&gt;Float16MultiVectors(half_docs.data());
+
+vsag::MultiVector16 half_query{query_token_count, query_token_bits};
+query-&gt;Float16MultiVectors(&amp;half_query);
+</code></pre>
 <h3 id="顶层通用字段"><a class="header" href="#顶层通用字段">顶层通用字段</a></h3>
 <div class="table-wrapper">
 <table>
@@ -398,9 +408,9 @@ for (int64_t i = 0; i &lt; result_count; ++i) {
 </thead>
 <tbody>
 <tr><td><code>dim</code></td><td>int</td><td>必填</td><td>正整数；所有文档和查询 token 的维度。</td></tr>
-<tr><td><code>dtype</code></td><td>string</td><td>必填</td><td>必须为 <code>"float32"</code>；描述输入标量类型，而非存储量化器。</td></tr>
+<tr><td><code>dtype</code></td><td>string</td><td>必填</td><td>可为 <code>"float32"</code> 或 <code>"float16"</code>；描述输入标量类型，而非存储量化器。</td></tr>
 <tr><td><code>metric_type</code></td><td>string</td><td>必填</td><td>必须为 <code>"ip"</code>。</td></tr>
-<tr><td><code>repr</code></td><td>string</td><td><code>"dense"</code>（通用解析器默认值）</td><td>可选通用布局字段；可显式用 <code>"multi_vector"</code> 描述数据。SIMQ 的 Build/Add/检索接口仍要求 <code>MultiVectors</code>，不能传入单个稠密向量。</td></tr>
+<tr><td><code>repr</code></td><td>string</td><td><code>"dense"</code>（通用解析器默认值）</td><td>可选通用布局字段；可显式用 <code>"multi_vector"</code> 描述数据。SIMQ 的 Build/Add/检索接口要求使用与 <code>dtype</code> 对应的多向量字段，不能传入单个稠密向量。</td></tr>
 <tr><td><code>extra_info_size</code></td><td>int</td><td><code>0</code></td><td>共享解析器接受整数，无非负检查；正值会初始化继承的 extra-info 存储，但 SIMQ Build/Add 与检索不填充或返回它。本工作流请保持 <code>0</code>。</td></tr>
 <tr><td><code>use_old_serial_format</code></td><td>bool</td><td><code>false</code></td><td>通用兼容标志；SIMQ 不消费此字段来选择序列化格式。</td></tr>
 </tbody>
@@ -418,7 +428,7 @@ for (int64_t i = 0; i &lt; result_count; ++i) {
 <tr><td><code>base_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>磁盘存储（<code>async_io</code>、<code>uring_io</code>、<code>buffer_io</code>、<code>mmap_io</code>）需提供可用文件路径；默认值仅为占位符。</td></tr>
 <tr><td><code>base_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>为 <code>async_io</code>、<code>uring_io</code>、<code>buffer_io</code>、<code>reader_io</code> 启用可选 LRU 页缓存。<code>memory_io</code>、<code>block_memory_io</code>、<code>mmap_io</code> 使用 <code>NoCache</code>，忽略此开关。</td></tr>
 <tr><td><code>base_cache_total_size</code></td><td>unsigned int</td><td><code>268435456</code>（256 MiB）</td><td>缓存字节预算，必须为非负整数；容量按 128 KiB 页向下取整，小于一页（含 <code>0</code>）时即使开启也不缓存。作用于文档编码 IO 实例，不是代表图缓存。</td></tr>
-<tr><td><code>quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>工厂支持的文档/图存储类型：<code>fp32</code>、<code>fp16</code>、<code>bf16</code>、<code>sq8_uniform</code>、<code>int8</code>；注意下方 <code>int8</code> 限制，不改变 FP32 输入要求。</td></tr>
+<tr><td><code>quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>工厂支持的文档/图存储类型：<code>fp32</code>、<code>fp16</code>、<code>bf16</code>、<code>sq8_uniform</code>、<code>int8</code>；注意下方 <code>int8</code> 限制，与输入 <code>dtype</code> 独立。</td></tr>
 <tr><td><code>build_thread_count</code></td><td>unsigned int</td><td><code>1</code></td><td>共享解析器接受非负整数，SIMQ 无额外正数检查；建议使用 <code>&gt;= 1</code>。控制构建图、代表图与聚类工作，不是每次查询的并行度开关；聚类至少使用一个 worker。</td></tr>
 <tr><td><code>enable_build_centroid_updates</code></td><td>bool</td><td><code>false</code></td><td>在初次 Build 时支持并行插入 token，随插入更新簇中心，最终用簇均值构建代表图。默认使用固定种子中心聚类，为每个簇选择一个代表 token。</td></tr>
 <tr><td><code>init_cluster_ratio</code></td><td>float</td><td><code>0.2</code></td><td>范围 <code>(0, 1]</code>；初始种子 token 的采样比例。较小值通常产生更少、更大的分区。</td></tr>
@@ -529,7 +539,7 @@ auto values = result-&gt;GetStatistics(
 <li><strong>大规模多向量语料</strong>：暴力 MaxSim 检索过慢，需要粗排 + 精排的两阶段管线
 来平衡召回与延迟。</li>
 </ul>
-<p>SIMQ 仅接受 <code>float32</code> 多向量数据，仅支持内积相似度。
+<p>SIMQ 接受 <code>float32</code> 和 <code>float16</code> 多向量数据，仅支持内积相似度。
 <strong>不支持</strong> 单稠密向量或稀疏向量（请使用 HGraph 或 SINDI）。</p>
 <h2 id="实践建议"><a class="header" href="#实践建议">实践建议</a></h2>
 <ul>
@@ -549,7 +559,7 @@ auto values = result-&gt;GetStatistics(
 </thead>
 <tbody>
 <tr><td><code>len_</code></td><td><code>uint32_t</code></td><td>当前文档或查询包含的 token 向量数量</td></tr>
-<tr><td><code>vectors_</code></td><td><code>float*</code></td><td><code>len_ * dim</code> 个 float 的连续数组</td></tr>
+<tr><td><code>vectors_</code></td><td><code>float*</code>（<code>MultiVector</code>）或 <code>uint16_t*</code>（<code>MultiVector16</code>）</td><td><code>len_ * dim</code> 个 FP32 值或 FP16 位模式的连续数组</td></tr>
 </tbody>
 </table>
 </div>
@@ -560,9 +570,9 @@ auto values = result-&gt;GetStatistics(
 <li><a href="../guide/knn_search.html">k-近邻搜索</a></li>
 </ul>
 <h2 id="量化构建与增量导入"><a class="header" href="#量化构建与增量导入">量化构建与增量导入</a></h2>
-<p>即使 <code>quantization_type</code> 为 <code>fp16</code>、<code>bf16</code> 或 <code>sq8_uniform</code>，Dataset 输入仍然必须是 FP32 <code>MultiVector</code>。SIMQ 在分区构建前编码 token，通过量化器原生 code-to-code 距离维护分区；构建图与代表图均使用量化 base 存储，不配置 FP32 精排副本。图插入/查询接口和均值累加仍使用有界 FP32 临时解码，不是完全免解码构建。</p>
-<p>构建不再创建全量 FP32 token 打平副本，而使用临时编码池、token 地址元数据及每个最多 4096 个 token 的训练/暂存缓冲。编码池在 Build 返回前与文档编码存储重复存在；用户持有的 FP32 输入及 O(tokens) 元数据仍占内存。Build 将最多 4096 个 token 的确定性样本传给文档量化器的 Train 方法（数据更多时有放回抽样）；是否学习数据相关状态取决于量化器。后续 Add 复用文档模型，不重新训练。两个 HGraph 各自拥有量化模型，不混用不同模型的编码字节。</p>
-<p>可以使用 <code>Build(首批)</code> 后分批 <code>Add(后续批次)</code>，首批应覆盖后续数据分布。量化和增量构建不保证与全量 FP32 构建产生相同分区或召回，请使用真实负载评估。SIMQ 输入仍仅支持 FP32，metric 仍仅支持内积；输入类型与内部存储类型是不同概念。</p>
+<p>Dataset 输入类型与存储量化独立。SIMQ 在分区构建前编码 token，通过量化器原生 code-to-code 距离维护分区；构建图与代表图均使用量化 base 存储，不配置 FP32 精排副本。图插入/查询接口和均值累加仍使用有界 FP32 临时解码，不是完全免解码构建。</p>
+<p>构建不再创建全量 FP32 token 打平副本，而使用临时编码池、token 地址元数据及每个最多 4096 个 token 的训练/暂存缓冲。编码池在 Build 返回前与文档编码存储重复存在；用户持有的输入及 O(tokens) 元数据仍占内存。Build 将最多 4096 个 token 的确定性样本传给文档量化器的 Train 方法（数据更多时有放回抽样）；是否学习数据相关状态取决于量化器。后续 Add 复用文档模型，不重新训练。两个 HGraph 各自拥有量化模型，不混用不同模型的编码字节。</p>
+<p>可以使用 <code>Build(首批)</code> 后分批 <code>Add(后续批次)</code>，首批应覆盖后续数据分布。量化和增量构建不保证与全量 FP32 构建产生相同分区或召回，请使用真实负载评估。SIMQ 的 metric 仅支持内积。FP16 输入不需要全量展开为 FP32，但单个 token 或查询仍可能在计算时转为 FP32。</p>
 <h3 id="序列化兼容性"><a class="header" href="#序列化兼容性">序列化兼容性</a></h3>
 <p>新版本可加载历史无版本标记的 SIMQ 索引，构造时维度与文档量化格式必须一致。历史代表图保持 FP32，保留加载前搜索行为；加载时以有界向量缓冲重建文档模型下的代表编码，并通过 O(tokens) 遍历更新距离。后续增量分区轨迹不保证与旧实现一致。重新保存会记录实际代表图量化格式和新元数据。新写入采用 SIMQ 格式版本 1，不支持的版本及维度/量化不匹配会被拒绝；不保证旧程序读取新文件。</p>
 
