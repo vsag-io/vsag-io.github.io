@@ -1,6 +1,6 @@
 # 编译构建
 
-VSAG 使用 CMake 构建。Full VSAG 的内部 CPU 源码使用 C++20，Linux 保留 GCC 9.4.0+ / Clang 13.0.0+ 的源码编译器基线，开发和 CI 固定使用 GCC 13 / Clang 20，并单独验证旧基线。公开头文件和 API 保持 C++17 可用；CUDA 源文件、Node.js 绑定和独立 Lite 继续使用 C++17。clang-format 和 clang-tidy 固定为版本 20。
+VSAG 使用 CMake 构建。Full VSAG 的内部 CPU 源码使用 C++20，Linux 保留 GCC 10.5.0+ / Clang 13.0.0+ 的源码编译器基线，开发和 CI 固定使用 GCC 13 / Clang 20，并单独验证旧基线。公开头文件和 API 保持 C++17 可用；CUDA 源文件、Node.js 绑定和独立 Lite 继续使用 C++17。clang-format 和 clang-tidy 固定为版本 20。
 
 支持的平台包括 Ubuntu 20.04+、CentOS 7+，以及 Apple Silicon 上的 macOS 15+。
 macOS 使用 Xcode Command Line Tools 提供的 Apple Clang 和 Homebrew 依赖；当前支持范围是
@@ -226,7 +226,19 @@ VSAG 会在配置 / 构建阶段下载第三方库。在离线或网络受限的
 如果要在 GitHub 上手动发布 Release，请在 `main` 分支上运行 `Release` 工作流，选择 `operation=release` 并填写以下参数：
 
 - `release_version`：稳定版本号 `X.Y.Z`（不带 `v` 前缀）。工作流据此推导发布标签 `vX.Y.Z`，该标签不能已存在于远端。
-- `source_sha`：要发布的完整 40 位 commit SHA，必须是 `main` 上可达的提交。候选提交的 `scripts/release/` 必须与执行发布的工作流版本完全一致（发布任务从固定的候选提交运行这些脚本），否则会在 candidate 阶段被拒绝，需要选择更新的 `source_sha`。
+- `source_sha`：要发布的完整 40 位 commit SHA，必须是 `main` 上可达的提交。候选校验
+  （`Require release entry points in the candidate`）只要求 `src/vsag.cpp` 中包含
+  `VSAG_RELEASE_VERSION` 标记行，且 `source_sha` 处存在候选侧的全部构建入口，因此只要满足这些
+  条件，较旧的候选提交同样可以发布。
+
+发布工具按作用对象分成两层：只检查最终产物的校验脚本（`release_candidate.py`、
+`tag_source.sh`、`fetch_compatibility_fixtures.py` 及其 `compatibility_fixtures.json`、
+`check_concurrency_report.py`、`check_c_archive.sh`、`check_cxx_archive.sh`、
+`check_verified_digests.sh`、`check_release_wheels.py`、`make_release_manifest.py`）都取自
+工作流版本（`github.workflow_sha`），并解压到源码树之外运行，因此修复校验脚本不需要重新选择
+发布源码；其中 `check_c_archive.sh` 仍会编译候选提交自带的 `tests/c_client`。构建候选自身源码
+的构建步骤与检查（`dist.sh`、`dist_c.sh`、wheel 构建/测试复合 action 以及兼容性测试）则取自
+候选提交。
 
 只有仓库角色为 `Maintain` 或 `Admin` 的用户才能启动该工作流。其他发起人、非 `main` 的分支、非法版本号或在 `main` 之外的提交都会在开始构建前被拒绝。所有 job 都基于该固定提交构建，即使运行期间 `main` 继续前进，发布内容也保持不变。不支持预发布版本。
 
@@ -238,7 +250,7 @@ VSAG 会在配置 / 构建阶段下载第三方库。在离线或网络受限的
 - `pyvsag-X.Y.Z-py3-none-manylinux_2_28_aarch64.whl`
 - `pyvsag-X.Y.Z-py3-none-macosx_15_0_arm64.whl`
 
-该校验 job 会检查每个 wheel 的 `METADATA` 名称与版本、`WHEEL` 标签、必需的 `pyvsag/_version.py`（其内容必须声明 `X.Y.Z`），以及原生库中嵌入的、带分隔符的 `VSAG_RELEASE_VERSION=vX.Y.Z` 标记，并记录其 SHA-256 和大小。该标记必须精确匹配，包括前缀 `VSAG_RELEASE_VERSION=` 和结尾的 NUL 字节，因此携带 `vX.Y.Z0` 或 `vX.Y.Z-dirty` 的原生库会被拒绝。随后每个 wheel 都会在对应的目标平台上安装并实际运行测试（Linux x86_64、Linux aarch64 和 macOS 15 arm64），安装后的 `pyvsag.__version__` 必须等于 `X.Y.Z`。把这些 wheel 发布到 PyPI 和 GitHub Releases 属于后续独立步骤；本工作流只负责构建与校验。
+该校验 job 会检查每个 wheel 的 `METADATA` 名称与版本、`WHEEL` 标签、必需的 `pyvsag/_version.py`（其内容必须声明 `X.Y.Z`），以及原生库中嵌入的、带分隔符的 `VSAG_RELEASE_VERSION=vX.Y.Z` 标记，并记录其 SHA-256 和大小。该标记必须精确匹配，包括前缀 `VSAG_RELEASE_VERSION=` 和结尾的 NUL 字节，因此携带 `vX.Y.Z0` 或 `vX.Y.Z-dirty` 的原生库会被拒绝。随后每个 wheel 都会在对应的目标平台上安装并实际运行测试（Linux x86_64、Linux aarch64 和 macOS 15 arm64），安装后的 `pyvsag.__version__` 必须等于 `X.Y.Z`。这些 wheel 随后会封存进发布 bundle，并在发布获批后作为 GitHub Release 资产和包索引内容发布，详见[审批并发布](#审批并发布)。
 
 如果你想在本地手动执行同样的打包流程，可以运行：
 
@@ -293,7 +305,7 @@ cc -std=c11 -I<prefix>/include client.c -L<prefix>/lib -lvsag_c
 `VSAG_RELEASE_VERSION=<tag>`。该行必须整行匹配，因此 `v1.2.30` 或 `v1.2.3-dirty` 无法满足 `v1.2.3`
 的产物。随后它把 `tests/c_client/vsag_c_client.c` 当作纯 C 客户端编译（`-std=c11`，不带 `-lstdc++`，
 并链接 `-lm`），并用包中的库运行。`Release` 工作流在 AlmaLinux 8（glibc 2.28）容器中运行该校验，因此
-产物在支持的最老 glibc 上得到验证。该 C 产物当前由工作流构建并校验，但尚未发布。
+产物在支持的最老 glibc 上得到验证。该产物随后会与其他已验证文件一起封存进发布 bundle 并发布。
 
 ### 发布用 C++ 压缩包
 
@@ -318,11 +330,11 @@ cc -std=c11 -I<prefix>/include client.c -L<prefix>/lib -lvsag_c
 发布前必须通过两道相互独立的校验。源码构建校验会在固定提交上用 GCC 13 与 Clang 20、针对
 两种 libstdc++ ABI 从源码构建 VSAG，运行既有单元测试，审计 debug 与 release 产物的 C++
 标准等级，并针对安装后的库编译运行 C++17 客户端。压缩包校验则按用户实际获取的方式校验
-上述两个压缩包。只有两道校验都通过才会发布；同时，发布要求压缩包的实际字节与每个成功的
-压缩包校验任务记录的 SHA-256 摘要一致：每个校验任务都会记录它所校验压缩包的摘要，发布
-任务会断言四条记录齐备、每个压缩包各有两条匹配记录，且每条记录的摘要都等于它即将上传的
-文件摘要。因此发布阶段只会重新上传已被校验任务记录摘要的压缩包，这并不等于声称独立重建
-可以逐字节复现。
+上述两个压缩包。只有两道校验都通过才会封存发布文件；封存要求压缩包的实际字节与每个成功的
+压缩包校验任务记录的 SHA-256 摘要一致：每个校验任务都会记录它所校验压缩包的摘要，
+`release-manifest` 任务会断言四条记录齐备、每个压缩包各有两条匹配记录，且每条记录的摘要都等于
+它即将封存的文件摘要。因此发布阶段只会重新上传已被校验任务记录摘要的压缩包，这并不等于声称独立
+重建可以逐字节复现。
 
 两个压缩包在构建时需要按对应 ABI 配置的 C++17 工具链（`-D_GLIBCXX_USE_CXX11_ABI=0` 或
 `1`，不匹配会导致链接失败），运行时需要以下库，主流发行版均已提供：不低于上述基线的
@@ -331,6 +343,150 @@ glibc、`libaio`（`libaio.so.1`）、GNU OpenMP 运行时（`libgomp.so.1`）�
 运行时依赖；客户端仍会从自己的工具链链接标准库。Ubuntu 24.04 及更高版本只提供 libaio 的
 time64 重建版本 `libaio.so.1t64`，此时需要为压缩包创建 `libaio.so.1` 兼容链接，校验环境
 即按此方式准备。
+
+### 封存已验证的发布文件
+
+当所有校验都通过后——兼容性、HGraph 并发、C 产物包校验、C++ 压缩包校验矩阵、工具链校验，
+以及 wheel 校验与安装测试——`release-manifest` 任务（“Seal the verified release files”）会下载
+最终的六个文件：`vsag-vX.Y.Z-pre-cxx11-abi.tar.gz`、`vsag-vX.Y.Z-cxx11-abi.tar.gz`、
+`vsag-c-vX.Y.Z-linux-x86_64.tar.gz`，以及
+`pyvsag-X.Y.Z-py3-none-{manylinux_2_28_x86_64,manylinux_2_28_aarch64,macosx_15_0_arm64}.whl`
+三个 wheel。它会按各校验任务记录的摘要重新核对两个 C++ 压缩包，并按 glibc 2.28 校验任务记录的
+摘要重新核对 C 产物包，然后用 `scripts/release/make_release_manifest.py create` 写出
+`release-manifest.json`。
+
+清单按固定顺序记录 `schema_version`（`1`）、`repository`、`version`、`tag`、`source_sha`、
+`run_id`、`run_attempt` 和 `files`；`files` 中的每一项包含 `name`、`kind`
+（`cxx-archive`、`c-archive` 或 `wheel`）、`size` 与 `sha256`：
+
+```json
+{
+  "schema_version": 1,
+  "repository": "antgroup/vsag",
+  "version": "X.Y.Z",
+  "tag": "vX.Y.Z",
+  "source_sha": "<40 位 commit sha>",
+  "run_id": 1234567890,
+  "run_attempt": 1,
+  "files": [
+    {"name": "vsag-vX.Y.Z-pre-cxx11-abi.tar.gz", "kind": "cxx-archive",
+     "size": 96234051, "sha256": "<64 位小写十六进制>"},
+    ...
+  ]
+}
+```
+
+运行摘要中会展示该清单表格、每个校验任务的结果表格、产物 ID 以及恢复截止时间。
+
+该任务上传 `release-bundle-vX.Y.Z` 与 `release-reports-vX.Y.Z`，两者均自上传时起保留 30 天：
+前者包含 `files/` 目录，其中恰好是这六个文件加上 `release-manifest.json`；后者包含全部校验
+报告与清单（包括 Linux wheel 安装测试报告与已安装客户端工具链报告），每个来源产物一个目录。恢复
+截止时间取两个产物实际 `expires_at` 中较早的一个；
+如果仓库的产物保留期限会让它短于 29 天，该任务会直接失败。发布与恢复都必须在该截止时间之前
+使用这个 bundle；一旦过期，需要重新发起一次发布运行。
+
+任何人都可以针对已下载的 bundle 用清单重新校验，校验会要求文件集合恰好为这六个，并核对每个
+文件的大小与 SHA-256：
+
+```bash
+python3 scripts/release/make_release_manifest.py verify --manifest release-manifest.json --files-dir files [--version X.Y.Z --tag vX.Y.Z --source-sha <sha>]
+```
+
+`publish` 现在会等待封存好的 bundle 并等待 `release` 环境的审批，因此只有在 bundle 创建并重新校验通过后才会发布。
+
+### 审批并发布
+
+“Seal the verified release files” 任务在封存发布文件的同时，就从仓库变量 `VSAG_RELEASE_PYPI`（默认
+`testpypi`，也可为 `pypi`）解析出包索引，并将其写入与 `release-bundle-vX.Y.Z` 并列的
+`release-publish-intent-vX.Y.Z` 产物。因此在封存之后再修改 `VSAG_RELEASE_PYPI` 不会影响该次运行：
+发布流程，以及基于同一封存 bundle 发起的任何恢复，始终使用记录下来的索引。
+
+`release-manifest` 成功后，`publish` 任务（“Publish the approved release”）会等待受保护的 GitHub 环境
+`release` 的指定审核人批准：审核人由仓库管理员指定；“Prevent self-review” 保持关闭，因此同时具备
+审核人身份的合规发起人可以批准自己的运行，强制第二人审批暂缓实施。
+
+批准后，该任务按产物 ID 下载 `release-bundle-vX.Y.Z` 和 `release-publish-intent-vX.Y.Z`，在联系任何
+外部服务之前用 `make_release_manifest.py verify` 重新校验 bundle，并检查该 intent 属于同一标签和
+同一运行。随后它：
+
+- 发布到发布 intent 中记录的包索引，因此事后修改 `VSAG_RELEASE_PYPI` 无法改变已批准发布的去向；
+- 在固定的 `source_sha` 上创建标签 `vX.Y.Z`；已存在的标签必须已指向该提交；
+- 创建或复用草稿 GitHub Release，并上传六个文件和 `release-manifest.json`：内容一致的资产会跳过，
+  不完整的上传会被替换，冲突的资产会终止本次运行；
+- 通过 PyPI Trusted Publishing 上传三个 wheel：已存在且完全相同的文件会跳过，同名但内容不同的
+  文件会终止本次运行；随后轮询索引 JSON，直到三个文件都与清单一致；
+- 把 GitHub Release 转为公开。
+
+在 `antgroup/vsag` 上，如果包索引是 `testpypi`，GitHub Release 会保持草稿状态：只有 wheel 进入
+PyPI 后才会公开生产版本（[#3420](https://github.com/antgroup/vsag/issues/3420)）。同一标签的发布
+由按标签划分的 concurrency 组串行化。`publish-report` 总会在发布尝试之后运行，把标签、Release、
+资产与索引状态写入运行摘要，使只完成一部分的发布可见。
+
+前提条件：`release` 环境已存在；在目标索引（当前为 TestPyPI，#3420 后为 PyPI）上为仓库
+`antgroup/vsag`、工作流 `release.yml` 和环境 `release` 注册 Trusted Publisher，它不同于
+`pyvsag-testpypi.yml` 使用的发布者；仓库变量 `VSAG_RELEASE_PYPI` 已设置。在 #3420 之前，
+`release.published` 事件仍会触发使用 `PYPI_API_TOKEN` 的 `wheels-build`/`wheels-publish` 路径；
+由工作流 `GITHUB_TOKEN` 发布的 Release 不会触发它。
+
+### 校验发布结果
+
+`publish-verify` 在发布之后于 Linux x86_64、Linux aarch64 和 macOS 15 arm64 上运行。每个任务都会
+检查公开标签指向 `source_sha`、Release 已公开，然后下载公开的 `release-manifest.json`（其哈希必须
+与封存版本一致），并在 x86_64 上下载每个资产，比较大小与 SHA-256。随后每个任务用 `pip` 从索引
+安装 `pyvsag==X.Y.Z`（CDN 尚未同步时重试），确认下载到的文件就是该平台对应的清单 wheel 且
+SHA-256 相同、安装后的版本为 `X.Y.Z`，并运行冒烟测试 `scripts/release/smoke_pyvsag.py`。
+
+### 恢复中断的发布
+
+如果 `publish` 中途停止，只要 `release-bundle-vX.Y.Z` 仍可用，就不要重新发起发布运行。用
+`operation=recover` 和 `original_run_id` 重新调度同一工作流，`original_run_id` 指向需要发布其
+bundle 的那次发布运行：
+
+```bash
+gh workflow run release.yml -f operation=recover -f original_run_id=<release run id>
+```
+
+`recover-locate` 会检查发起人具有 `Maintain` 或 `Admin` 角色、原始运行是 `main` 上已完成的
+`release.yml` `workflow_dispatch` 运行且其 “Seal the verified release files” 任务成功，并且恰好
+存在一个未过期的 `release-bundle-v*` 产物。bundle 已过期或候选 bundle 不止一个都会被拒绝，此时
+应重新发起一次发布运行。
+
+`recover-locate` 还要求同一次运行存在 `release-publish-intent-v*` 产物：恢复会发布到该 intent 中
+记录的索引，因此没有该产物的运行会被拒绝。intent 由封存任务写入，所以凡 “Seal the verified
+release files” 任务成功的运行都具备；从未完成封存的运行只能改为重新发起一次发布运行。
+
+随后 `publish` 会带着新的审批重新运行，跳过所有已发布且哈希一致的内容——标签、已有 release 资产
+和已有 wheel——只上传缺失的部分；遇到哈希冲突或标签指向其他提交时会停止。恢复必须在原始运行
+摘要中显示的恢复截止时间之前发起；bundle、其报告和 intent 三个产物都保留 30 天。
+
+### 处理有缺陷的发布
+
+不要删除已发布的标签或 GitHub Release 记录：用户和镜像可能已经获取，移动或删除标签会破坏可
+复现性。应：
+
+1. 编辑 GitHub Release 的标题和说明，明确标注该版本有缺陷、问题是什么，并链接替代版本。
+2. 决定是否在索引上 yank 该版本，参见
+   [Yanking](https://docs.pypi.org/project-management/yanking/)。yank 会让新的解析避开该版本，
+   同时保持已固定版本的安装可用，因此无法正确安装的 wheel 应当 yank。
+3. 绝不复用版本号：通过新的发布运行发布修复后的 `X.Y.(Z+1)`。
+
+### 预演发布
+
+在工作流合并之后、首次生产发布之前，应先在测试仓库（fork）中配合 TestPyPI 完整预演一次：
+
+- 为该仓库、`release.yml` 和 `release` 环境注册 TestPyPI Trusted Publisher，并在其中创建
+  `release` 环境。
+- 保持 `VSAG_RELEASE_PYPI=testpypi`。
+- 使用 TestPyPI 上尚未使用过的版本号。`scripts/release/release_candidate.py` 只接受
+  `antgroup/vsag`，因此测试仓库必须修改其副本中的 `REPOSITORY`。
+- 场景一，正常发布：以 `operation=release` 运行并批准 `publish`，确认 Release、资产、wheel 以及
+  三个 `publish-verify` 任务全部正确。
+- 场景二，中断与恢复：在部分资产已上传后取消 `publish`，然后执行 `operation=recover`，确认只上传
+  缺失的文件。
+- 场景三，哈希冲突：把草稿 Release 中的一个资产替换为内容不同的文件，执行 `operation=recover`，
+  确认 `publish` 停止而不是覆盖它。
+
+将预演运行链接记录在 [#3541](https://github.com/antgroup/vsag/issues/3541)。
 
 ### Datacell 编译并行度
 
@@ -355,7 +511,7 @@ Linux 开发以 GCC 13 为主编译器、Clang 20 为第二编译器。分别使
 
 Ubuntu 自动依赖安装脚本要求 Ubuntu 24.04+，安装 GCC 13 和 LLVM 20（必要时使用 apt.llvm.org）；其他发行版需要自行准备对应工具链。源码编译器要求不改变预编译包的 glibc 基线或 libstdc++ ABI 选择，客户端仍可使用 C++17。
 
-开发工具链版本不等于客户端或源码构建的最低编译器版本。GCC 9.4.0 / Clang 13.0.0 的既有源码基线保持为兼容性验证目标；这里的 C++20 表示本库采用的构建模式，不代表旧编译器完整实现了所有 C++20 特性。
+开发工具链版本不等于客户端或源码构建的最低编译器版本。GCC 10.5.0 / Clang 13.0.0 的既有源码基线保持为兼容性验证目标；Nightly CI 会使用这些编译器编译库与测试代码，发布流程仅重新校验库本身。这里的 C++20 表示本库采用的构建模式，不代表旧编译器完整实现了所有 C++20 特性。
 
 启用 CUDA 时，必须单独选择已安装 CUDA toolkit 支持的 host compiler。CMake 默认将 `CMAKE_CUDA_HOST_COMPILER` 设为 CPU 编译器；如果该组合不受 toolkit 支持，请通过 `EXTRA_DEFINED="-DENABLE_CUDA=ON -DCMAKE_CUDA_HOST_COMPILER=/path/to/toolkit-supported-g++"` 显式指定。CUDA 使用 C++17 并不改变 nvcc 对 host compiler 的支持范围；CPU 检查不能替代实际 CUDA toolkit 的构建验证。
 
