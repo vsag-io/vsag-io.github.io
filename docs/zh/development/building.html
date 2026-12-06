@@ -165,7 +165,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-b2e24bd8.js";
+            window.path_to_searchindex_js = "../searchindex-3c8ce5c5.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-35b608f1.js"></script>
@@ -620,21 +620,39 @@ time64 重建版本 <code>libaio.so.1t64</code>，此时需要为压缩包创建
 文件会终止本次运行；随后轮询索引 JSON，直到三个文件都与清单一致；</li>
 <li>把 GitHub Release 转为公开。</li>
 </ul>
-<p>在 <code>antgroup/vsag</code> 上，如果包索引是 <code>testpypi</code>，GitHub Release 会保持草稿状态：只有 wheel 进入
-PyPI 后才会公开生产版本（<a href="https://github.com/antgroup/vsag/issues/3420">#3420</a>）。同一标签的发布
-由按标签划分的 concurrency 组串行化。<code>publish-report</code> 总会在发布尝试之后运行，把标签、Release、
-资产与索引状态写入运行摘要，使只完成一部分的发布可见。</p>
-<p>前提条件：<code>release</code> 环境已存在；在目标索引（当前为 TestPyPI，#3420 后为 PyPI）上为仓库
-<code>antgroup/vsag</code>、工作流 <code>release.yml</code> 和环境 <code>release</code> 注册 Trusted Publisher，它不同于
-<code>pyvsag-testpypi.yml</code> 使用的发布者；仓库变量 <code>VSAG_RELEASE_PYPI</code> 已设置。在 #3420 之前，
-<code>release.published</code> 事件仍会触发使用 <code>PYPI_API_TOKEN</code> 的 <code>wheels-build</code>/<code>wheels-publish</code> 路径；
-由工作流 <code>GITHUB_TOKEN</code> 发布的 Release 不会触发它。</p>
+<p>在 <code>antgroup/vsag</code> 上，如果包索引是 <code>testpypi</code>，GitHub Release 会保持草稿状态；只有发布到 PyPI 的
+生产版本才会公开。同一标签的发布由按标签划分的 concurrency 组串行化。<code>publish-report</code> 总会在发布
+尝试之后运行，把标签、Release、资产与索引状态写入运行摘要，使只完成一部分的发布可见。</p>
+<p>本工作流是唯一的发布路径：手动发布 GitHub Release 不再构建或上传 wheel，也不再使用 PyPI API
+token。</p>
+<p>前提条件：<code>release</code> 环境已存在；在目标索引上为仓库 <code>antgroup/vsag</code>、工作流 <code>release.yml</code> 和环境
+<code>release</code> 注册 Trusted Publisher，它不同于 <code>pyvsag-testpypi.yml</code> 使用的发布者；仓库变量
+<code>VSAG_RELEASE_PYPI</code> 已设置。</p>
+<h3 id="切换生产发布到-pypi"><a class="header" href="#切换生产发布到-pypi">切换生产发布到 PyPI</a></h3>
+<p><code>VSAG_RELEASE_PYPI</code> 默认为 <code>testpypi</code>，因此在它保持 <code>testpypi</code> 期间，<code>antgroup/vsag</code> 上的每次发布
+都会保持草稿状态。要将生产发布切换到 PyPI：</p>
+<ol>
+<li>完成 TestPyPI 预演（见“预演发布”一节）。</li>
+<li>为项目 <code>pyvsag</code> 注册 PyPI Trusted Publisher：owner 为 <code>antgroup</code>，repository 为 <code>vsag</code>，
+workflow 为 <code>release.yml</code>，environment 为 <code>release</code>。</li>
+<li>将 <code>release</code> 环境的部署分支限制为 <code>main</code>。</li>
+<li>将仓库变量 <code>VSAG_RELEASE_PYPI</code> 设置为 <code>pypi</code>。</li>
+<li>运行首次生产发布，确认 <code>publish</code> 与三个 <code>publish-verify</code> 任务全部成功，且 GitHub Release
+已公开。</li>
+<li>完成以上步骤后，再删除仓库 secret <code>PYPI_API_TOKEN</code>，并在 PyPI 上吊销该 token。</li>
+</ol>
 <h3 id="校验发布结果"><a class="header" href="#校验发布结果">校验发布结果</a></h3>
 <p><code>publish-verify</code> 在发布之后于 Linux x86_64、Linux aarch64 和 macOS 15 arm64 上运行。每个任务都会
 检查公开标签指向 <code>source_sha</code>、Release 已公开，然后下载公开的 <code>release-manifest.json</code>（其哈希必须
 与封存版本一致），并在 x86_64 上下载每个资产，比较大小与 SHA-256。随后每个任务用 <code>pip</code> 从索引
 安装 <code>pyvsag==X.Y.Z</code>（CDN 尚未同步时重试），确认下载到的文件就是该平台对应的清单 wheel 且
 SHA-256 相同、安装后的版本为 <code>X.Y.Z</code>，并运行冒烟测试 <code>scripts/release/smoke_pyvsag.py</code>。</p>
+<p>标签由工作流的 <code>GITHUB_TOKEN</code> 创建，因此不会触发 <code>push: tags</code> 的兼容性索引生成。公开版本发布
+后，需要显式调度一次，为该标签补充兼容性索引。将 <code>version</code> 填成刚刚发布的标签：工作流不为
+<code>version</code> 提供默认值，并会拒绝任何不是已存在 <code>vX.Y.Z</code> 标签的取值，因此漏填时会直接失败，而不会
+为错误的标签生成索引：</p>
+<pre><code class="language-bash">gh workflow run release.yml -f operation=index -f version=vX.Y.Z
+</code></pre>
 <h3 id="恢复中断的发布"><a class="header" href="#恢复中断的发布">恢复中断的发布</a></h3>
 <p>如果 <code>publish</code> 中途停止，只要 <code>release-bundle-vX.Y.Z</code> 仍可用，就不要重新发起发布运行。用
 <code>operation=recover</code> 和 <code>original_run_id</code> 重新调度同一工作流，<code>original_run_id</code> 指向需要发布其
@@ -651,6 +669,35 @@ release files” 任务成功的运行都具备；从未完成封存的运行只
 <p>随后 <code>publish</code> 会带着新的审批重新运行，跳过所有已发布且哈希一致的内容——标签、已有 release 资产
 和已有 wheel——只上传缺失的部分；遇到哈希冲突或标签指向其他提交时会停止。恢复必须在原始运行
 摘要中显示的恢复截止时间之前发起；bundle、其报告和 intent 三个产物都保留 30 天。</p>
+<h3 id="开发版发布operationdev"><a class="header" href="#开发版发布operationdev">开发版发布（operation=dev）</a></h3>
+<p>为了让用户能尝试 <code>main</code> 上尚未发布的改动，<code>Maintain</code> 或 <code>Admin</code> 可以手动把某个 <code>main</code> 提交的
+pyvsag wheel 发布到包索引；用户随后用 <code>pip install --pre pyvsag</code> 安装最新的开发版，或用
+<code>pip install pyvsag==&lt;version&gt;</code> 安装指定版本。</p>
+<p>启动方式：在 <code>main</code> 上进入 Actions → Release → Run workflow，选择 <code>operation=dev</code>，<code>release_version</code>
+留空，<code>source_sha</code> 可选（留空表示当前 <code>main</code> 的最新提交，否则必须是 <code>main</code> 上可达的完整 40 位 SHA）：</p>
+<pre><code class="language-bash">gh workflow run release.yml --ref main -f operation=dev
+gh workflow run release.yml --ref main -f operation=dev -f source_sha=&lt;sha&gt;
+</code></pre>
+<p>版本号由工作流自动推导为 <code>X.(Y+1).0.devN</code>：其中 <code>vX.Y.Z</code> 是该提交可达的最近稳定标签，<code>N</code> 是自该
+标签以来的提交数，例如 <code>v1.1.0</code> 之后有 240 个提交时版本为 <code>1.2.0.dev240</code>。这与 nightly TestPyPI
+构建使用同一套规则。已带标签的提交会被拒绝，请改用 <code>operation=release</code>。开发版属于预发布版本，
+因此直接执行 <code>pip install pyvsag</code> 仍会安装最新的稳定版。
+当 <code>VSAG_RELEASE_PYPI</code> 选择 TestPyPI（或未设置）时，wheel 只存在于 TestPyPI，需要让 pip 指向该
+索引，同时保留 PyPI 用于安装依赖：</p>
+<pre><code class="language-bash">pip install --index-url https://test.pypi.org/simple/ \
+    --extra-index-url https://pypi.org/simple/ pyvsag==&lt;version&gt;
+</code></pre>
+<p>工作流运行摘要会给出与本次发布索引对应的完整安装命令。</p>
+<p>dev 运行首先执行候选校验（角色、<code>main</code> 可达性，以及该版本尚未出现在索引上），随后构建三个
+wheel（Linux x86_64、Linux aarch64、macOS arm64），逐个校验（版本元数据，以及原生库中与提交匹配
+的 <code>git describe</code> 标记）并安装测试；接着 <code>dev-publish</code> 任务在 <code>release</code> 环境中等待审批，通过
+Trusted Publishing 上传到由仓库变量 <code>VSAG_RELEASE_PYPI</code> 选择的索引（<code>pypi</code> 或 <code>testpypi</code>，默认
+<code>testpypi</code>）；最后由各平台下载已发布的 wheel 并执行冒烟测试。</p>
+<p>dev 运行不会创建 git 标签，不会创建 GitHub Release，不会构建 C / C++ 产物包，也不会执行兼容性与
+并发校验。</p>
+<p>同一个版本只能发布一次，因此对同一提交重新运行会在候选校验阶段失败，请改为发布更新的 <code>main</code>
+提交。由于 nightly 的 pyvsag TestPyPI 工作流已经用同一套版本规则上传 <code>main</code> 构建，针对 nightly
+已发布过的提交、目标索引为 <code>testpypi</code> 的 dev 运行会按设计提前失败。</p>
 <h3 id="处理有缺陷的发布"><a class="header" href="#处理有缺陷的发布">处理有缺陷的发布</a></h3>
 <p>不要删除已发布的标签或 GitHub Release 记录：用户和镜像可能已经获取，移动或删除标签会破坏可
 复现性。应：</p>
@@ -668,7 +715,8 @@ release files” 任务成功的运行都具备；从未完成封存的运行只
 <code>release</code> 环境。</li>
 <li>保持 <code>VSAG_RELEASE_PYPI=testpypi</code>。</li>
 <li>使用 TestPyPI 上尚未使用过的版本号。<code>scripts/release/release_candidate.py</code> 只接受
-<code>antgroup/vsag</code>，因此测试仓库必须修改其副本中的 <code>REPOSITORY</code>。</li>
+<code>antgroup/vsag</code> 和 <code>refs/heads/main</code>，因此测试仓库必须修改其副本中的 <code>REPOSITORY</code> 和 <code>REF</code>。
+如果从 <code>main</code> 以外的分支触发，<code>REF</code> 必须指向该分支，且 <code>release</code> environment 必须允许该分支。</li>
 <li>场景一，正常发布：以 <code>operation=release</code> 运行并批准 <code>publish</code>，确认 Release、资产、wheel 以及
 三个 <code>publish-verify</code> 任务全部正确。</li>
 <li>场景二，中断与恢复：在部分资产已上传后取消 <code>publish</code>，然后执行 <code>operation=recover</code>，确认只上传

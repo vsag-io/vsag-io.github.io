@@ -166,7 +166,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-c52ced4e.js";
+            window.path_to_searchindex_js = "searchindex-0c911255.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-587ddf82.js"></script>
@@ -1426,6 +1426,7 @@ object, for example <code>{"hgraph": {"ef_search": 100}}</code>. See the
 <code>index_param</code>. See the <a href="#bruteforce">BruteForce index page</a>
 for the full parameter table.</p>
 <h2 id="pyramid"><a class="header" href="#pyramid">Pyramid</a></h2>
+<p>For fused RaBitQ, enable <code>rabitq_fused_datacell</code> and use <code>rabitq_fused_layout="external_supplement"</code>. The optional <code>rabitq_fused_train_type</code> accepts <code>kmeans</code> (default) or <code>e_means</code>. See <a href="#pyramid-fused-split">Pyramid fused split</a> for the complete 3+5 configuration and disk loading parameters.</p>
 <p><code>adaptive_pruning</code> defaults to <code>false</code>. For experimental NSW bottom forward/reverse L2 pruning, see <a href="#experimental-adaptive-nsw-pruning">Pyramid</a>.</p>
 <p>Pyramid build parameters also live under <code>index_param</code>:</p>
 <pre><code class="language-json">{
@@ -3797,6 +3798,50 @@ configuration. Older indexes without the fields default to disabled; rebuild to 
 <p>Pyramid uses split-code code-to-code distances for incremental flat-to-graph promotion, so it does
 not retain an internal FP32 copy by default. Set <code>store_raw_vector</code> to <code>true</code> at build time when
 raw-vector access and complete analyzer metrics are required.</p>
+<h3 id="pyramid-fused-split"><a class="header" href="#pyramid-fused-split">Pyramid fused split</a></h3>
+<p>In the 3+5 layout, each in-memory root record holds 64 neighbor slots, the label, cluster ID and 3-bit filter code. The separate 5-bit supplement can live in memory or on disk. Pyramid’s only fused layout is <code>external_supplement</code>. It requires L2 or inner product, flat root storage, <code>max_degree=64</code>, reordering and an in-memory RaBitQ filter. Use plain RaBitQ without PCA or a transform chain. Use 1–4 filter bits and at least one supplement bit, with at most 8 bits in total. HGraph also offers an inline layout.</p>
+<p>Pass the following configuration to <code>CreateIndex("pyramid", …)</code>. PiPNN builds the bottom graph and ODescent builds the upper navigation layers of the multi-layer root with the default <code>pipnn_incremental_add=false</code>. The codec trains 16 centers with K-means by default. Set <code>rabitq_fused_train_type</code> to <code>e_means</code> before building to train them with E-means.</p>
+<pre><code class="language-json">{
+  "dtype": "float32",
+  "metric_type": "l2",
+  "dim": 64,
+  "index_param": {
+    "graph_type": "pipnn",
+    "root_graph_type": "multi_layer",
+    "graph_storage_type": "flat",
+    "max_degree": 64,
+    "no_build_levels": [
+      1
+    ],
+    "index_min_size": 8,
+    "build_thread_count": 4,
+    "base_io_type": "block_memory_io",
+    "use_reorder": true,
+    "base_quantization_type": "rabitq",
+    "precise_quantization_type": "rabitq",
+    "rabitq_bits_per_dim_base": 3,
+    "rabitq_bits_per_dim_precise": 5,
+    "rabitq_bits_per_dim_query": 32,
+    "rabitq_use_fht": true,
+    "rabitq_fused_datacell": true,
+    "rabitq_fused_layout": "external_supplement"
+  }
+}
+</code></pre>
+<p>Build once in memory and serialize the index. To load memory-backed supplements, create the destination index with the same configuration and call <code>Deserialize</code>. To load disk-backed supplements, add these two fields to the destination’s <code>index_param</code> before calling <code>Deserialize</code> on the same snapshot. Use a dedicated writable backing path for this index. Builds without libaio use buffered file I/O.</p>
+<pre><code class="language-json">{
+  "base_supplement_io_type": "async_io",
+  "base_supplement_file_path": "./pyramid-supplement.codes"
+}
+</code></pre>
+<p>For root KNN, omit query paths and pass these search parameters to <code>KnnSearch</code>. The traversal scores the 3-bit filters in memory. Reranking reads 5-bit supplements in batches while the remaining distance bounds can improve the current top-k.</p>
+<pre><code class="language-json">{"pyramid": {"ef_search": 128, "rabitq_one_bit_search": true}}
+</code></pre>
+<p>The <a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/115_index_pyramid_fused_split.cpp">C++ example</a> checks <code>root_graphs.default.rabitq_fused_layout</code> in <code>GetStats()</code> on both loaded indexes, verifies that the disk supplement file contains data, and compares the ordered top-10 IDs and distances for 16 queries. Run it from the repository root.</p>
+<pre><code class="language-bash">cmake -S . -B build -DENABLE_EXAMPLES=ON
+cmake --build build --target 115_index_pyramid_fused_split
+./build/examples/cpp/115_index_pyramid_fused_split
+</code></pre>
 <h3 id="mrle-with-split-rabitq"><a class="header" href="#mrle-with-split-rabitq">MRLE with split RaBitQ</a></h3>
 <p>Pyramid can truncate embeddings trained with Matryoshka Representation Learning before encoding
 them as split RaBitQ codes:</p>
@@ -5234,7 +5279,7 @@ rerunning PCA, ROM/FHT, or RaBitQ quantization. The temporary scalar records and
 are released before <code>Build</code> returns. For an 8-bit total code the scalar and packed
 payloads have the same size; lower total bit counts trade extra build memory for faster
 graph-distance evaluation.</p>
-<p>Pyramid also uses the scalar SIMD build path described above for ordinary initial <code>Build</code> calls (NSW and ODescent), including <code>3+5</code> split configurations. Construction uses symmetric distances from the full <code>x+y</code>-bit codes, then packs filter/supplement records once and releases temporary storage. Setting <code>fast_encode_rabitq=false</code> selects the existing build path. Builds that use an imported Build Cache and subsequent <code>Add</code> calls do not enable this temporary build mode. Pyramid encodes in parallel when storage is preallocated and the IO supports it, and sequentially otherwise; both cases use scalar SIMD graph distances. Pyramid does not require the HGraph-only <code>rabitq_fused_datacell</code> option.</p>
+<p>Pyramid also uses the scalar SIMD build path described above for ordinary initial <code>Build</code> calls (NSW and ODescent), including <code>3+5</code> split configurations. Construction uses symmetric distances from the full <code>x+y</code>-bit codes, then packs filter/supplement records once and releases temporary storage. Setting <code>fast_encode_rabitq=false</code> selects the existing build path. Builds that use an imported Build Cache and subsequent <code>Add</code> calls do not enable this temporary build mode. Pyramid encodes in parallel when storage is preallocated and the IO supports it, and sequentially otherwise; both cases use scalar SIMD graph distances. For the optional fused root layout, see <a href="#pyramid-fused-split">Pyramid fused split</a>.</p>
 <pre><code class="language-json">{
     "dtype": "float32",
     "metric_type": "l2",
@@ -5453,7 +5498,7 @@ memory while the colder supplement record is stored on disk.</p>
 <tr><td><code>rabitq_bits_per_dim_query</code></td><td>Must be <code>32</code> for split storage.</td></tr>
 <tr><td><code>rabitq_error_rate</code></td><td>Default positive multiplier applied to the lower-bound error term.</td></tr>
 <tr><td><code>use_reorder</code></td><td>Should be <code>true</code> so candidates are ranked with the <code>x+y</code> distance.</td></tr>
-<tr><td><code>rabitq_fused_datacell</code></td><td>HGraph only; enables fused graph/code layout. Default: <code>false</code>.</td></tr>
+<tr><td><code>rabitq_fused_datacell</code></td><td>Enables fused storage on HGraph or Pyramid. Defaults to <code>false</code>.</td></tr>
 <tr><td><code>train_sample_count</code></td><td>Maximum HGraph training sample size. The default is <code>65536</code>; the minimum explicit value is <code>512</code>.</td></tr>
 </tbody>
 </table>
@@ -5465,15 +5510,16 @@ x + y &lt;= 8
 </code></pre>
 <p>If <code>rabitq_bits_per_dim_precise</code> is omitted, HGraph, IVF, and Pyramid use the standard RaBitQ
 path instead of split storage.</p>
+<h3 id="pyramid-fused-layout"><a class="header" href="#pyramid-fused-layout">Pyramid fused layout</a></h3>
+<p>Pyramid keeps the filter and root adjacency in memory and stores the supplement separately. See <a href="#pyramid-fused-split">Pyramid fused split</a> for the 3+5 configuration, root KNN parameters and a runnable example that loads one snapshot with memory or disk supplements.</p>
 <h3 id="hgraph-fused-layout-with-external-supplements"><a class="header" href="#hgraph-fused-layout-with-external-supplements">HGraph fused layout with external supplements</a></h3>
 <p>Set <code>rabitq_fused_datacell=true</code>, <code>rabitq_fused_layout="external_supplement"</code>, <code>use_reorder=true</code> and <code>max_degree=64</code>. Each 64-byte-aligned bottom record holds the neighbor count, 64 internal IDs, cluster ID, label, and filter code with its metadata. The separate fixed-size supplement record uses the same internal ID. To place it on disk, select <code>base_io_type="block_memory_io"</code>, <code>base_supplement_io_type="async_io"</code> and a dedicated <code>base_supplement_file_path</code>. Without libaio the split factory uses buffered file IO.</p>
 <p>Vector KNN traverses the graph using filter distances and retains additional candidates whose lower bounds can improve the traversal heap. It deduplicates candidates and orders them by lower bound. After scoring the first k full codes, it reads supplements in batches while the next bound can improve the current kth full distance. If a bound is unavailable, it falls back to full scoring of the candidates. The one-bit scorer recomputes the exact high-bit contribution. The multi-bit scorer reuses a valid high-bit inner product. By default the search has no fixed cap on full evaluations. Set <code>hgraph.rabitq_rerank_candidates</code> to impose a hard cap of at least k, including during fallback. This layout requires reranking, implicitly enables filter scanning and uses the direct fused traversal loop. Range, iterator and custom-distance queries are unsupported. When an <code>external_supplement</code> index has a conjugate graph, set <code>use_conjugate_graph_search=false</code> on queries to keep full-code reads within the rerank budget.</p>
 <p>Each query expands the graph on one thread, including when <code>parallelism</code> exceeds one. The disk backend can issue multiple candidate reads per batch. The external layout always uses the graph scan, including for selective label filters. For this layout, call <code>SetImmutable()</code> before using <code>search_no_lock=true</code> and set <code>parallelism=1</code>. A mutable index rejects lock-free search so a query cannot observe a filter and supplement from different updates.</p>
 <h3 id="hgraph-fused-in-memory-layout"><a class="header" href="#hgraph-fused-in-memory-layout">HGraph fused in-memory layout</a></h3>
-<p>For HGraph only, set <code>rabitq_fused_datacell</code> to <code>true</code> to store each
+<p>HGraph’s default fused layout, <code>inline</code>, stores each
 bottom-layer node’s neighbors, cluster id, label, x-bit code, and y-bit
-supplement in one cache-line-aligned record. Pyramid uses ordinary split
-storage; <code>rabitq_fused_datacell</code> is not a Pyramid parameter. The specialized
+supplement in one cache-line-aligned record. The specialized
 HGraph search loop reads the record directly and prefetches graph links and
 quantized codes together. The codec uses 16 reproducibly trained residual
 clusters.</p>
@@ -5769,9 +5815,9 @@ generic bit-plane computation path.</p>
     = 2^y * sum_i q_i * f_i
       + sum_i q_i * s_i
 </code></pre>
-<p>For <code>x &gt;= 2</code>, the dedicated fused HGraph search/reorder path carries the exact
-x-bit filter inner product from traversal to reorder. It consumes the hint
-while reading codes directly from the node record, so full rerank computes only
+<p>For <code>x &gt;= 2</code>, the fused HGraph and Pyramid root KNN paths carry the exact
+x-bit filter inner product from traversal to reorder. The reranker consumes the hint
+when reading the supplement, so full rerank computes only
 the second term from the y supplement planes. For L2 with an x-bit lookup
 filter, HGraph, IVF, and Pyramid pass the previously computed filter distance to
 reorder as a hint. <code>ComputeDistWithSplitCodeAndFilterDist</code> recovers the first
@@ -5781,9 +5827,8 @@ planes:</p>
 </code></pre>
 <p>Thus fused <code>2+y</code>, <code>3+y</code>, and <code>4+y</code> indexes reuse the exact x-bit filter inner
 product and scan only the y supplement planes for each reranked candidate. The
-richer filter-IP/full-distance candidate record is private to HGraph’s fused
-search path; generic HGraph searchers, Pyramid, and <code>ReorderInterface</code> retain
-the original distance/id candidate protocol. The fused <code>1+y</code> traversal uses a four-bit query bit-plane and
+fused HGraph and Pyramid root searches share this candidate record. Ordinary
+split search uses distance/ID candidates. The fused <code>1+y</code> traversal uses a four-bit query bit-plane and
 popcount approximation; precise reranking recomputes its exact one-bit
 contribution because the approximate value is not an exact full-distance
 hint. If a usable hint is unavailable, the code computes the same final
@@ -5796,7 +5841,7 @@ configured.</p>
     "base_io_type": "block_memory_io"
 }
 </code></pre>
-<h3 id="both-records-on-disk"><a class="header" href="#both-records-on-disk">Both records on disk</a></h3>
+<h3 id="both-records-on-disk-ordinary-split"><a class="header" href="#both-records-on-disk-ordinary-split">Both records on disk (ordinary split)</a></h3>
 <pre><code class="language-json">{
     "base_io_type": "async_io",
     "base_file_path": "/data/hgraph_rabitq_split"
@@ -5869,10 +5914,9 @@ fp32 query codes. Pyramid enables the one-bit split search path by default for
 split indexes; pass <code>rabitq_one_bit_search: false</code> under <code>pyramid</code> to force the
 standard search path.</li>
 <li><code>l2</code>, <code>ip</code>, and <code>cosine</code> are supported. For <code>x &gt;= 2</code>, the canonical ordinary
-split and fused HGraph paths directly reuse the exact filter inner product
+split path and the fused HGraph and Pyramid root paths reuse the exact filter inner product
 for L2 and inner product. Other cases safely compute the full split distance.</li>
-<li>The fused datacell supports only L2 and inner product and only the in-memory
-configuration described above.</li>
+<li>Fused storage supports L2 and inner product. HGraph inline keeps both codes in memory. The external layout on HGraph and Pyramid also supports disk-backed supplements.</li>
 <li>Fused HGraph remains mutable after <code>Build</code> and deserialize. It supports
 post-build <code>Add</code>, mark remove, and vector/id/attribute/extra-info updates, but
 not force remove. Call <code>SetImmutable</code> explicitly for the lock-free read-only
@@ -7129,17 +7173,29 @@ different file with the same name stops the run. It then polls the index JSON un
 files match the manifest;</li>
 <li>makes the GitHub Release public.</li>
 </ul>
-<p>On <code>antgroup/vsag</code>, a run whose index is <code>testpypi</code> keeps the GitHub Release as a draft:
-production releases are only made public once the wheels go to PyPI
-(<a href="https://github.com/antgroup/vsag/issues/3420">#3420</a>). Publication of one tag is serialized by a
+<p>On <code>antgroup/vsag</code>, a run whose index is <code>testpypi</code> keeps the GitHub Release as a draft; only a
+production release published to PyPI becomes public. Publication of one tag is serialized by a
 concurrency group per tag. <code>publish-report</code> always runs after a publication attempt and writes
 the tag, release, asset and index state to the run summary, so a partial publication is visible.</p>
+<p>This workflow is the only publishing path: publishing a GitHub Release by hand no longer builds
+or uploads wheels, and no PyPI API token is used.</p>
 <p>Prerequisites: the <code>release</code> environment must exist; a Trusted Publisher must be registered on
-the target index (TestPyPI now, PyPI for #3420) for repository <code>antgroup/vsag</code>, workflow
-<code>release.yml</code> and environment <code>release</code>, which is separate from the publisher used by
-<code>pyvsag-testpypi.yml</code>; and the repository variable <code>VSAG_RELEASE_PYPI</code> must be set. Until #3420
-the <code>release.published</code> event still triggers the <code>wheels-build</code>/<code>wheels-publish</code> path that uses
-<code>PYPI_API_TOKEN</code>; releases published by the workflow’s <code>GITHUB_TOKEN</code> do not trigger it.</p>
+the target index for repository <code>antgroup/vsag</code>, workflow <code>release.yml</code> and environment
+<code>release</code>, which is separate from the publisher used by <code>pyvsag-testpypi.yml</code>; and the
+repository variable <code>VSAG_RELEASE_PYPI</code> must be set.</p>
+<h3 id="switching-production-to-pypi"><a class="header" href="#switching-production-to-pypi">Switching production to PyPI</a></h3>
+<p><code>VSAG_RELEASE_PYPI</code> defaults to <code>testpypi</code>, so while it stays <code>testpypi</code> every release on
+<code>antgroup/vsag</code> remains a draft. To switch production publishing to PyPI:</p>
+<ol>
+<li>Complete the TestPyPI rehearsal (see <a href="#rehearsing-the-release">Rehearsing the release</a>).</li>
+<li>Register a PyPI Trusted Publisher for project <code>pyvsag</code>: owner <code>antgroup</code>, repository <code>vsag</code>,
+workflow <code>release.yml</code>, environment <code>release</code>.</li>
+<li>Restrict the <code>release</code> environment’s deployment branches to <code>main</code>.</li>
+<li>Set the repository variable <code>VSAG_RELEASE_PYPI</code> to <code>pypi</code>.</li>
+<li>Run the first production release and confirm that <code>publish</code> and all three <code>publish-verify</code>
+jobs succeed and that the GitHub Release is public.</li>
+<li>Only then delete the repository secret <code>PYPI_API_TOKEN</code> and revoke that token on PyPI.</li>
+</ol>
 <h3 id="verifying-the-published-release"><a class="header" href="#verifying-the-published-release">Verifying the published release</a></h3>
 <p><code>publish-verify</code> runs on Linux x86_64, Linux aarch64 and macOS 15 arm64 after a publication. Each
 job checks that the public tag points at <code>source_sha</code> and that the release is public, then
@@ -7148,6 +7204,13 @@ every asset, comparing size and SHA-256. Each job then installs <code>pyvsag==X.
 with <code>pip</code>, retrying while the CDN catches up, checks that the file is the manifest wheel for
 that platform with the same SHA-256 and that the installed version is <code>X.Y.Z</code>, and runs the smoke
 test <code>scripts/release/smoke_pyvsag.py</code>.</p>
+<p>The tag is created with the workflow’s <code>GITHUB_TOKEN</code>, which does not trigger the <code>push: tags</code>
+compatibility-index generation. After a public release, dispatch it explicitly to add the
+compatibility index for that tag. Set <code>version</code> to the tag that was just released. The workflow
+defines no default for <code>version</code> and rejects any value that is not an existing <code>vX.Y.Z</code> tag, so a
+dispatch that forgets it fails instead of building an index for the wrong tag:</p>
+<pre><code class="language-bash">gh workflow run release.yml -f operation=index -f version=vX.Y.Z
+</code></pre>
 <h3 id="recovering-an-interrupted-publication"><a class="header" href="#recovering-an-interrupted-publication">Recovering an interrupted publication</a></h3>
 <p>If <code>publish</code> stops partway through, do not start a new release run while <code>release-bundle-vX.Y.Z</code>
 is still available. Dispatch the same workflow with <code>operation=recover</code> and <code>original_run_id</code> set
@@ -7168,6 +7231,41 @@ matching hashes — the tag, existing release assets and existing wheels — upl
 missing. It stops on a hash conflict or on a tag that points to a different commit. Recovery must
 start before the recovery deadline shown in the original run’s summary; the bundle, its reports and
 the intent are all kept for 30 days.</p>
+<h3 id="development-releases-operationdev"><a class="header" href="#development-releases-operationdev">Development releases (operation=dev)</a></h3>
+<p>To let users try unreleased <code>main</code> changes, a <code>Maintain</code> or <code>Admin</code> can manually publish the
+pyvsag wheels of one <code>main</code> commit to the package index. Users then install them with
+<code>pip install --pre pyvsag</code> for the newest dev build, or <code>pip install pyvsag==&lt;version&gt;</code> for a
+specific one.</p>
+<p>Start the <code>Release</code> workflow from <code>main</code> with <code>operation=dev</code> and leave <code>release_version</code> empty.
+<code>source_sha</code> is optional: empty means the current <code>main</code> head, otherwise it must be a full
+40-character SHA reachable from <code>main</code>.</p>
+<pre><code class="language-bash">gh workflow run release.yml --ref main -f operation=dev
+gh workflow run release.yml --ref main -f operation=dev -f source_sha=&lt;sha&gt;
+</code></pre>
+<p>The version is computed automatically as <code>X.(Y+1).0.devN</code>, where <code>vX.Y.Z</code> is the nearest stable
+tag reachable from the commit and <code>N</code> is the number of commits since it; for example <code>v1.1.0</code>
+plus 240 commits becomes <code>1.2.0.dev240</code>. This is the same scheme as the nightly TestPyPI builds.
+A commit that already carries a tag is rejected, so use <code>operation=release</code> for it. Dev versions
+are prereleases, so a plain <code>pip install pyvsag</code> keeps installing the latest stable release.
+When <code>VSAG_RELEASE_PYPI</code> selects TestPyPI (or is unset), the wheels exist only there, so point
+pip at that index and keep PyPI for the dependencies:</p>
+<pre><code class="language-bash">pip install --index-url https://test.pypi.org/simple/ \
+    --extra-index-url https://pypi.org/simple/ pyvsag==&lt;version&gt;
+</code></pre>
+<p>The workflow run summary prints the exact command for the index it published to.</p>
+<p>A dev run starts with the candidate checks (role, <code>main</code> reachability and a version that is not
+already on the index), builds the three wheels (Linux x86_64, Linux aarch64, macOS arm64), checks
+them (version metadata and the native <code>git describe</code> marker matching the commit) and installs and
+tests each one. The <code>dev-publish</code> job then waits for approval in the <code>release</code> environment and
+uploads through Trusted Publishing to the index selected by the repository variable
+<code>VSAG_RELEASE_PYPI</code> (<code>pypi</code> or <code>testpypi</code>; <code>testpypi</code> by default). Finally every platform
+downloads and smoke-tests the published wheel.</p>
+<p>A dev run does not create a git tag or a GitHub Release, does not build the C or C++ archives, and
+skips the compatibility and concurrency gates.</p>
+<p>A version can be published only once, so re-running the workflow for the same commit fails at the
+candidate check; publish a newer <code>main</code> commit instead. Because the nightly pyvsag TestPyPI
+workflow already uploads <code>main</code> builds with the same version scheme, a dev run targeting
+<code>testpypi</code> for a commit the nightly already published fails early by design.</p>
 <h3 id="handling-a-defective-release"><a class="header" href="#handling-a-defective-release">Handling a defective release</a></h3>
 <p>Never delete the published tag or the GitHub Release record: users and mirrors may already hold
 it, and a moved or removed tag breaks reproducibility. Instead:</p>
@@ -7188,7 +7286,9 @@ a test repository (a fork) against TestPyPI:</p>
 environment <code>release</code>, and create the <code>release</code> environment there.</li>
 <li>Keep <code>VSAG_RELEASE_PYPI=testpypi</code>.</li>
 <li>Use a version not yet used on TestPyPI. <code>scripts/release/release_candidate.py</code> only accepts
-<code>antgroup/vsag</code>, so the test repository must adapt <code>REPOSITORY</code> in its copy of that script.</li>
+<code>antgroup/vsag</code> and <code>refs/heads/main</code>, so the test repository must adapt <code>REPOSITORY</code> and <code>REF</code>
+in its copy of that script. If it dispatches from a branch other than <code>main</code>, <code>REF</code> must name
+that branch, and the <code>release</code> environment must allow it.</li>
 <li>Scenario 1, normal publication: run <code>operation=release</code>, approve <code>publish</code>, and confirm the
 release, assets, wheels and all three <code>publish-verify</code> jobs.</li>
 <li>Scenario 2, interruption and recovery: cancel <code>publish</code> after some assets were uploaded, then

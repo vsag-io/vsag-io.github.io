@@ -166,7 +166,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b2e24bd8.js";
+            window.path_to_searchindex_js = "searchindex-3c8ce5c5.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-35b608f1.js"></script>
@@ -1354,6 +1354,7 @@ WARP 是 <code>brute_force</code> 的多向量变体：同样是全量扫描，�
 <p>量化、IO 和线程池参数均可在 <code>index_param</code> 下配置，
 完整参数表见 <a href="#bruteforce">BruteForce 索引页</a>。</p>
 <h2 id="pyramid"><a class="header" href="#pyramid">Pyramid</a></h2>
+<p>启用融合 RaBitQ 时，设置 <code>rabitq_fused_datacell=true</code> 和 <code>rabitq_fused_layout="external_supplement"</code>。<code>rabitq_fused_train_type</code> 可选 <code>kmeans</code>（默认）或 <code>e_means</code>。完整的 3+5 配置和磁盘补码加载参数见 <a href="#pyramid-fused-split">Pyramid fused split</a>。</p>
 <p><code>adaptive_pruning</code> 默认值为 <code>false</code>。实验性 NSW 底图正向/反向 L2 剪枝配置见 <a href="#实验性-nsw-自适应剪枝">Pyramid</a>。</p>
 <p>Pyramid 构建参数同样放在 <code>index_param</code> 下：</p>
 <pre><code class="language-json">{
@@ -3442,6 +3443,50 @@ auto result = index-&gt;KnnSearch(
 <p>Pyramid 使用 split code 的 code-code 距离完成增量 FLAT→GRAPH 晋升，因此默认不保留
 内部 FP32 副本。需要访问原始向量或完整 Analyzer 指标时，可在构建时将
 <code>store_raw_vector</code> 设置为 <code>true</code>。</p>
+<h3 id="pyramid-fused-split"><a class="header" href="#pyramid-fused-split">Pyramid fused split</a></h3>
+<p>在 3+5 布局中，根图的每条内存记录保存 64 个邻居槽、外部标签、簇 ID 和 3-bit 过滤码。独立的 5-bit 补码可放在内存或磁盘。Pyramid 的融合布局仅支持 <code>external_supplement</code>，要求 L2 或内积、flat 根图、<code>max_degree=64</code>、开启精排，以及常驻内存的 RaBitQ 过滤码。使用原生 RaBitQ，关闭 PCA 和变换链。过滤码可选 1 到 4 位，补码至少 1 位，两者合计最多 8 位。HGraph 还支持 inline 布局。</p>
+<p>将以下配置传给 <code>CreateIndex("pyramid", …)</code>。PiPNN 构建底图，保留默认的 <code>pipnn_incremental_add=false</code> 时，ODescent 构建多层根图的上层导航图。量化器默认用 K-means 训练 16 个簇中心。如需使用 E-means，在构建前设置 <code>rabitq_fused_train_type="e_means"</code>。</p>
+<pre><code class="language-json">{
+  "dtype": "float32",
+  "metric_type": "l2",
+  "dim": 64,
+  "index_param": {
+    "graph_type": "pipnn",
+    "root_graph_type": "multi_layer",
+    "graph_storage_type": "flat",
+    "max_degree": 64,
+    "no_build_levels": [
+      1
+    ],
+    "index_min_size": 8,
+    "build_thread_count": 4,
+    "base_io_type": "block_memory_io",
+    "use_reorder": true,
+    "base_quantization_type": "rabitq",
+    "precise_quantization_type": "rabitq",
+    "rabitq_bits_per_dim_base": 3,
+    "rabitq_bits_per_dim_precise": 5,
+    "rabitq_bits_per_dim_query": 32,
+    "rabitq_use_fht": true,
+    "rabitq_fused_datacell": true,
+    "rabitq_fused_layout": "external_supplement"
+  }
+}
+</code></pre>
+<p>在内存中构建一次并序列化。加载内存补码时，用相同配置创建目标索引，然后调用 <code>Deserialize</code>。加载磁盘补码时，先在目标索引的 <code>index_param</code> 中加入以下两个字段，再从同一份快照调用 <code>Deserialize</code>。为该索引指定独立且可写的补码文件路径。未编入 libaio 时，补码使用缓冲文件 I/O。</p>
+<pre><code class="language-json">{
+  "base_supplement_io_type": "async_io",
+  "base_supplement_file_path": "./pyramid-supplement.codes"
+}
+</code></pre>
+<p>检索根图时，查询数据省略路径，并将以下参数传给 <code>KnnSearch</code>。遍历先在内存中对 3-bit 过滤码打分。精排按批读取 5-bit 补码，当剩余候选的距离下界无法改善当前 top-k 时停止。</p>
+<pre><code class="language-json">{"pyramid": {"ef_search": 128, "rabitq_one_bit_search": true}}
+</code></pre>
+<p><a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/115_index_pyramid_fused_split.cpp">C++ 示例</a> 在两份加载后的索引上分别检查 <code>GetStats()</code> 中的 <code>root_graphs.default.rabitq_fused_layout</code>，确认磁盘补码文件非空，再按排名比较 16 条查询的 top-10 ID 和距离。在仓库根目录运行以下命令。</p>
+<pre><code class="language-bash">cmake -S . -B build -DENABLE_EXAMPLES=ON
+cmake --build build --target 115_index_pyramid_fused_split
+./build/examples/cpp/115_index_pyramid_fused_split
+</code></pre>
 <h3 id="mrle-与-split-rabitq"><a class="header" href="#mrle-与-split-rabitq">MRLE 与 split RaBitQ</a></h3>
 <p>对于使用 Matryoshka Representation Learning 训练的向量，Pyramid 可以先截断维度，再编码
 为 split RaBitQ：</p>
@@ -4768,7 +4813,7 @@ scalar code，同时保存标准 RaBitQ metadata，并在独立数组中为每�
 PCA、ROM/FHT 或 RaBitQ 量化。scalar record 与 code-sum 数组都会在
 <code>Build</code> 返回前释放。总位数为 8 时，scalar 与 packed payload 大小相同；
 总位数更低时会以额外构建内存换取更快的构图距离计算。</p>
-<p>Pyramid 的首次普通 <code>Build</code>（NSW 和 ODescent）同样复用上述 scalar SIMD 构图路径，包含 <code>3+5</code> split 配置。构图使用完整 <code>x+y</code> 位码的对称距离，构建完成后一次性打包为 filter/supplement records 并释放临时存储。关闭 <code>fast_encode_rabitq</code> 会回退到原有构建路径；命中 Build Cache 的构建和后续 <code>Add</code> 不启用该临时构建模式。Pyramid 在存储已预分配且 IO 支持时并行编码，否则顺序编码；两种情况都使用 scalar SIMD 构图。Pyramid 不需要设置 HGraph 专用的 <code>rabitq_fused_datacell</code>。</p>
+<p>Pyramid 的首次普通 <code>Build</code>（NSW 和 ODescent）同样复用上述 scalar SIMD 构图路径，包含 <code>3+5</code> split 配置。构图使用完整 <code>x+y</code> 位码的对称距离，构建完成后一次性打包为 filter/supplement records 并释放临时存储。关闭 <code>fast_encode_rabitq</code> 会回退到原有构建路径；命中 Build Cache 的构建和后续 <code>Add</code> 不启用该临时构建模式。Pyramid 在存储已预分配且 IO 支持时并行编码，否则顺序编码；两种情况都使用 scalar SIMD 构图。可选的融合根图布局见 <a href="#pyramid-fused-split">Pyramid fused split</a>。</p>
 <pre><code class="language-json">{
     "dtype": "float32",
     "metric_type": "l2",
@@ -4966,7 +5011,7 @@ FP32 重排存储。<code>saq_segment_count</code> 可用于指定固定分段�
 <tr><td><code>rabitq_bits_per_dim_query</code></td><td>split storage 必须使用 <code>32</code>。</td></tr>
 <tr><td><code>rabitq_error_rate</code></td><td>lower-bound 误差项的默认正数倍率。</td></tr>
 <tr><td><code>use_reorder</code></td><td>建议设为 <code>true</code>，使用 <code>x+y</code> 距离排序候选。</td></tr>
-<tr><td><code>rabitq_fused_datacell</code></td><td>仅用于 HGraph；启用融合布局，默认值为 <code>false</code>。</td></tr>
+<tr><td><code>rabitq_fused_datacell</code></td><td>在 HGraph 或 Pyramid 中启用融合布局，默认值为 <code>false</code>。</td></tr>
 <tr><td><code>train_sample_count</code></td><td>HGraph 最大训练采样数，默认值为 <code>65536</code>；显式配置时最小为 <code>512</code>。</td></tr>
 </tbody>
 </table>
@@ -4979,15 +5024,16 @@ x + y &lt;= 8
 <p>如果不配置 <code>rabitq_bits_per_dim_precise</code>，HGraph、IVF 和 Pyramid 使用
 standard RaBitQ 路径，
 不会创建 split storage。</p>
+<h3 id="pyramid-融合布局"><a class="header" href="#pyramid-融合布局">Pyramid 融合布局</a></h3>
+<p>Pyramid 将过滤码和根图邻接表放在内存中，补码单独存储。3+5 构建配置、根图检索参数及从同一快照分别加载内存和磁盘补码的示例见 <a href="#pyramid-fused-split">Pyramid fused split</a>。</p>
 <h3 id="hgraph-外置-supplement-的融合布局"><a class="header" href="#hgraph-外置-supplement-的融合布局">HGraph 外置 supplement 的融合布局</a></h3>
 <p>建库时设置 <code>rabitq_fused_datacell=true</code>、<code>rabitq_fused_layout="external_supplement"</code>、<code>use_reorder=true</code> 和 <code>max_degree=64</code>。底层热记录按 64 字节对齐，依次存邻居数、64 个邻居 ID、cluster ID、外部 label、filter 和元数据。supplement 与其元数据组成独立定长记录，复用同一内部 ID。放盘时设置 <code>base_io_type="block_memory_io"</code>、<code>base_supplement_io_type="async_io"</code> 和专用 <code>base_supplement_file_path</code>。无 libaio 时使用缓冲文件 IO。</p>
 <p>向量 KNN 按 filter 估算距离遍历图，并额外保留下界优于遍历候选堆阈值的节点。候选按 ID 去重、按下界升序排列。先对前 k 个候选算完整距离，此后按批读取 supplement；当下一个下界无法改善当前第 k 名的完整距离时停止。遇到无效下界时回退为完整评分。1 位精排会重算高位内积，多位精排可复用有效的高位内积。默认不设固定精排数上限。可显式设置 <code>hgraph.rabitq_rerank_candidates</code> 限制每次查询的完整评分数，取值至少为 k，回退时同样生效。该布局要求启用精排，自动启用 filter 扫描，使用 fused 专用遍历循环。Range、iterator 和自定义距离搜索暂不支持。如果 <code>external_supplement</code> 索引已建共轭图，查询时须设置 <code>use_conjugate_graph_search=false</code>，以保证完整码读取次数在精排预算内。</p>
 <p>单次查询使用一个线程展开图，即使设置 <code>parallelism&gt;1</code> 也是如此。磁盘后端可以在一个批次中发起多个候选读取。启用标签过滤时同样走图扫描。该布局使用 <code>search_no_lock=true</code> 前须调用 <code>SetImmutable()</code> 并设置 <code>parallelism=1</code>。可变索引会拒绝无锁搜索，以免一次查询读到来自两次更新的 filter 和 supplement。</p>
 <h3 id="hgraph-融合内存布局"><a class="header" href="#hgraph-融合内存布局">HGraph 融合内存布局</a></h3>
-<p>仅对 HGraph，将 <code>rabitq_fused_datacell</code> 设为 <code>true</code> 后，底层节点的邻居、
+<p>HGraph 默认的融合布局为 <code>inline</code>。底层节点的邻居、
 cluster id、label、x-bit code 和 y-bit supplement 会存入同一个 cache-line
-对齐的 record。Pyramid 使用普通 split storage；<code>rabitq_fused_datacell</code> 不是
-Pyramid 参数。HGraph 专用搜索循环直接读取该 record，并联合预取图邻居和
+对齐的 record。HGraph 专用搜索循环直接读取该 record，并联合预取图邻居和
 量化码。codec 使用固定随机种子可复现训练的 16 个 residual clusters。</p>
 <p>默认情况下，fused HGraph 最多使用 65,536 个向量训练基础 RaBitQ 量化器和 fused
 KMeans codec。<code>train_sample_count</code> 小于数据集大小时，使用固定 seed 的均匀 reservoir
@@ -5251,8 +5297,8 @@ scalar 实现作为可移植 fallback。关键入口为：</p>
     = 2^y * sum_i q_i * f_i
       + sum_i q_i * s_i
 </code></pre>
-<p>当 <code>x &gt;= 2</code> 时，HGraph fused 专用 search/reorder 路径会把遍历阶段算出的精确
-x-bit filter inner product 直接传给 reorder，并直接从 node record 读取 code，
+<p>当 <code>x &gt;= 2</code> 时，HGraph fused 检索和 Pyramid fused 根图 KNN 会把遍历阶段算出的精确
+x-bit filter inner product 传给精排，并在读取补码时复用，
 因此 full rerank 只计算 y supplement planes 对应的第二项。对使用 x-bit lookup
 filter 的 L2 搜索，HGraph、IVF 和 Pyramid 会把之前计算的 filter distance
 作为 hint 传给 reorder。<code>ComputeDistWithSplitCodeAndFilterDist</code> 从 hint 恢复第一项，
@@ -5260,9 +5306,7 @@ filter 的 L2 搜索，HGraph、IVF 和 Pyramid 会把之前计算的 filter dis
 <pre><code class="language-text">full contribution = shifted filter contribution + supplement contribution
 </code></pre>
 <p>因此 fused <code>2+y</code>、<code>3+y</code>、<code>4+y</code> 会复用精确的 x-bit filter inner product，每个
-重排候选只扫描 y 个 supplement planes。携带 filter-IP/full-distance 的 richer
-candidate 只存在于 HGraph fused 专用路径；通用 HGraph searcher、Pyramid 和
-<code>ReorderInterface</code> 继续使用原有 distance/id candidate 协议。
+重排候选只扫描 y 个 supplement planes。HGraph fused 和 Pyramid fused 根图共享携带过滤码内积和完整距离的候选记录。普通 split 路径使用距离和 ID 记录候选。
 fused <code>1+y</code> 的遍历使用 4-bit query bit-plane 与 popcount 近似值；精确重排会
 重新计算它的 1-bit 精确贡献，因为该近似值不能作为精确 full-distance hint。
 如果没有可用 hint，代码会直接从两个 split records 计算相同的最终距离。</p>
@@ -5273,7 +5317,7 @@ fused <code>1+y</code> 的遍历使用 4-bit query bit-plane 与 popcount 近似
     "base_io_type": "block_memory_io"
 }
 </code></pre>
-<h3 id="两个-record-都在磁盘"><a class="header" href="#两个-record-都在磁盘">两个 record 都在磁盘</a></h3>
+<h3 id="两个-record-都在磁盘普通-split"><a class="header" href="#两个-record-都在磁盘普通-split">两个 record 都在磁盘（普通 split）</a></h3>
 <pre><code class="language-json">{
     "base_io_type": "async_io",
     "base_file_path": "/data/hgraph_rabitq_split"
@@ -5341,9 +5385,9 @@ Pyramid 的 split 索引默认启用 one-bit split 搜索路径；如需强制�
 搜索路径，
 可以在 <code>pyramid</code> 搜索参数下传 <code>rabitq_one_bit_search: false</code>。</li>
 <li>支持 <code>l2</code>、<code>ip</code> 和 <code>cosine</code>。当 <code>x &gt;= 2</code> 时，canonical 普通 split 路径和
-HGraph fused 路径会为 L2 和内积直接复用精确 filter inner product；其他情况
+HGraph fused 及 Pyramid fused 根图路径会为 L2 和内积直接复用精确 filter inner product；其他情况
 会安全地计算完整 split distance。</li>
-<li>fused datacell 只支持 L2、内积以及上文所述的纯内存配置。</li>
+<li>融合布局支持 L2 和内积。HGraph inline 将两段码放在内存中。HGraph 和 Pyramid 的外置补码布局也支持将补码放在磁盘上。</li>
 <li>HGraph fused 在 <code>Build</code> 和反序列化后保持可变，支持构建后 <code>Add</code>、mark remove
 以及向量/ID/属性/extra-info 更新，但不支持 force remove。需要无锁只读检索
 路径时，显式调用 <code>SetImmutable</code>。</li>
@@ -6436,21 +6480,39 @@ time64 重建版本 <code>libaio.so.1t64</code>，此时需要为压缩包创建
 文件会终止本次运行；随后轮询索引 JSON，直到三个文件都与清单一致；</li>
 <li>把 GitHub Release 转为公开。</li>
 </ul>
-<p>在 <code>antgroup/vsag</code> 上，如果包索引是 <code>testpypi</code>，GitHub Release 会保持草稿状态：只有 wheel 进入
-PyPI 后才会公开生产版本（<a href="https://github.com/antgroup/vsag/issues/3420">#3420</a>）。同一标签的发布
-由按标签划分的 concurrency 组串行化。<code>publish-report</code> 总会在发布尝试之后运行，把标签、Release、
-资产与索引状态写入运行摘要，使只完成一部分的发布可见。</p>
-<p>前提条件：<code>release</code> 环境已存在；在目标索引（当前为 TestPyPI，#3420 后为 PyPI）上为仓库
-<code>antgroup/vsag</code>、工作流 <code>release.yml</code> 和环境 <code>release</code> 注册 Trusted Publisher，它不同于
-<code>pyvsag-testpypi.yml</code> 使用的发布者；仓库变量 <code>VSAG_RELEASE_PYPI</code> 已设置。在 #3420 之前，
-<code>release.published</code> 事件仍会触发使用 <code>PYPI_API_TOKEN</code> 的 <code>wheels-build</code>/<code>wheels-publish</code> 路径；
-由工作流 <code>GITHUB_TOKEN</code> 发布的 Release 不会触发它。</p>
+<p>在 <code>antgroup/vsag</code> 上，如果包索引是 <code>testpypi</code>，GitHub Release 会保持草稿状态；只有发布到 PyPI 的
+生产版本才会公开。同一标签的发布由按标签划分的 concurrency 组串行化。<code>publish-report</code> 总会在发布
+尝试之后运行，把标签、Release、资产与索引状态写入运行摘要，使只完成一部分的发布可见。</p>
+<p>本工作流是唯一的发布路径：手动发布 GitHub Release 不再构建或上传 wheel，也不再使用 PyPI API
+token。</p>
+<p>前提条件：<code>release</code> 环境已存在；在目标索引上为仓库 <code>antgroup/vsag</code>、工作流 <code>release.yml</code> 和环境
+<code>release</code> 注册 Trusted Publisher，它不同于 <code>pyvsag-testpypi.yml</code> 使用的发布者；仓库变量
+<code>VSAG_RELEASE_PYPI</code> 已设置。</p>
+<h3 id="切换生产发布到-pypi"><a class="header" href="#切换生产发布到-pypi">切换生产发布到 PyPI</a></h3>
+<p><code>VSAG_RELEASE_PYPI</code> 默认为 <code>testpypi</code>，因此在它保持 <code>testpypi</code> 期间，<code>antgroup/vsag</code> 上的每次发布
+都会保持草稿状态。要将生产发布切换到 PyPI：</p>
+<ol>
+<li>完成 TestPyPI 预演（见“预演发布”一节）。</li>
+<li>为项目 <code>pyvsag</code> 注册 PyPI Trusted Publisher：owner 为 <code>antgroup</code>，repository 为 <code>vsag</code>，
+workflow 为 <code>release.yml</code>，environment 为 <code>release</code>。</li>
+<li>将 <code>release</code> 环境的部署分支限制为 <code>main</code>。</li>
+<li>将仓库变量 <code>VSAG_RELEASE_PYPI</code> 设置为 <code>pypi</code>。</li>
+<li>运行首次生产发布，确认 <code>publish</code> 与三个 <code>publish-verify</code> 任务全部成功，且 GitHub Release
+已公开。</li>
+<li>完成以上步骤后，再删除仓库 secret <code>PYPI_API_TOKEN</code>，并在 PyPI 上吊销该 token。</li>
+</ol>
 <h3 id="校验发布结果"><a class="header" href="#校验发布结果">校验发布结果</a></h3>
 <p><code>publish-verify</code> 在发布之后于 Linux x86_64、Linux aarch64 和 macOS 15 arm64 上运行。每个任务都会
 检查公开标签指向 <code>source_sha</code>、Release 已公开，然后下载公开的 <code>release-manifest.json</code>（其哈希必须
 与封存版本一致），并在 x86_64 上下载每个资产，比较大小与 SHA-256。随后每个任务用 <code>pip</code> 从索引
 安装 <code>pyvsag==X.Y.Z</code>（CDN 尚未同步时重试），确认下载到的文件就是该平台对应的清单 wheel 且
 SHA-256 相同、安装后的版本为 <code>X.Y.Z</code>，并运行冒烟测试 <code>scripts/release/smoke_pyvsag.py</code>。</p>
+<p>标签由工作流的 <code>GITHUB_TOKEN</code> 创建，因此不会触发 <code>push: tags</code> 的兼容性索引生成。公开版本发布
+后，需要显式调度一次，为该标签补充兼容性索引。将 <code>version</code> 填成刚刚发布的标签：工作流不为
+<code>version</code> 提供默认值，并会拒绝任何不是已存在 <code>vX.Y.Z</code> 标签的取值，因此漏填时会直接失败，而不会
+为错误的标签生成索引：</p>
+<pre><code class="language-bash">gh workflow run release.yml -f operation=index -f version=vX.Y.Z
+</code></pre>
 <h3 id="恢复中断的发布"><a class="header" href="#恢复中断的发布">恢复中断的发布</a></h3>
 <p>如果 <code>publish</code> 中途停止，只要 <code>release-bundle-vX.Y.Z</code> 仍可用，就不要重新发起发布运行。用
 <code>operation=recover</code> 和 <code>original_run_id</code> 重新调度同一工作流，<code>original_run_id</code> 指向需要发布其
@@ -6467,6 +6529,35 @@ release files” 任务成功的运行都具备；从未完成封存的运行只
 <p>随后 <code>publish</code> 会带着新的审批重新运行，跳过所有已发布且哈希一致的内容——标签、已有 release 资产
 和已有 wheel——只上传缺失的部分；遇到哈希冲突或标签指向其他提交时会停止。恢复必须在原始运行
 摘要中显示的恢复截止时间之前发起；bundle、其报告和 intent 三个产物都保留 30 天。</p>
+<h3 id="开发版发布operationdev"><a class="header" href="#开发版发布operationdev">开发版发布（operation=dev）</a></h3>
+<p>为了让用户能尝试 <code>main</code> 上尚未发布的改动，<code>Maintain</code> 或 <code>Admin</code> 可以手动把某个 <code>main</code> 提交的
+pyvsag wheel 发布到包索引；用户随后用 <code>pip install --pre pyvsag</code> 安装最新的开发版，或用
+<code>pip install pyvsag==&lt;version&gt;</code> 安装指定版本。</p>
+<p>启动方式：在 <code>main</code> 上进入 Actions → Release → Run workflow，选择 <code>operation=dev</code>，<code>release_version</code>
+留空，<code>source_sha</code> 可选（留空表示当前 <code>main</code> 的最新提交，否则必须是 <code>main</code> 上可达的完整 40 位 SHA）：</p>
+<pre><code class="language-bash">gh workflow run release.yml --ref main -f operation=dev
+gh workflow run release.yml --ref main -f operation=dev -f source_sha=&lt;sha&gt;
+</code></pre>
+<p>版本号由工作流自动推导为 <code>X.(Y+1).0.devN</code>：其中 <code>vX.Y.Z</code> 是该提交可达的最近稳定标签，<code>N</code> 是自该
+标签以来的提交数，例如 <code>v1.1.0</code> 之后有 240 个提交时版本为 <code>1.2.0.dev240</code>。这与 nightly TestPyPI
+构建使用同一套规则。已带标签的提交会被拒绝，请改用 <code>operation=release</code>。开发版属于预发布版本，
+因此直接执行 <code>pip install pyvsag</code> 仍会安装最新的稳定版。
+当 <code>VSAG_RELEASE_PYPI</code> 选择 TestPyPI（或未设置）时，wheel 只存在于 TestPyPI，需要让 pip 指向该
+索引，同时保留 PyPI 用于安装依赖：</p>
+<pre><code class="language-bash">pip install --index-url https://test.pypi.org/simple/ \
+    --extra-index-url https://pypi.org/simple/ pyvsag==&lt;version&gt;
+</code></pre>
+<p>工作流运行摘要会给出与本次发布索引对应的完整安装命令。</p>
+<p>dev 运行首先执行候选校验（角色、<code>main</code> 可达性，以及该版本尚未出现在索引上），随后构建三个
+wheel（Linux x86_64、Linux aarch64、macOS arm64），逐个校验（版本元数据，以及原生库中与提交匹配
+的 <code>git describe</code> 标记）并安装测试；接着 <code>dev-publish</code> 任务在 <code>release</code> 环境中等待审批，通过
+Trusted Publishing 上传到由仓库变量 <code>VSAG_RELEASE_PYPI</code> 选择的索引（<code>pypi</code> 或 <code>testpypi</code>，默认
+<code>testpypi</code>）；最后由各平台下载已发布的 wheel 并执行冒烟测试。</p>
+<p>dev 运行不会创建 git 标签，不会创建 GitHub Release，不会构建 C / C++ 产物包，也不会执行兼容性与
+并发校验。</p>
+<p>同一个版本只能发布一次，因此对同一提交重新运行会在候选校验阶段失败，请改为发布更新的 <code>main</code>
+提交。由于 nightly 的 pyvsag TestPyPI 工作流已经用同一套版本规则上传 <code>main</code> 构建，针对 nightly
+已发布过的提交、目标索引为 <code>testpypi</code> 的 dev 运行会按设计提前失败。</p>
 <h3 id="处理有缺陷的发布"><a class="header" href="#处理有缺陷的发布">处理有缺陷的发布</a></h3>
 <p>不要删除已发布的标签或 GitHub Release 记录：用户和镜像可能已经获取，移动或删除标签会破坏可
 复现性。应：</p>
@@ -6484,7 +6575,8 @@ release files” 任务成功的运行都具备；从未完成封存的运行只
 <code>release</code> 环境。</li>
 <li>保持 <code>VSAG_RELEASE_PYPI=testpypi</code>。</li>
 <li>使用 TestPyPI 上尚未使用过的版本号。<code>scripts/release/release_candidate.py</code> 只接受
-<code>antgroup/vsag</code>，因此测试仓库必须修改其副本中的 <code>REPOSITORY</code>。</li>
+<code>antgroup/vsag</code> 和 <code>refs/heads/main</code>，因此测试仓库必须修改其副本中的 <code>REPOSITORY</code> 和 <code>REF</code>。
+如果从 <code>main</code> 以外的分支触发，<code>REF</code> 必须指向该分支，且 <code>release</code> environment 必须允许该分支。</li>
 <li>场景一，正常发布：以 <code>operation=release</code> 运行并批准 <code>publish</code>，确认 Release、资产、wheel 以及
 三个 <code>publish-verify</code> 任务全部正确。</li>
 <li>场景二，中断与恢复：在部分资产已上传后取消 <code>publish</code>，然后执行 <code>operation=recover</code>，确认只上传
