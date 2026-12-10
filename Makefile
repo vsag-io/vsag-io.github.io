@@ -3,10 +3,11 @@ BOOK := $(ROOT)/book
 BLOG_VENV ?= $(ROOT)/.venv-blog
 BLOG_PYTHON := $(BLOG_VENV)/bin/python
 PORT ?= 8000
+STATUS_ARCHIVE ?= $(ROOT)/status/history
 
-.PHONY: build blog test serve-docs-zh serve-docs-en serve-blog serve-blogs-zh serve-blogs-en
+.PHONY: build blog status test serve-docs-zh serve-docs-en serve-blog serve-blogs-zh serve-blogs-en
 
-build: blog
+build: blog status
 	mdbook build docs/zh -d "$(BOOK)/docs/zh"
 	mdbook build docs/en -d "$(BOOK)/docs/en"
 	cp assets/docs-index.html "$(BOOK)/docs/index.html"
@@ -20,6 +21,9 @@ $(BLOG_VENV)/.installed: requirements-blog.txt
 blog: $(BLOG_VENV)/.installed
 	"$(BLOG_PYTHON)" -B scripts/build_blog.py "$(BOOK)"
 	cp landing/index.html landing/style.css landing/favicon.svg "$(BOOK)/"
+
+status:
+	python3 scripts/status/build.py "$(STATUS_ARCHIVE)" "$(BOOK)/status"
 
 test: $(BLOG_VENV)/.installed
 	"$(BLOG_PYTHON)" -B -m unittest discover -s tests
