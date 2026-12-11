@@ -1,36 +1,60 @@
 name: Deploy
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   test-blog:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements-blog.txt
-      - run: make test blog
+      - run: make test blog status
+      - run: node --check status/status.js
+      - name: Verify status refresh with the Pages repository token
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- scripts/status status .github/workflows/deploy.yml; then
+            exit 0
+          fi
+          cp -R status/history "$RUNNER_TEMP/history"
+          python3 scripts/status/collect.py "$RUNNER_TEMP/history"
+          make status STATUS_ARCHIVE="$RUNNER_TEMP/history"
 
   build-and-deploy:
-    if: github.event_name == 'push'
     needs: test-blog
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      (needs.test-blog.result == 'success' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     permissions:
       contents: write
-    concurrency: ci-${{ github.ref }}
+    concurrency:
+      group: ci-${{ github.ref }}
+      queue: max
     runs-on: ubuntu-latest
+    env:
+      REFRESH: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
@@ -38,20 +62,52 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-blog.txt
 
-      - name: Install mdBook for documentation
+      - name: Open the metrics archive
         run: |
-          tag=$(curl 'https://api.github.com/repos/rust-lang/mdbook/releases/latest' | jq -r '.tag_name')
+          archive="$RUNNER_TEMP/vsag-status-archive"
+          if git show-ref --verify --quiet refs/remotes/origin/status-data; then
+            git worktree add --detach "$archive" refs/remotes/origin/status-data
+          else
+            git worktree add --orphan -b status-data "$archive"
+            cp -R status/history "$archive/history"
+          fi
+          echo "STATUS_ARCHIVE=$archive/history" >> "$GITHUB_ENV"
+
+      - name: Refresh publicly available VSAG measurements
+        if: env.REFRESH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/status/collect.py "$STATUS_ARCHIVE"
+          make status
+          git -C "$STATUS_ARCHIVE" config user.name 'github-actions[bot]'
+          git -C "$STATUS_ARCHIVE" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C "$STATUS_ARCHIVE" add .
+          git -C "$STATUS_ARCHIVE" commit -m 'Refresh VSAG status measurements'
+          git -C "$STATUS_ARCHIVE" push origin HEAD:refs/heads/status-data
+
+      - name: Install mdBook for documentation
+        if: env.REFRESH == 'false'
+        run: |
+          tag=$(curl -fsSL 'https://api.github.com/repos/rust-lang/mdbook/releases/latest' | jq -r '.tag_name')
           url="https://github.com/rust-lang/mdbook/releases/download/${tag}/mdbook-${tag}-x86_64-unknown-linux-gnu.tar.gz"
           mkdir mdbook
-          curl -sSL $url | tar -xz --directory=./mdbook
-          echo `pwd`/mdbook >> $GITHUB_PATH
+          curl -fsSL "$url" | tar -xz --directory=./mdbook
+          echo "$PWD/mdbook" >> "$GITHUB_PATH"
 
       - name: Build website
-        run: |
-          make build
+        if: env.REFRESH == 'false'
+        run: make build
 
-      - name: Deploy 🚀
+      - name: Publish website
+        if: env.REFRESH == 'false'
         uses: JamesIves/github-pages-deploy-action@v4
         with:
-          folder: book # The folder the action should deploy.
+          folder: book
 
+      - name: Publish refreshed status page
+        if: env.REFRESH == 'true'
+        uses: JamesIves/github-pages-deploy-action@v4
+        with:
+          folder: book/status
+          target-folder: status
