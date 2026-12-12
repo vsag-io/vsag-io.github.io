@@ -48,6 +48,7 @@ HGraph places its build parameters under the generic `index_param` key (see
 |-------|---------|-------------|
 | `adaptive_pruning` | `false` | Experimental NSW bottom forward/reverse L2 pruning; see [HGraph](../indexes/hgraph.md#experimental-adaptive-pruning) |
 | `max_degree` | 16–48 | Maximum out-degree per node |
+| `mci_clique_retirement_interval` | `0` (off) | Nonnegative integer. For single-row Add, `1` checks redundant whole cliques after every insertion. Larger values trigger a full check at multiples of the physical row interval. See [MCI maintenance](../advanced/hgraph_mci_companion.md). |
 | `ef_construction` | 200–500 | Candidate set size during build; larger = higher recall, slower build |
 | `alpha` | `1.0` | Final robust-pruning factor; PiPNN requires a finite value at least `1.0` |
 | `base_quantization_type` | `fp32` / `fp16` / `bf16` / `sq8` / `sq8_local` / `sq4_local` / `sq4` / `pq` / `rabitq` / `saq` / `tq` | Quantization of the base storage; see the [Quantization chapter](../quantization/) for behavior and per-index restrictions |
@@ -91,7 +92,7 @@ When `graph_type` is `pipnn`, HGraph and Pyramid also accept the following build
 | `pipnn_leaf_neighbor_count` | `5` | Positive nearest-candidate count per point and leaf; undersized leaves use at least `4`. |
 | `pipnn_hash_plane_count` | `12` | Direction-hash bits in `[1, 15]`; `max_degree <= 2^pipnn_hash_plane_count`. |
 | `pipnn_reservoir_size` | `64` | Positive per-point candidate capacity before final pruning; effective capacity is `max(value, max_degree)` and must not exceed `65535`. |
-| `pipnn_build_quantization_type` | `"fp32"` | Internal precision for CPU PiPNN batch graph construction: `"fp32"` (default, lossless) or `"sq8_local"` (opt-in per-vector asymmetric 8-bit quantization with SIMD kernels; requires `dim <= 65535`, initial `Build` only). |
+| `pipnn_build_quantization_type` | `"fp32"` | CPU PiPNN defaults to lossless initial construction. `"sq8_local"` uses per-vector asymmetric 8-bit quantization. `"rabitq"` builds from 8-bit RaBitQ scalar codes, then splits them into filter and supplement. With `rabitq_fused_datacell=true`, it uses cluster residuals and corrects cross-cluster distances for L2 and IP. Set `rabitq_fused_train_type="e_means"` for E-means training. Requires `fast_encode_rabitq=true` without PCA reduction, TQ or storage slot deduplication. Both quantized modes require `dim <= 65535` and `pipnn_incremental_add=false`. |
 
 The existing `alpha` field controls PiPNN's final robust pruning. `ef_construction` only tunes NSW
 and has no effect on PiPNN.
@@ -264,15 +265,21 @@ See the [SINDI_V2 page](../indexes/sindi_v2.md) for build parameters and search 
 
 ## SIMQ (multi-vector retrieval)
 
-SIMQ requires top-level `dim > 0`, `dtype: "float32"`, and `metric_type: "ip"`;
-`repr: "multi_vector"` can describe the layout explicitly. Its 15 public build fields live under
+SIMQ requires top-level `dim > 0`, `dtype: "float32"` (or `"float16"` for regular mode), and `metric_type: "ip"`;
+`repr: "multi_vector"` can describe the layout explicitly. Its 20 public build fields live under
 `index_param`: `base_io_type`, `base_file_path`, `base_enable_read_cache`, `base_cache_total_size`,
-`quantization_type`, `build_thread_count`, `init_cluster_ratio`, `max_cluster_size`,
+`quantization_type`, `rerank_quantization_type`, `rabitq_bits_per_dim_base`, `rabitq_bits_per_dim_precise`,
+`rabitq_bits_per_dim_query`, `build_thread_count`, `enable_build_centroid_updates`,
+`init_cluster_ratio`, `max_cluster_size`,
 `split_start_idx`, `random_seed`, `coarse_k`, `rerank_k`, `split_delay_seconds`,
 `support_duplicate`, and `deduplicate_storage`.
 
 Both KNN and range search accept `simq.coarse_k`, `simq.rerank_k` (omitted/non-positive values
-use build defaults), and soft `simq.timeout_ms`. Root-level finite `threshold` limits KNN final
+use build defaults), and soft `simq.timeout_ms`. Split reranking (`rabitq_split`) requires
+FP32 input/coarse quantization and supports static Build only. Filter and supplement bit widths are each
+1–7, must sum to at most 8, and the query uses 32 bits (default and only supported value).
+`rabitq_split_3_5` is the legacy fixed 3+5 alias. KNN-only `simq.rabitq_pruning` defaults to
+`true` (probabilistic pruning); `false` refines all retained candidates. Root-level finite `threshold` limits KNN final
 distances only; range search uses `radius`. Shared `parallelism`, `factor`, and `enable_reorder`
 are parsed inside `simq` but ignored; MaxSim reranking cannot be disabled. See the
 [SIMQ parameter tables](../indexes/simq.md) for defaults, constraints, storage/quantization caveats,

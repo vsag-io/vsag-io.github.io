@@ -44,6 +44,7 @@ HGraph 的构建参数使用通用的 `index_param` 键（参见 `examples/cpp/1
 |------|-------|------|
 | `adaptive_pruning` | `false` | 实验性 NSW 底层正向/反向 L2 剪枝；详见 [HGraph](../indexes/hgraph.md#实验性自适应剪枝) |
 | `max_degree` | 16~48 | 每节点最大出边数 |
+| `mci_clique_retirement_interval` | `0`（关闭） | 非负整数。设为 `1` 时，每次单条 Add 后检查并整团淘汰冗余团。设为更大的值时，单条 Add 使物理行数达到该间隔的整数倍才全量检查。详见 [MCI 维护指南](../advanced/hgraph_mci_companion.md)。 |
 | `ef_construction` | 200~500 | 构建阶段候选集大小，越大召回越高、构建越慢 |
 | `alpha` | `1.0` | 最终 robust pruning 的系数；PiPNN 要求有限且不小于 `1.0` |
 | `base_quantization_type` | `fp32` / `fp16` / `bf16` / `sq8` / `sq8_local` / `sq4_local` / `sq4` / `pq` / `rabitq` / `saq` / `tq` | 主存储的量化策略；具体行为及各索引限制见[量化章节](../quantization/) |
@@ -85,7 +86,7 @@ HGraph float32 L2/IP/cosine 的 `base_quantization_type` 和 `precise_quantizati
 | `pipnn_leaf_neighbor_count` | `5` | 每个点在每个叶子中贡献的最近候选数，必须为正数；过小叶子至少使用 `4` |
 | `pipnn_hash_plane_count` | `12` | 方向 hash 位数，范围 `[1, 15]`，且 `max_degree <= 2^pipnn_hash_plane_count` |
 | `pipnn_reservoir_size` | `64` | 最终剪枝前每个点的候选容量，必须为正数；实际容量为 `max(value, max_degree)` 且不能超过 `65535` |
-| `pipnn_build_quantization_type` | `"fp32"` | CPU PiPNN 批量构图阶段使用的内部精度：`"fp32"`（默认无损）或 `"sq8_local"`（显式开启逐向量非对称 8-bit 量化与 SIMD 加速，要求 `dim <= 65535`，仅影响初始 `Build`） |
+| `pipnn_build_quantization_type` | `"fp32"` | CPU PiPNN 初始 `Build` 默认使用无损路径。`"sq8_local"` 按向量做非对称 8-bit 量化。`"rabitq"` 复用 RaBitQ 8 位标量码构图，最后拆分为过滤码和补码。开启 `rabitq_fused_datacell=true` 时使用簇内残差码，并校正跨簇 L2 和 IP 距离。可设 `rabitq_fused_train_type="e_means"` 训练质心。要求 `fast_encode_rabitq=true`，不支持 PCA 降维、TQ 或存储槽去重。两种量化构图均要求 `dim <= 65535`，且不能开启 `pipnn_incremental_add`。 |
 
 现有的 `alpha` 字段控制 PiPNN 的最终 robust pruning。`ef_construction` 只调节 NSW，
 对 PiPNN 不生效。
@@ -247,15 +248,20 @@ SINDI_V2 兼容 SINDI 的全部功能，并支持内存与磁盘 I/O。
 
 ## SIMQ（多向量检索）
 
-SIMQ 要求顶层 `dim > 0`、`dtype: "float32"`、`metric_type: "ip"`；
-可用 `repr: "multi_vector"` 显式描述布局。全部 15 个公开构建字段位于 `index_param`：
+SIMQ 要求顶层 `dim > 0`、`dtype: "float32"`（常规模式也支持 `"float16"`）、`metric_type: "ip"`；
+可用 `repr: "multi_vector"` 显式描述布局。全部 20 个公开构建字段位于 `index_param`：
 `base_io_type`、`base_file_path`、`base_enable_read_cache`、`base_cache_total_size`、
-`quantization_type`、`build_thread_count`、`init_cluster_ratio`、`max_cluster_size`、
+`quantization_type`、`rerank_quantization_type`、`rabitq_bits_per_dim_base`、`rabitq_bits_per_dim_precise`、
+`rabitq_bits_per_dim_query`、`build_thread_count`、`enable_build_centroid_updates`、
+`init_cluster_ratio`、`max_cluster_size`、
 `split_start_idx`、`random_seed`、`coarse_k`、`rerank_k`、`split_delay_seconds`、
 `support_duplicate`、`deduplicate_storage`。
 
 KNN 和范围搜索均接受 `simq.coarse_k`、`simq.rerank_k`（省略或非正值回退构建默认值）
-以及软预算 `simq.timeout_ms`。根级有限 `threshold` 仅限制 KNN 最终距离；范围搜索使用
+以及软预算 `simq.timeout_ms`。拆分精排（`rabitq_split`）要求 FP32 输入及粗排量化，仅支持静态 Build；
+过滤与补充位宽均为 1–7，且总和不超过 8，查询位宽仅支持 32（默认值）。
+`rabitq_split_3_5` 为固定 3+5 的旧版别名。`simq.rabitq_pruning` 仅影响 KNN，默认 `true`（概率性剪枝），
+设为 `false` 时完整精排所有保留候选。根级有限 `threshold` 仅限制 KNN 最终距离；范围搜索使用
 `radius`。共享的 `parallelism`、`factor`、`enable_reorder` 可在 `simq` 内解析但不生效，
 不能关闭 MaxSim 精排。默认值、约束、存储/量化限制及输入 dtype 与存储格式的区别，
 详见 [SIMQ 参数表](../indexes/simq.md)。

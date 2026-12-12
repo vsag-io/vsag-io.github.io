@@ -87,7 +87,8 @@ auto result = index->KnnSearch(
 | `pipnn_reservoir_size` | int | `64` | 最终剪枝前每个点保留的候选槽数；实际容量至少为 `max_degree` |
 | `pipnn_adaptive_pruning` | bool | `false` | 实验性逐点动态 alpha，仅用于 PiPNN 最终剪枝，要求 L2 |
 | `pipnn_adaptive_pruning_adjust_step` | float | `0.06` | 调整步长；启用时要求有限、非负、`alpha - 2*step > 0`，且 `alpha + 3*step` 有限 |
-| `pipnn_build_quantization_type` | string | `"fp32"` | CPU PiPNN 批量构图阶段使用的内部精度：`"fp32"`（默认无损）或 `"sq8_local"`（显式开启逐向量非对称 8-bit 量化与多指令集 SIMD 加速，要求 `dim <= 65535`，仅影响初始 `Build`） |
+| `pipnn_cng_reverse` | bool | `false` | 启用 PiPNN 批量构图的平方 L2 Alpha-CNG 剪枝和反向插边。启用后，分叶参数默认取 `[10, 3]`，构图精度默认取 `sq8_local`。 |
+| `pipnn_build_quantization_type` | string | `"fp32"` | CPU PiPNN 初始 `Build` 默认使用无损路径。`"sq8_local"` 按向量做非对称 8-bit 量化。`"rabitq"` 复用 RaBitQ 8 位标量码构图，最后拆分为过滤码和补码。开启 `rabitq_fused_datacell=true` 时使用簇内残差码，并校正跨簇 L2 和 IP 距离。可设 `rabitq_fused_train_type="e_means"` 训练质心。要求 `fast_encode_rabitq=true`，不支持 PCA 降维、TQ 或存储槽去重。两种量化构图均要求 `dim <= 65535`，且不能开启 `pipnn_incremental_add`。 与 Alpha-CNG 搭配时，RaBitQ 用于生成候选，两轮剪枝均在输入向量上计算平方 L2 距离。 |
 | `use_reverse_edges` | bool | `false` | 跟踪入边，实现 O(1) 反向邻居查找；边存储约翻倍，且 `graph_storage_type: "compressed"` 不支持 |
 | `label_remap_type` | string | `"pg"` | label 到内部 ID 的 map 实现：`"pg"` 或 `"robin"`；恢复或组合兼容索引时应保持一致 |
 | `use_reorder` | bool | `false` | 是否额外保留一份高精度副本用于精排 |
@@ -101,7 +102,8 @@ auto result = index->KnnSearch(
 | `saq_segment_count` | int | `0` | SAQ 分段数；`0` 表示动态选择边界 |
 | `saq_random_rotation` | bool | `true` | 在每个 SAQ 分段内使用独立正交旋转 |
 | `rabitq_fused_datacell` | bool | `false` | 将底层 HGraph 节点与 RaBitQ split 编码融合到一条内存记录中；要求 L2/IP、flat 内存图、x 在 `[1, 4]` 的 RaBitQ x+y split 编码，并满足 [RaBitQ x+y split](../quantization/rabitq_split.md) 中的其他约束 |
-| `rabitq_fused_layout` | string | `inline` | 启用 fused RaBitQ 后，选择 `external_supplement` 可将 64 槽底层图和 filter 留在内存，把 supplement 独立存储并用于 KNN 批量精排。 |
+| `rabitq_fused_train_type` | string | `"kmeans"` | 设为 `"e_means"` 时，使用三轮 E-means 训练 16 个质心。要求 `rabitq_fused_datacell=true`。 |
+| `rabitq_fused_layout` | string | `inline` | 启用 fused RaBitQ 后，选择 `external_supplement` 可将底层图（每个节点最多 `max_degree` 个邻居）和 filter 留在内存，把 supplement 独立存储并用于 KNN 批量精排。 |
 | `train_sample_count` | int | `65536` | 量化器训练的最大采样向量数；显式配置时最小为 `512` |
 | `build_thread_count` | int | `100` | 构建阶段并发线程数。设为 `1` 时，`Add` 和 NSW 图的 `Build` 逐条插入向量，即使索引持有 `Resource` 提供的线程池 |
 | `support_duplicate` | bool | `false` | 合并重复向量的图节点，并保留各自的标签 |
@@ -208,6 +210,32 @@ PiPNN，并通过查询验证每一份生成的图。
 在 Build 前或加载已有的精确增量快照时设置 `pipnn_add_use_codes: true`。切换后保留原图，释放 PiPNN 为历史点保存的 FP32 行，后续 Add 使用量化码估距。转换后的快照需使用编码模式重载。首次 Build 使用输入 FP32，并保存叶内 top-k 和哈希投影。Add 的新距离计算（含叶分裂和 RobustPrune）使用已存储的编码，split RaBitQ 同时使用两段码。3-bit RaBitQ 加独立 SQ8 精排且 `build_by_base=false` 时，增量构图使用 SQ8 码。设置 `store_raw_vector: false` 可同时省去独立的原始向量存储。普通 RaBitQ 无精排时，开启 `store_raw_vector: true`并保持 `build_by_base=false`可让 PiPNN 复用这份 FP32 存储计算距离，无需再保存一份历史原始向量。普通 RaBitQ 缺少对称距离源时不支持此模式。
 
 HGraph 的底图使用 PiPNN，上层使用 HGraph 的路由插入逻辑。开启 L2 向量去重时，增量 PiPNN 要求 `duplicate_distance_threshold: 0`，按 FP32 行的字节内容跨批分组。设置 `deduplicate_storage: true` 后，同组向量共用一个物理码槽。增量模式暂不支持 fused RaBitQ 存储。
+
+### PiPNN 的 Alpha-CNG 剪枝和反向插边
+
+对 L2 HGraph，在 `index_param` 中使用以下配置，以 SQ8 Local 生成候选，以 FP32 存储向量并检索。
+
+```json
+{
+  "graph_type": "pipnn",
+  "base_quantization_type": "fp32",
+  "use_reorder": false,
+  "max_degree": 70,
+  "pipnn_cng_reverse": true,
+  "pipnn_build_quantization_type": "sq8_local",
+  "pipnn_fanout": [10, 3],
+  "pipnn_leaf_neighbor_count": 5,
+  "pipnn_hash_plane_count": 12
+}
+```
+
+每个点在根层加入最近的 10 个分区，下一层在每个仍需拆分的分区中最多加入 3 个子分区。每片叶内进行双向 5-NN 选边，再通过 12 位方向哈希筛选候选。可显式指定分叶参数和构图精度来覆盖预设值。
+
+两轮剪枝都从输入向量重新计算平方 L2，初始 α 为 0.9，τ 为 0.02。正向剪枝以 0.05 为步长增大 α，目标邻居数为 35 和最大度中的较小值。反向插边遇到满度行时，以 0.1 为步长重新剪枝，目标为 `max_degree`。两轮使用相同的平方 L2 判定。满度行重剪枝后只写回选中的邻居，空出的槽位可用于后续反向边。
+
+只有正向图中的边会产生反向插边请求。构图器按目标点分组，每组由一个线程按源点局部 ID 顺序处理。给定同一份正向图，线程调度不会影响反向插边的结果。构图缓存保存候选池，复用时重新执行两轮剪枝。
+
+该模式使用独立的 α 调整规则，需关闭 `pipnn_adaptive_pruning` 和 `pipnn_incremental_add`。
 
 ### 实验性 PiPNN 动态 alpha
 
@@ -368,14 +396,14 @@ FP16/BF16 输入支持原来对 FP32 合法的同一组存储量化器配置，�
 | `skip_ratio` | float | `0.2` | 过滤场景下的性能调优参数。控制跳过无效点的比例，取值范围 `[0.0, 1.0]`。`skip_ratio=0.2` 表示跳过 20% 的无效点，只检查 80% 的无效点。值越大性能越好但召回率可能越低。仅在带 filter 的搜索中生效。详见下文[过滤跳过策略](#过滤跳过策略skip_ratio-与-skip_strategy)。 |
 | `skip_strategy` | string | `"deterministic_accumulative"` | 过滤跳过的策略。可选值：`"random"`（随机跳过）或 `"deterministic_accumulative"`（确定性累积跳过）。详见下文[过滤跳过策略](#过滤跳过策略skip_ratio-与-skip_strategy)。 |
 | `early_stop` | object | 不设置（关闭） | 基于距离比的早停：`{"type": "distance", "alpha": <float>}`。`alpha` 不小于 1，可省略，省略时按 `k` 取值。详见[基于距离比的早停](#基于距离比的早停)。 |
-| `brute_force_threshold` | float | `0.0` | 选择率感知的暴搜回退开关。当取值 `> 0` 且当前 filter 的 `ValidRatio()` 小于等于 `brute_force_threshold` 时，搜索会**完全跳过图遍历**，直接在通过过滤的 id 上用最佳精度的 flatten 编码做一次暴力扫描（细节见下一节）。取值范围 `[0.0, 1.0]`；默认 `0.0` 表示关闭，保持原有行为。 |
+| `brute_force_threshold` | float | 普通 HGraph：`0.0`；无 MCI 路由的 inline fused KNN：`0.02` | 选择率感知的暴搜回退开关。当过滤通过率小于等于阈值时，跳过图遍历，直接扫描合格 ID。准备过过滤集合的路径使用实际通过率，其余路径使用 `ValidRatio()` 提示（详见下一节）。取值范围 `[0.0, 1.0]`；显式设置 `0.0` 可关闭自动扫描。 |
 | `rabitq_one_bit_search` | bool | `false` | 启用 RaBitQ filter/lower-bound 路径；对 x+y split 索引会使用全部 x 个 filter bits，详见 [RaBitQ x+y Split](../quantization/rabitq_split.md)。 |
 | `rabitq_rerank_candidates` | integer | 未设置 | 外置 supplement 完整评分数的可选硬上限，至少为 k。默认根据候选下界和当前第 k 名的完整距离决定何时停止精排。 |
 | `rabitq_error_rate` | float | 索引默认值 | 本次搜索使用的正数 lower-bound 误差倍率；调整它不需要重建 split 索引。 |
 | `enable_reorder` | bool | `true` | 是否用精排编码对粗排候选做重打分。设为 `false` 跳过精排，直接返回近似结果。需在 `index_param` 中设置 `use_reorder: true` 以存储精排所需的精确编码。 |
 | `factor` | float | `0.0` | 精排候选倍率。候选池初值为 `max(ef_search, topk)`；当 `> 1.0` 时上限为 `min(max(ef_search, topk), floor(topk * factor))`，因此最终可能**低于** `ef_search`。默认 `0.0` 保持 `ef_search` 候选池。启用共轭图时最终候选池不低于其 look-at-`k` 下限。无法精排时不生效。 |
 | `parallelism` | int | `1` | 单次 HGraph 搜索的并行 worker 数。`<= 0` 的值在解析时重置为 `1`；并行执行需要已配置的执行器，否则搜索回退为顺序执行。 |
-| `timeout_ms` | int | 不限 | 每次查询的墙上时间超时（毫秒）。计时器在路由完成后启动；超时后搜索返回当前前沿。仅尽最大努力——不会中断正在执行的距离计算批次。 |
+| `timeout_ms` | int | 不限 | 每次查询的墙上时间超时（毫秒）。普通图查询在路由完成后启动计时；准备过滤集合的查询还将准备和路由计入预算（见下文）。超时后返回已完成的结果。仅尽最大努力——不会中断正在执行的距离计算批次。 |
 | `use_extra_info_filter` | bool | `false` | 从 extra-info 构造查询 filter，而非基于普通 label 成员关系。需在构建时配置对应 extra-info 列。 |
 | `use_conjugate_graph_search` | bool | `true` | 搜索增强阶段。当构建时 `use_conjugate_graph: true` 时，通过共轭图扩展结果以提升召回；设为 `false` 跳过。仅在已构建共轭图时生效。如果 `external_supplement` 索引已建共轭图，查询时须设置 `use_conjugate_graph_search=false`，以保证完整码读取次数在精排预算内。 |
 | `use_mci` | bool | `true` | 遍历时使用已构建的 MCI 路由阶段。索引需启用 MCI，否则该开关无副作用 |
@@ -400,6 +428,18 @@ KNN 候选会被丢弃。它在解析 `hgraph` 对象之前由 `ParseSearchThres
 auto result = index->KnnSearch(
     query, topk, R"({"hgraph": {"ef_search": 200}})").value();
 ```
+
+### fused RaBitQ 与 MCI 按通过率路由
+
+构建 inline fused 索引时设置 `use_mci: true`，生成 MCI 伴随索引。对于能提供合格 ID 列表或支持的位图种子来源的 ID 过滤，非迭代 KNN 使用以下路由规则：`p < hgraph_valid_ratio_threshold` 选中 MCI，否则继续走 fused HGraph/扫描路径。`p` 为过滤器的 `ValidRatio()`，阈值默认 `0.05`。选中 MCI 的查询不再抽样过滤器，也不套用 fused 默认的 2% 自动扫描阈值；MCI 拒绝的查询仍保留 fused 默认的选择率准备和 2% 扫描回退。MCI 使用当前最佳精度编码搜索伴随索引，不调用专用 fused 遍历循环。
+
+```json
+{"hgraph":{"ef_search":100,"use_mci":true,"hgraph_valid_ratio_threshold":0.05,"rabitq_one_bit_search":true}}
+```
+
+在 AVX-512 上，fused 3+5 的 MCI 搜索通过 `rabitq_one_bit_search: true` 和 `mci_batch_distance: true` 启用 Batch4 3-bit 粗筛。使用针对全码距离的保守下界决定哪些候选需要计算剩余 5-bit，重排复用已经计算的 3-bit 内积。结果边界使用用户请求的 `topk`；团扩展仍以完整距离维护 `ef_search` 大小的前沿，只有无法改善前沿和结果集的候选才跳过重排。候选数不超过 `topk` 时，直接使用全码 Batch4。三个投影和下界标量复用已有 affine 元数据，记录大小不变，也不增加完整码缓存。codec 版本 2 保存这些字段；加载版本 1 时重建一次，加载版本 2 不再重写记录。
+
+显式设置正数 `brute_force_threshold` 时，扫描仍优先；显式设为零时，关闭扫描并保留 MCI/HGraph 分流。MCI 伴随索引或种子来源不可用，以及带属性或 SearchRequest 位图条件的查询，继续使用原有 fused HGraph/扫描路由。`use_hybrid_traversal` 是独立的联合遍历模式，本次不改变其行为。通过统计字段 `mci_hybrid_route`（`mci`、`hgraph`、`brute_force`）确认实际路径。
 
 ### 基于距离比的早停
 
@@ -469,7 +509,7 @@ auto result = index->KnnSearch(
 图搜索在大多数候选都能通过过滤时是最优策略——图遍历能很快进入查询邻域。但是当
 过滤越来越严格（只有极少数向量能通过）时，beam 需要扩展非常多的节点才能凑够
 `ef_search` 个**通过过滤的**候选，此时召回率会下降，延迟反而上升。在某个临界点，
-对通过过滤的 id 做一次完整暴扫既更快又精确。
+直接扫描通过过滤的 ID 可以省去大部分图遍历。
 
 `brute_force_threshold` 允许 HGraph 在每次查询时自动按 filter 选择率做这个切换：
 
@@ -479,13 +519,27 @@ auto params = R"({"hgraph": {"ef_search": 200, "brute_force_threshold": 0.01}})"
 auto result = index->KnnSearch(query, topk, params, my_filter).value();
 ```
 
+`external_supplement` 布局的过滤 KNN 在内存图上遍历，只为通过过滤的精排候选读取 supplement。扫描阈值不会改变这条路径，该布局要求关闭 MCI。
+
+inline fused RaBitQ 的非迭代 KNN 查询在查询未选中 MCI 时默认启用 `0.02` 阈值；显式设置
+`brute_force_threshold: 0` 可关闭。ID 过滤、属性表达式、位图以及删除标记按 AND
+共同判定。属性过滤要求构建时设置 `use_attribute_filter: true`。
+
+fused 对普通回调先抽样估计通过率，再对可能适合扫描的谓词枚举实际合格 ID；只有实际通过率
+不大于阈值时才选择扫描。`ValidRatio()` 提示不准确不会造成漏判过滤条件。属性表达式每个
+请求执行一次，批量查询复用准备结果。属性结果仅在命中数不超过扫描预算时枚举 ID，再检查 ID、位图及删除条件；高通过率或显式禁用扫描的查询保留紧凑过滤器。回调枚举一旦超过阈值就停止，不分配 N 字节位图，稀疏 ID 列表直接移动而不复制。扫描直接访问合格 ID，跳过图路由和后续重排。
+属性表达式和 SearchRequest 位图条件使用 HGraph 图搜索或扫描路径；MCI 快路径仅处理原有 ID 过滤条件。
+扫描使用最终量化编码或原始向量，仍保留对应编码的量化误差。扫描在距离计算批次之间检查 `timeout_ms`；超时后返回已完成批次的结果，并设置 `is_timeout=true`，不会中断正在计算的批次。 准备阶段在抽样和枚举谓词时定期检查截止时间。首条查询的预算包含共享过滤准备和路由，后续批量查询各自重新开始计时。若搜索开始前已超时，则不计算距离，并报告 `mci_hybrid_route="timeout"`；批量结果保留 `-1`/无穷大填充值，`batch_routes.timeout` 统计尚未执行搜索路径就超时的行。即使乱序发布使索引水位越过未完成的 Add 槽位，扫描也会排除这些尚未写完编码的记录。
+
+普通 HGraph 最多暂存 1,024 个命中 ID（4 KiB）；超过后仍按实际通过率路由，但改为边检查谓词边按 64 条一批评分，不保留完整命中集合。显式阈值 `1.0` 直接流式扫描，不准备 ID 列表。fused 保持原有扫描预算。
+
 工作原理（实现位于 `src/algorithm/hgraph/hgraph_search.cpp`）：
 
-- 暴搜回退仅在**同时**满足以下条件时触发：
+- 普通 HGraph 的显式回退需要启用阈值并提供过滤条件；准备过滤集合后按实际通过率判断。未准备集合的路径仍使用以下提示值条件：
     - `brute_force_threshold > 0.0`，**并且**
     - 提供了 filter，**并且**
     - `filter->ValidRatio() <= brute_force_threshold`。
-- `Filter::ValidRatio()` 的准确性会直接影响是否切换 —— 这是用户提供的提示值。
+- 对没有准备合格集合的路径，用户提供的 `Filter::ValidRatio()` 提示决定是否切换。
   详见 [带过滤的搜索](../advanced/filtered_search.md) 中关于该方法的约定。
 - 暴搜会遍历所有通过过滤的内部 id，并按 64 一批用当前最精确的 flatten 存储
   计算距离（顺序：若启用了 `store_raw_vector` 则用原始向量；否则若
@@ -498,17 +552,21 @@ auto result = index->KnnSearch(query, topk, params, my_filter).value();
 
 取值建议：
 
-- 不带过滤或过滤通过率较高的场景，保持默认 `0.0`。
+- 普通 HGraph 保持默认 `0.0`；inline fused KNN 在查询未选中 MCI 时默认使用 `0.02`。
 - 高选择性过滤（如 `ValidRatio` ≤ 0.05）下，`0.01–0.05` 是合理起点。再往上调
   实际上等于「只要带 filter 就走暴搜」。
-- 暴搜的代价大致是 `O(N × dim)`，`N` 是索引内总向量数（与选择率无关，因为
-  每个 id 都要走一次 `CheckValid`）。当原本需要把 `ef_search` 调到很大才能
-  维持召回时，暴搜带来的收益最明显。
+- 回调过滤先抽样最多 256 条记录，必要时再遍历 N 条索引记录；属性结果只在扫描预算内枚举 ID，高通过率图搜索保留紧凑过滤器。扫描阶段只计算通过全部条件的 M 条向量的距离；批量查询复用准备结果。
 
 可运行示例：
 [`322_feature_hgraph_brute_force_threshold.cpp`](https://github.com/antgroup/vsag/blob/main/examples/cpp/322_feature_hgraph_brute_force_threshold.cpp)。
 
 ### 过滤跳过策略（skip_ratio 与 skip_strategy）
+
+fused KNN 同样使用这两个参数，但将被跳过的桥接节点放入延后队列。启用重排时，被拒绝桥接节点按距离下界参与遍历，避免粗估距离较差时被提前剪枝。主队列耗尽后，
+仍会恢复检查这些节点，并按合格候选边界决定是否展开。被过滤节点不占合格候选名额；
+即使已有 topk 条结果，也不会直接丢弃尚未检查的桥接节点。
+
+以下概率性行为针对普通 HGraph 搜索循环。
 
 当搜索带有 filter 时，HGraph 在图遍历过程中需要频繁调用 Filter::CheckValid() 来验证每个候选点是否有效。这个检查可能很耗时（特别是复杂过滤逻辑）。skip_ratio 和 skip_strategy 提供了一种概率性优化：通过跳过部分 filter 检查来加速搜索，但可能降低召回率。
 
