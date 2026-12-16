@@ -97,7 +97,7 @@ Build-time parameters live under `index_param`. See
 | `rabitq_use_fht` | bool | `false` | Enable FHT rotation before `rabitq` binarization |
 | `fast_encode_rabitq` | bool | `true` | Use CAQ fast construction for multi-bit `rabitq`; set to `false` for exact encoding |
 | `fast_encode_rabitq_rounds` | int | `6` | CAQ adjustment rounds; allowed range is `[1, 32]` |
-| `use_residual` | bool | `false` | Encode vectors relative to their IVF bucket centroid (`x-c`). |
+| `use_residual` | bool | `false` | Encode vectors relative to their IVF bucket centroid (`x-c`). Standard RaBitQ with residuals requires the original dimension; omit `rabitq_pca_dim` or disable dimensionality reduction. |
 | `saq_avg_bits` | float | `4.0` | SAQ average record bits per dimension, in `[1, 8]` |
 | `saq_segment_count` | int | `0` | SAQ segment count; `0` selects boundaries dynamically |
 | `saq_random_rotation` | bool | `true` | Apply an independent orthogonal rotation inside each SAQ segment |
@@ -348,6 +348,8 @@ For latency-sensitive, high-recall workloads on dense embeddings, compare agains
 
 ### Optional worker diagnostics (C++)
 
+When single-query IVF KNN uses a custom distance callback, an enabled attribute index/filter, and an enabled non-null external filter together, a request without a configured timeout first scores attribute-matching candidates, then orders them globally by score and applies the external filter in a bounded parallel rank window. This reduces expensive filter calls at the cost of O(N) temporary candidate storage and worst-case O(N log N) ordering via local heaps and an on-demand merge, where N counts attribute-matching scored entries before deduplication. The rank window bounds speculative filter calls, not candidate storage: if the filter rejects many candidates, the search may need to visit every rank to return an exact top-k. Requests with a configured timeout retain streaming execution to preserve partial-result behavior. Other search paths are unchanged.
+
 For single-query IVF KNN with an external `distance_batch_func_`, attach a
 `SearchProfile` to diagnose insufficient CPU utilization despite requested
 parallelism. Profiling is **disabled by default**; it does not change search
@@ -372,6 +374,9 @@ line per logical worker:
 | Fields | Meaning |
 | --- | --- |
 | `total_wall_ms`, `scan_wall_ms` | IVF request elapsed time and parallel scan elapsed time, including task submission and waiting. Formatting/printing is outside both. |
+| `score_wall_ms`, `filter_wall_ms` | Ranked path only: parallel attribute scanning, scoring and local heap construction; separately, parallel filtering across batches including rank-window waits and ordered commits. Both include dispatch and drain, not summed worker times. |
+| `merge_wall_ms`, `sort_wall_ms` | Initializing the merge queue from worker heap heads; separately, on-demand selection and deduplication accumulated across batches. These and the two times above are non-overlapping parts of `scan_wall_ms`, which also includes setup and cleanup. |
+| `dedup_wall_ms`, `sort_candidates` | The legacy time is always zero: deduplication is included in `sort_wall_ms`, not measured separately. The count covers all entries after thresholding and before deduplication, even if only a prefix is selected. |
 | `worker_cpu_ms`, `scan_avg_cores` | Sum of worker thread CPU increments and that sum divided by scan wall time. CPU of threads spawned by callbacks is excluded. |
 | `start_ms`, `end_ms`, `wall_ms`, `cpu_ms` | Worker interval relative to scan start, its elapsed length, and thread CPU consumed. A wall/CPU gap alone cannot distinguish blocking, preemption or quotas. |
 | `buckets`, `candidates`, `batches` | Processed valid buckets, entries submitted to distance callbacks, and callback batches. Replicated entries may repeat labels; a throwing batch still counts submitted entries. |

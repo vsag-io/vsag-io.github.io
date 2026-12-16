@@ -60,7 +60,7 @@ pip install wheelhouse/pyvsag-*.whl
 
 `make pyvsag` runs `scripts/python/local_build_wheel.sh` from the repository root and writes the
 wheel to `wheelhouse/`. On Linux, with Docker it builds inside the `manylinux_2_28` image and runs
-part of `tests/python` there. Without Docker it builds a native `linux_<arch>` wheel using
+all of `tests/python` there. Without Docker it builds a native `linux_<arch>` wheel using
 `python -m build`, installs it into the active virtual environment and runs `tests/python`.
 Outside an active virtual environment the script creates `.venv/` in the repository.
 
@@ -116,7 +116,8 @@ to the Python files.
 ## Quick Start
 
 `pyvsag.Index(name, parameters)` accepts the index name and a JSON-encoded parameter string,
-matching the C++ `vsag::Factory::CreateIndex` signature:
+matching the C++ `vsag::Factory::CreateIndex` signature. A `dict` (or any `Mapping`) is also
+accepted and serialized to JSON, which is convenient when the parameters are built in code:
 
 ```python
 import json
@@ -180,8 +181,8 @@ match is rejected with `ValueError`:
 
 | Method | Returns |
 | --- | --- |
-| `knn_search(vector, k, parameters)` | `(ids, distances)`: arrays of shape `(k,)` (`int64`, `float32`). Slots the search could not fill hold `-1`. |
-| `knn_search(index_pointers, indices, values, k, parameters)` | The same for a batch of sparse queries, with shape `(num_queries, k)`. |
+| `knn_search(vector, k, parameters)` | `(ids, distances)`: arrays of shape `(actual_count,)` (`int64`, `float32`), without padding. |
+| `knn_search(index_pointers, indices, values, k, parameters)` | Rectangular arrays of shape `(num_queries, k)`, padded with ID `-1` and distance `+inf`. |
 | `range_search(point, threshold, parameters)` | `(ids, distances)` of all results within `threshold`; empty arrays if none. |
 | `knn_search_with_statistics(...)` / `range_search_with_statistics(...)` | The arrays above plus the search statistics as a JSON string (a list of strings for sparse batches). See [Search Statistics](search_statistics.md). |
 
@@ -220,20 +221,151 @@ new_index = pyvsag.Index("hgraph", index_params)
 new_index.load("index.bin")
 ```
 
-`save` and `load` raise `RuntimeError` when the underlying serialization or deserialization fails,
-including when the file cannot be opened.
+`save` and `load` raise `OSError` for file open/final stream I/O failures, and `VsagError` for native serialization/deserialization failures. A failed save is not transactional: it may leave a partial file. These methods use the native stream format; they do not add a new Python-only persistence format.
+
+## Diagnosis
+
+`pyvsag` exposes the diagnosis layer of the library: static analysis of a built index, query-driven
+analysis of its search quality, and inspection of a serialized index file. None of them rebuilds
+the index or changes its configuration. Diagnosis (`get_stats`, `analyze`, `Index.from_file`, the
+diagnosis features of `supports` and the command line) supports HGraph indexes only;
+`pyvsag.analyze.inspect_file` reads the metadata of any serialized index file.
+
+| API | Returns | Purpose |
+| --- | --- | --- |
+| `index.get_stats()` | `dict` | Static structure and health metrics of the HGraph index. Other indexes raise `ValueError`. |
+| `index.analyze(queries, k, parameters=None, *, groundtruth=None, base=None, save_groundtruth=None, filter=None, missed_recall=None)` | `dict` | Searches `queries`, keeps `k` neighbors per query and reports recall and latency. `missed_recall` adds per-query attribution of the missed reference neighbors. HGraph only; other indexes raise `ValueError`. |
+| `index.supports(feature)` | `bool` | Whether the index supports a named feature such as `"get_stats"`, `"analyze_index_by_search"`, `"knn_search"` or `"serialize_file"`. An unknown name raises `ValueError`. The diagnosis features `"get_stats"` and `"analyze_index_by_search"` return `False` for non-HGraph indexes. |
+| `Index.from_file(path, build_parameter=None)` | `Index` | Reopens a saved HGraph index file; the name, dtype and dimension come from the file. Loading another index type raises `RuntimeError` with a message naming the type. |
+| `pyvsag.analyze.inspect_file(path)` | `dict` | Reads the file metadata (`index_name`, `dim`, `data_type`, `metric_type`, `build_params`, ...) without rebuilding the index. |
+
+The same diagnosis pipeline is available from the command line. The wheel installs
+`pyvsag-analyze-index` (also `python -m pyvsag.analyze`), which loads a saved HGraph index file,
+optionally analyzes queries, and prints the report as JSON, text, Markdown or HTML — see
+[Command line (pip)](../resources/analyze_index.md#command-line-pip) and
+[Index Analysis](../resources/analyze_index.md).
+
+Every statistics and analysis document carries an `_analysis` object:
+
+```json
+{
+  "_analysis": {
+    "schema_version": 1,
+    "index_type": "hgraph",
+    "analysis_type": "stats",
+    "status": "complete",
+    "consistency": "weak_snapshot",
+    "reference": "none"
+  }
+}
+```
+
+`analysis_type` is `"stats"` for `get_stats` and `"search"` for `analyze`. `status` is `complete`
+when every applicable metric was computed, `partial` when some are listed under
+`_analysis.skipped`, and `not_applicable` when the request is valid but nothing can be computed
+(for example, search analysis of an empty index).
+
+### Static analysis
+
+`get_stats()` reports what the HGraph index knows about itself without running a search. Other
+index types raise `ValueError`.
+
+```python
+stats = index.get_stats()
+print(stats["total_count"], stats["average_degree"])
+```
+
+### Query analysis
+
+`analyze` runs searches against the HGraph index and reports how close they are to the reference
+neighbors. Other index types raise `ValueError`. `queries` is a two-dimensional matrix of dense
+queries; `k` is the number of neighbors kept per query and `parameters` takes the search
+parameters.
+
+Recall needs a reference, supplied with one of the keyword arguments below. Each accepts either an
+in-memory array, which is written to a temporary file for the duration of the call, or a path:
+
+- `groundtruth`: an `(num_queries, >= k)` integer matrix of ids (or an `(ids, distances)` pair), or
+  a path to a `.dev.gt` file. An ids-only matrix is stored with zero distances, so `recall_query`
+  is meaningful but `avg_distance_query` is not; pass the `(ids, distances)` pair when the
+  distances matter. For HGraph, whose analyzer reads the file, its header and size
+  are checked like an array before the analysis starts: a missing or truncated file, a row count
+  other than the number of queries, or fewer than `k` columns raises `ValueError`.
+- `base`: the original base data as a `float32` matrix, or a path to such a file. The analyzer
+  computes exact ground truth from it.
+- `save_groundtruth`: a path that receives the ground truth the analyzer generated. The analyzer writes into a private (mode 0700) directory next to the path, and the path is replaced only by a complete ground truth file; otherwise an existing file is left unchanged and the report gives the reason under `_analysis.skipped.save_groundtruth_path`. An existing path that is not a regular file (a device node or FIFO, for example) raises `ValueError`. If the path is a symbolic link, the link itself is replaced and its target is never written. The directory of the path is opened when `analyze` starts, so renaming or replacing it with a link during the call cannot redirect the write.
+
+`_analysis.reference` states how the recall reference was obtained: `exact` for supplied ground
+truth or original base vectors, `approximate` when it is derived from quantized codes, and `none`
+when no recall was computed. Options an index cannot consume are reported under
+`_analysis.skipped`. See [Index Analysis](../resources/analyze_index.md) for the file layouts and
+the per-index metrics.
+
+```python
+report = index.analyze(
+    queries, 10, {"hgraph": {"ef_search": 100}}, base=base_vectors,
+)
+print(report["_analysis"]["reference"], report["recall_query"])
+```
+
+`missed_recall` explains *why* the reference neighbors were missed, not just how many. Attribution
+is implemented for `HGraph` only, and its result is stored under the `missed_recall` root key of
+the dictionary; other indexes list `missed_recall` under `_analysis.skipped` instead.
+
+- `missed_recall=True` enables attribution with the defaults (up to `100` attributed queries and
+  `20` sample details); the default `None` (or `False`) leaves it off.
+- A mapping enables it with caps, for example `{"max_queries": 50, "max_details": 10}`. Only the
+  `enable`, `max_queries` and `max_details` keys are accepted; an unknown key or an out-of-range
+  count raises `ValueError`, and a value of the wrong type raises `TypeError`.
+- Combining `missed_recall` with `parameters` that already contain `analyze.missed_recall` raises
+  `ValueError`.
+
+```python
+report = index.analyze(
+    queries, 10, {"hgraph": {"ef_search": 100}},
+    groundtruth=ground_truth,
+    missed_recall={"max_queries": 50, "max_details": 10},
+)
+print(report["missed_recall"]["summary"])
+```
+
+Filters are not supported yet; pass `filter=None`. Invalid arguments (for example `k < 1`, a wrong
+dtype or dimension, or an `analyze` key set both in `parameters` and as a keyword argument) raise
+`ValueError`, and failures reported by the library raise `RuntimeError`.
+
+### Reopening an index file
+
+`Index.from_file` loads a saved HGraph index without repeating its build parameters. Loading a
+file of another index type raises `RuntimeError` with a message naming the type found in the file:
+
+```python
+info = pyvsag.analyze.inspect_file("index.bin")
+print(info["index_name"], info["dim"], info["metric_type"])
+
+loaded = pyvsag.Index.from_file("index.bin")
+assert loaded.get_num_elements() == index.get_num_elements()
+```
+
+`build_parameter` (a JSON `str`, `dict` or `Mapping`) overrides the parameters recorded in the
+file; it is only needed for files that do not record enough metadata to reopen themselves. For
+those files the index name, data type and dimension come from it, so include a `type` entry (or
+`index_param.type`) so the loaded index is recognized as HGraph and diagnosis operations accept
+it.
+File-backed storage named in it (`buffer_io`, `mmap_io`, `async_io` or `uring_io` with a file
+path) is ignored and the loaded copy is kept in memory, so reopening a snapshot never writes to
+the producer's backing files.
 
 ## Index Operations
 
 | Method | Result | Notes |
 | --- | --- | --- |
-| `build(...)` | `None` | Dense `build(vectors, ids, num_elements, dim)` or sparse `build(index_pointers, indices, values, ids)`. |
-| `add(...)` | `None` | The same two forms as `build`. |
-| `remove(ids)` | `int` | Removes a one-dimensional integer ID array and returns the number actually removed. Returns `0` both when no ID is removed and when the operation fails. |
+| `build(...)` | `list[int]` of failed IDs | Dense `build(vectors, ids, num_elements, dim)` or sparse `build(index_pointers, indices, values, ids)`. |
+| `add(...)` | `list[int]` of failed IDs | The same two forms as `build`. |
+| `remove(ids)` | `int` | Removes a one-dimensional integer ID array and returns the number actually removed. A successful removal of no IDs returns `0`; errors raise. |
 | `get_num_elements()` | `int` | Current number of elements. |
 | `get_memory_usage()` | `int` | Index memory usage in bytes. |
 | `check_id_exist(id)` | `bool` | Whether an ID currently exists. |
-| `get_min_max_id()` | `(min_id, max_id)` | Returns `(-1, -1)` if the operation fails. |
+| `get_min_max_id()` | `(min_id, max_id)` | Native min/max IDs; errors raise rather than becoming a sentinel. |
 | `calc_distances_by_id(query, ids)` (legacy alias `cal_distance_by_id`) | `numpy.ndarray` | One float32 distance per ID. Missing or removed IDs produce `NaN`; test with `numpy.isnan`. |
 
 ```python
@@ -267,15 +399,20 @@ multi-vector or multi-query input.
 
 | Failure | What happens |
 | --- | --- |
-| `pyvsag.Index(...)` cannot create the index | `RuntimeError` (`error type: UNSUPPORTED_INDEX`, `error type: invalid_parameter` or `error type: unexpectedError`) |
-| `build`, `add`, `save`, `load`, `get_num_elements`, `get_memory_usage`, `check_id_exist`, `calc_distances_by_id`, `*_with_statistics` | `RuntimeError` whose message starts with the operation name and carries the C++ error |
-| `knn_search` | No exception: ids and distances are filled with `-1` |
-| `range_search` | No exception: empty arrays |
-| `remove` | No exception: returns `0` |
-| `get_min_max_id` | No exception: returns `(-1, -1)` |
-| Wrong dtype, shape, layout, byte order or integer range | `ValueError`; a call with the wrong arguments raises `TypeError` |
+| Native operation failure, including ordinary and statistics searches | `pyvsag.VsagError`, a `RuntimeError` subclass, with integer `.code`, public `.operation` and native message |
+| File open or final stream I/O failure in `save` / `load` | `OSError` |
+| Wrong dtype, shape, layout, byte order or representable range | `ValueError`; invalid call arguments raise `TypeError` |
 
-Use the `*_with_statistics` variants when a failed search must raise.
+`.code` uses the positive native C++ error value (the negative C ABI code is converted at the Python boundary). Ordinary searches no longer silently substitute empty or padded results for errors. Successful dense KNN returns only actual hits; sparse batches keep their rectangular shape and use `(-1, +inf)` padding. Build/add return failed IDs even when some vectors were inserted successfully; an empty list means none failed. Existing code that ignores their return values still works.
+
+```python
+try:
+    result_ids, distances = index.knn_search(query, 10, search_params)
+except pyvsag.VsagError as error:
+    print(error.operation, error.code, str(error))
+```
+
+CSR integer inputs are range-checked before conversion to `uint32`; negative and overflowing indices are rejected. Sparse values that overflow during conversion to float32 are rejected rather than passed as infinities. Non-contiguous supported ID/CSR inputs are copied in logical order; dense vector dtype/layout rules remain unchanged.
 
 ## Logging
 
