@@ -3,7 +3,7 @@
     <head>
         <!-- Book generated using mdBook -->
         <meta charset="UTF-8">
-        <title>Index Analysis Tool - VSAG Documentation</title>
+        <title>Index Analysis - VSAG Documentation</title>
 
 
         <!-- Custom HTML head -->
@@ -165,10 +165,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-0c911255.js";
+            window.path_to_searchindex_js = "../searchindex-2e6a753e.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-587ddf82.js"></script>
+        <script src="../toc-00662e8e.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,14 +304,106 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="index-analysis-analyzeindexbysearch--analyze_index"><a class="header" href="#index-analysis-analyzeindexbysearch--analyze_index">Index Analysis (<code>AnalyzeIndexBySearch</code> &amp; <code>analyze_index</code>)</a></h1>
+                        <h1 id="index-analysis-analyzeindexbysearch--pyvsag-analyze-index"><a class="header" href="#index-analysis-analyzeindexbysearch--pyvsag-analyze-index">Index Analysis (<code>AnalyzeIndexBySearch</code> &amp; <code>pyvsag-analyze-index</code>)</a></h1>
 <p>VSAG ships an introspection capability for inspecting an index that has already been built or
 loaded, so you can diagnose recall regressions, quantization quality, graph health and search
-performance <strong>without</strong> rebuilding the index. This capability is exposed in two ways:</p>
+performance <strong>without</strong> rebuilding the index. It is exposed through:</p>
 <ul>
+<li>the pip-installed command line tool <code>pyvsag-analyze-index</code> (<strong>recommended</strong> for HGraph indexes;
+see <em>Command line (pip)</em> below);</li>
+<li>the Python API <code>Index.get_stats()</code> / <code>Index.analyze()</code> and the report builder <code>pyvsag.analyze</code>
+(see <em>Diagnosis Report</em> below);</li>
 <li>the C++ API <code>Index::AnalyzeIndexBySearch</code> (declared in <code>include/vsag/index.h</code>);</li>
-<li>the command-line diagnostic tool <code>analyze_index</code>, located under <code>tools/analyze_index/</code>.</li>
+<li>the C++ command line tool <code>analyze_index</code> under <code>tools/analyze_index/</code>, which is <strong>deprecated</strong>
+in favour of <code>pyvsag-analyze-index</code> for HGraph indexes and will be removed in a future release;
+until then it remains available for other index types. Its section is kept only to document the
+old flags and how they map to the pip CLI.</li>
 </ul>
+<h2 id="command-line-pip"><a class="header" href="#command-line-pip">Command line (pip)</a></h2>
+<p>The <code>pyvsag</code> wheel installs the <code>pyvsag-analyze-index</code> command. It loads a serialized index file,
+collects the static analysis (<code>Index.get_stats()</code>), optionally analyzes a query dataset
+(<code>Index.analyze()</code>), applies the diagnosis rules of <code>pyvsag.analyze</code>, and renders a
+self-contained report. It is the quickest way to turn an index file into a reviewable diagnosis,
+and it can also be started as <code>python -m pyvsag.analyze</code>.</p>
+<p>The command supports <strong>HGraph indexes only</strong>. An index of any other type is rejected before it is
+loaded: the command prints <code>pyvsag-analyze-index: only HGraph indexes are supported; ...</code> on
+stderr and exits with status <code>1</code>. The index is always loaded into memory, so an HGraph index that
+stores raw vectors in file-backed storage (<code>store_raw_vector</code> with a <code>raw_vector_io_type</code> such as
+<code>buffer_io</code> or <code>mmap_io</code>) next to FP32 base or reorder codes cannot be analyzed: in memory those raw
+vectors share the FP32 codes, which does not match the file, so loading fails with an error instead.</p>
+<pre><code class="language-bash">pip install pyvsag
+
+# Static analysis: structure and health of a built index, JSON on stdout.
+pyvsag-analyze-index -i index.bin &gt; report.json
+
+# Query analysis: recall, distance quality and latency.
+pyvsag-analyze-index -i index.bin \
+    --query_path queries.fvecs \
+    --search_parameter '{"hgraph": {"ef_search": 128}}' \
+    --topk 50 --format text
+
+# Reuse or generate ground truth and keep the report in a file.
+pyvsag-analyze-index -i index.bin --query_path queries.bin \
+    --groundtruth_path gt.bin --topk 10 --format markdown --output report.md
+pyvsag-analyze-index -i index.bin --query_path queries.bin \
+    --topk 10 --save_groundtruth_path gt.bin &gt; /dev/null
+
+# Explain why the reference neighbors were missed (HGraph only).
+pyvsag-analyze-index -i index.bin -qp query.bin \
+    --groundtruth_path gt.bin --missed_recall --missed_recall_max_details 10 \
+    --format markdown
+</code></pre>
+<h3 id="options"><a class="header" href="#options">Options</a></h3>
+<p>Every underscore spelling also accepts the dash spelling (<code>--index_path</code> and <code>--index-path</code> are
+the same option).</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Option</th><th>Alias</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--index_path</code></td><td><code>--index-path</code>, <code>-i</code></td><td><strong>Required.</strong> Path of the serialized HGraph index file.</td></tr>
+<tr><td><code>--build_parameter</code></td><td><code>--build-parameter</code>, <code>-bp</code></td><td>Build parameter JSON. Only needed for files whose footer does not record enough metadata to reopen them. File-backed storage it names is ignored; the index is loaded in memory.</td></tr>
+<tr><td><code>--query_path</code></td><td><code>--query-path</code>, <code>-qp</code></td><td>Query dataset path. Without it only the static analysis runs.</td></tr>
+<tr><td><code>--query_data_type</code></td><td><code>--query-data-type</code></td><td><code>auto</code> (default), <code>dense</code>, <code>npy</code>, <code>fvecs</code>, <code>bvecs</code> or <code>ivecs</code>. <code>auto</code> detects the layout and <code>dense</code> is the VSAG <code>(uint32 rows, uint32 dim, values...)</code> layout. <code>bvecs</code>/<code>ivecs</code> integers are converted to the index dtype when every value fits exactly (magnitude up to 2^24 for <code>float32</code>, 2^11 for <code>float16</code>, 2^8 for <code>bfloat16</code>, and [-128, 127] for <code>int8</code>).</td></tr>
+<tr><td><code>--base_path</code></td><td><code>--base-path</code></td><td>Base dataset of the query analysis: the exact reference vectors used to compute ground truth. It requires <code>--query_path</code>; without it the option is ignored with a warning on stderr.</td></tr>
+<tr><td><code>--groundtruth_path</code></td><td><code>--groundtruth-path</code></td><td>Existing ground truth file (<code>uint32 rows, uint32 k, int32 ids, float32 distances</code>). For HGraph it is checked before the analysis, with or without <code>--max_queries</code>: a missing or truncated file, too few rows, or fewer than <code>--topk</code> columns exits with status <code>1</code>.</td></tr>
+<tr><td><code>--save_groundtruth_path</code></td><td><code>--save-groundtruth-path</code></td><td>Writes the ground truth the analyzer generated to this path. The file is replaced only by a complete ground truth; if the analyzer does not write one, an existing file is left unchanged, the report still goes to stdout, and the command exits with status <code>1</code>. An existing destination must be a regular file; a symbolic link is replaced itself, never written through. Its directory is opened during argument validation, so renaming or replacing that directory with a link while the index loads cannot redirect the write; the ground truth is then not saved and the command exits with status <code>1</code>. Cannot be combined with <code>--groundtruth_path</code>.</td></tr>
+<tr><td><code>--search_parameter</code></td><td><code>--search-parameter</code>, <code>-sp</code></td><td>Search parameter JSON, for example <code>{"hgraph": {"ef_search": 128}}</code>; requires <code>--query_path</code>. Omitted means the binding’s default for the index type. Its <code>analyze</code> object must not set <code>base_path</code>, <code>groundtruth_path</code> or <code>save_groundtruth_path</code>; use the dedicated options, which validate those files.</td></tr>
+<tr><td><code>--topk</code></td><td><code>--top-k</code>, <code>-k</code></td><td>Neighbors kept per query (default <code>100</code>, the same as the C++ tool).</td></tr>
+<tr><td><code>--max_queries</code></td><td><code>--max-queries</code></td><td>Analyzes only the first N queries.</td></tr>
+<tr><td><code>--missed_recall</code></td><td><code>--missed-recall</code></td><td>Attributes the reference neighbors the search missed and adds a <strong>Missed recall</strong> section to the report. Requires <code>--query_path</code>; see <em>Missed-recall attribution</em> below.</td></tr>
+<tr><td><code>--missed_recall_max_queries</code></td><td><code>--missed-recall-max-queries</code></td><td>Attributes at most N of the analyzed queries (positive integer, default <code>100</code>). Requires <code>--missed_recall</code>.</td></tr>
+<tr><td><code>--missed_recall_max_details</code></td><td><code>--missed-recall-max-details</code></td><td>Keeps at most M sample misses in the report (non-negative integer, default <code>20</code>). Requires <code>--missed_recall</code>.</td></tr>
+<tr><td><code>--format</code></td><td></td><td><code>text</code>, <code>json</code>, <code>markdown</code> or <code>html</code> (default <code>json</code>).</td></tr>
+<tr><td><code>--output</code></td><td><code>-o</code></td><td>Writes the rendered report to this file instead of stdout. It must not name the same file (including through a symbolic or hard link) as <code>--save_groundtruth_path</code> or any input file; the same holds for <code>--save_groundtruth_path</code>. The check is repeated on the opened file just before the report is written, so a link changed during the analysis, an input renamed onto the output name while the analysis runs (the file is compared with the inputs recorded at validation as well as the current ones), or two names of one file on a case-insensitive filesystem exit with status <code>1</code> instead of overwriting an input or the saved ground truth. The saved ground truth is likewise not published over an input renamed onto its name.</td></tr>
+<tr><td><code>--quiet</code></td><td><code>-q</code></td><td>Turns the native VSAG logger off.</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>--groundtruth_path</code>, <code>--save_groundtruth_path</code>, <code>--search_parameter</code> and <code>--max_queries</code>
+require <code>--query_path</code>. <code>--base_path</code> also requires it: without <code>--query_path</code> the option is
+ignored with a warning on stderr, because it only feeds the search analysis.
+<code>--missed_recall</code> needs <code>--query_path</code>, and the two <code>--missed_recall_max_*</code> flags need
+<code>--missed_recall</code>. Note that <code>--max_queries</code> limits how many queries are analyzed at all, while
+<code>--missed_recall_max_queries</code> limits how many of those analyzed queries are attributed.</p>
+<p>Dense query datasets are decoded as float32 and converted to the index’s native representation,
+so <code>-qp</code> works for <code>float16</code> and <code>bfloat16</code> indexes as well.</p>
+<h3 id="output"><a class="header" href="#output">Output</a></h3>
+<p>The report formats are <code>text</code>, <code>json</code>, <code>markdown</code> and <code>html</code>; <code>json</code> is the default and is what
+tooling should consume. The JSON report contains the <code>index</code> information block, the normalized
+<code>analysis_meta</code> summary, the <code>reference</code> block, the rule <code>findings</code>, the raw <code>stats</code> and — for
+query analysis — the raw <code>analysis</code> block with fields such as <code>recall_query</code> and
+<code>time_cost_query</code>.</p>
+<p>The rendered report is the <strong>only</strong> content written to stdout. Native VSAG log output, including
+the start-up banner, goes to stderr, so <code>pyvsag-analyze-index -i index.bin | jq .</code> is safe;
+<code>--output</code> writes the report to a file and leaves stdout empty. Failures while loading, reading or
+analyzing print <code>pyvsag-analyze-index: &lt;message&gt;</code> on stderr and exit with status 1, without a
+traceback; invalid arguments exit with status 2.</p>
+<h3 id="truncating-queries"><a class="header" href="#truncating-queries">Truncating queries</a></h3>
+<p><code>--max_queries N</code> analyzes the first <code>N</code> queries only. A <code>--groundtruth_path</code> file is sliced to
+the same <code>N</code> rows automatically, so recall stays meaningful when the query dataset is larger than
+the sample you want to evaluate.</p>
 <h2 id="the-analyzeindexbysearch-api"><a class="header" href="#the-analyzeindexbysearch-api">The <code>AnalyzeIndexBySearch</code> API</a></h2>
 <pre><code class="language-cpp">// include/vsag/index.h
 virtual std::string
@@ -320,8 +412,14 @@ AnalyzeIndexBySearch(const SearchRequest&amp; request);
 <ul>
 <li><strong>Input</strong>: a <code>SearchRequest</code> (query dataset + <code>topk</code> + search parameter JSON).</li>
 <li><strong>Output</strong>: a JSON-formatted string containing dynamic, query-driven metrics.</li>
-<li><strong>Supported indexes</strong>: all factory-registered indexes: <code>HGraph</code>, <code>IVF</code>, <code>Pyramid</code>, <code>SINDI</code>,
-<code>SINDI_V2</code>, <code>SIMQ</code>, <code>BruteForce</code>, <code>WARP</code>, and <code>LazyHGraph</code>.</li>
+<li><strong>Supported indexes</strong>: every factory-registered index (for example <code>HGraph</code>, <code>Pyramid</code>, <code>SINDI</code>,
+<code>SIMQ</code>, <code>IVF</code>, <code>BruteForce</code>, <code>WARP</code>, <code>SINDI_V2</code>, <code>LazyHGraph</code>). All of them set
+<code>IndexFeature::SUPPORT_GET_STATS</code> and <code>IndexFeature::SUPPORT_ANALYZE_INDEX_BY_SEARCH</code>.
+<code>HGraph</code>, <code>Pyramid</code>, <code>SINDI</code>, and <code>SIMQ</code> provide a dedicated analyzer with index-specific
+metrics and <code>IVF</code> implements its own query analysis (quantization metrics); the remaining
+indexes fall back to the generic analyzer, which reports counts, <code>GetStats()</code> structure fields,
+search latency, and <code>_analysis.skipped</code> entries for metrics and <code>analyze</code> options it cannot
+compute.</li>
 </ul>
 <p>It is complementary to <code>Index::GetStats()</code>, which reports static structural properties of the
 index without needing query data. For graph-based indexes, additional graph-health details such
@@ -332,9 +430,10 @@ exposed through <code>GetStats()</code> rather than through <code>AnalyzeIndexBy
 <pre><code class="language-json">{
   "_analysis": {
     "schema_version": 1,
-    "index_type": "brute_force",
+    "index_type": "hgraph",
     "analysis_type": "search",
     "status": "partial",
+    "reference": "exact",
     "sample_count": 10,
     "topk": 10,
     "consistency": "weak_snapshot",
@@ -348,13 +447,43 @@ when all applicable metrics were computed, <code>partial</code> when individual 
 example, search analysis on an empty index). Invalid arguments and execution failures still throw.
 Specialized analyzers may report an unavailable root-level metric as an object containing a
 string <code>skipped_reason</code>; the common metadata layer mirrors that reason into
-<code>_analysis.skipped.&lt;metric&gt;</code>. Baseline analyzers write the same public representation directly to
-<code>_analysis.skipped</code>. Consumers should rely on <code>_analysis.skipped</code>, while <code>skipped_reason</code> remains
-an index-specific compatibility detail.</p>
-<p><code>BruteForce</code> and <code>WARP</code> provide exact-search baseline counts and latency. <code>SINDI_V2</code> and <code>SIMQ</code>
-provide baseline counts and query latency while index-specific quality metrics are reported as
-skipped. <code>LazyHGraph</code> delegates to its active BruteForce or HGraph backend and adds its current
-<code>phase</code> and <code>transition_threshold</code>; its reported <code>index_type</code> remains <code>lazy_hgraph</code>.</p>
+<code>_analysis.skipped.&lt;metric&gt;</code>. Indexes write skipping reasons for unsupported metrics and for
+unsupported <code>analyze</code> options directly to <code>_analysis.skipped</code>. Consumers should rely on
+<code>_analysis.skipped</code>, while <code>skipped_reason</code> remains an index-specific compatibility detail.</p>
+<p><code>_analysis.reference</code> states how the recall reference was obtained (see below). <code>HGraph</code> and
+<code>SINDI</code> compute recall against supplied, generated or indexed vectors, <code>Pyramid</code> computes
+path-scoped ground truth from its decodable codes, and <code>SIMQ</code> reports static cluster statistics
+without computing recall. The generic analyzer and <code>SIMQ</code> query analysis do not compute recall
+either, so they report latency (<code>time_cost_query</code>, <code>result_count</code>) with <code>reference</code> set to <code>none</code>.</p>
+<h3 id="recall-reference-_analysisreference"><a class="header" href="#recall-reference-_analysisreference">Recall reference (<code>_analysis.reference</code>)</a></h3>
+<p>Every payload that carries <code>_analysis</code> also carries <code>_analysis.reference</code>, which states how the
+recall reference was obtained:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Value</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>exact</code></td><td>Recall is measured against true nearest neighbors: supplied ground truth, supplied original base vectors, or lossless vectors stored in the index (raw fp32 / precise codes)</td></tr>
+<tr><td><code>approximate</code></td><td>Recall is measured against neighbors produced from lossy (quantized) codes stored in the index, so the reported recall can be optimistic</td></tr>
+<tr><td><code>none</code></td><td>No recall was computed, so there is no reference</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Index</th><th><code>reference</code></th></tr>
+</thead>
+<tbody>
+<tr><td><code>HGraph</code></td><td><code>exact</code> with <code>analyze.groundtruth_path</code>, with <code>analyze.base_path</code>, or when the index retains raw fp32 codes; <code>approximate</code> when ground truth is derived from quantized codes; <code>none</code> for an empty index or when no reference neighbor passes the filter</td></tr>
+<tr><td><code>Pyramid</code></td><td><code>exact</code> when the decodable codes are raw fp32, <code>approximate</code> otherwise; <code>none</code> when no recall was measured: sampling or search parameters are missing, no leaf graph is large enough to evaluate (<code>GetStats</code>), or no query has any reference neighbor in its path scope</td></tr>
+<tr><td><code>SINDI</code></td><td><code>exact</code> with <code>analyze.groundtruth_path</code>, with <code>analyze.base_path</code>, or when ground truth is generated from fp32 rerank vectors; <code>approximate</code> when it is generated from lossy (<code>fp16</code>/<code>dmq8</code>) rerank vectors; <code>none</code> when no sparse ground truth can be produced. <code>GetStats()</code> reports the reference of <code>recall_base</code> the same way</td></tr>
+<tr><td><code>SIMQ</code></td><td><code>none</code>, because SIMQ never computes recall; query analysis still reports latency for a single query</td></tr>
+<tr><td><code>IVF</code> and other indexes</td><td><code>none</code>, because their analysis does not compute recall</td></tr>
+</tbody>
+</table>
+</div>
 <p>Analysis is synchronous and intended for offline diagnostics. It can scan substantial parts of an
 index and specialized analyzers may compute exact ground truth. Analysis never changes search or
 serialization configuration and is safe with concurrent read-only search. Unless an index offers a
@@ -454,7 +583,7 @@ SINDI <code>base_path</code> through the analyze parameters or the command-line 
 <tr><th>Metric</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>recall_query</code></td><td>Recall on the supplied query set against true nearest neighbors</td></tr>
+<tr><td><code>recall_query</code></td><td>Recall on the supplied query set against the recall reference described by <code>_analysis.reference</code> (filtered when the request carries a filter)</td></tr>
 <tr><td><code>avg_distance_query</code></td><td>Average distance between query vectors and retrieved neighbors</td></tr>
 <tr><td><code>time_cost_query</code></td><td>Average per-query latency in milliseconds</td></tr>
 <tr><td><code>quantization_bias_ratio_query</code></td><td>Quantization bias observed during query search</td></tr>
@@ -516,19 +645,325 @@ needs the query and index postings.</p>
 <tbody>
 <tr><td><code>HGraph</code></td><td><code>quantization_bias_ratio_query</code></td><td>Quantization bias observed during search</td></tr>
 <tr><td><code>HGraph</code></td><td><code>quantization_inversion_count_rate_query</code></td><td>Quantization-induced ordering errors during search</td></tr>
-<tr><td><code>IVF</code></td><td><code>quantization_bias_ratio</code></td><td>Quantization bias observed during search (only when <code>use_reorder_</code> is enabled)</td></tr>
-<tr><td><code>IVF</code></td><td><code>quantization_inversion_count_rate</code></td><td>Quantization-induced ordering errors during search (only when <code>use_reorder_</code> is enabled)</td></tr>
+<tr><td><code>IVF</code></td><td><code>quantization_bias_ratio</code></td><td>Quantization bias observed during search (only when <code>use_reorder_</code> is enabled; otherwise, or for an empty index, the field holds a <code>skipped_reason</code>)</td></tr>
+<tr><td><code>IVF</code></td><td><code>quantization_inversion_count_rate</code></td><td>Quantization-induced ordering errors during search (only when <code>use_reorder_</code> is enabled; otherwise, or for an empty index, the field holds a <code>skipped_reason</code>)</td></tr>
 <tr><td><code>Pyramid</code></td><td><code>quantization_error_query</code></td><td>Quantization distance error during search (only when reorder is enabled)</td></tr>
 <tr><td><code>Pyramid</code></td><td><code>quantization_inversion_ratio_query</code></td><td>Quantization-induced ordering inversions during search (only when reorder is enabled)</td></tr>
 </tbody>
 </table>
 </div>
+<h3 id="the-analyze-parameters"><a class="header" href="#the-analyze-parameters">The <code>analyze</code> parameters</a></h3>
+<p><code>AnalyzeIndexBySearch</code> reads an optional <code>analyze</code> object from the request parameter string:</p>
+<pre><code class="language-json">{
+  "hgraph": { "ef_search": 128 },
+  "analyze": {
+    "base_path": "/data/base.f32",
+    "groundtruth_path": "/data/base.gt",
+    "save_groundtruth_path": "/data/out.gt"
+  }
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Option</th><th>File layout</th><th>Effect</th></tr>
+</thead>
+<tbody>
+<tr><td><code>base_path</code></td><td>dense: <code>uint32 rows, uint32 dim, float32 rows*dim</code>; sparse: CSR <code>int64 rows, int64 cols, int64 nnz, int64 indptr[rows+1], int32 indices[nnz], float32 values[nnz]</code></td><td>Original base vectors used to compute an exact recall reference. <code>rows</code> must equal the index element count and <code>dim</code> the index dimension.</td></tr>
+<tr><td><code>groundtruth_path</code></td><td><code>uint32 rows, uint32 dim, int32 ids[rows*dim], float32 distances[rows*dim]</code> (the <code>.dev.gt</code> layout)</td><td>Reuses a precomputed ground truth instead of computing one. <code>rows</code> must equal the number of query vectors.</td></tr>
+<tr><td><code>save_groundtruth_path</code></td><td>same as <code>groundtruth_path</code></td><td>Persists the ground truth the analyzer generated. A supplied ground truth is never rewritten. <code>HGraph</code> always writes at least <code>topk</code> columns and pads short rows with id <code>-1</code>, so the file can be loaded back as <code>groundtruth_path</code> for the same <code>topk</code>; ids that are not live labels, including the <code>-1</code> padding, are ignored when loading. If rows need padding and <code>-1</code> is a live label in the index, the file is not written and a warning is logged.</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>HGraph</code> (dense files) and <code>SINDI</code> (CSR files) honour all three options. <code>Pyramid</code>, <code>SIMQ</code>, and
+<code>IVF</code> cannot consume input files: they record <code>_analysis.skipped.&lt;option&gt;</code> with a reason of the
+form <code>&lt;index&gt; analysis does not use &lt;option&gt;</code>. The generic analyzer used by the remaining index
+types records <code>"generic analyzer does not use analyze input files"</code> for every requested option.
+Skipped options turn the analysis <code>status</code> into <code>partial</code>, or leave it <code>not_applicable</code> when no
+metric can be computed at all. An unreadable or malformed <code>base_path</code> makes the analysis throw for
+both <code>HGraph</code> and <code>SINDI</code>. An unreadable or malformed <code>groundtruth_path</code> also makes <code>HGraph</code> throw,
+whereas <code>SINDI</code> logs a warning and skips the recall metrics. <code>SINDI</code> only warns when
+<code>save_groundtruth_path</code> cannot be written.
+The loaders accept trailing bytes after a complete payload but reject files that are shorter than
+their header claims, before allocating the declared size. A non-string value for one of these
+options is rejected with <code>INVALID_ARGUMENT</code> instead of being ignored.</p>
+<p><code>HGraph</code> query analysis also honours <code>SearchRequest::filter_</code> (with <code>enable_filter_ = true</code>): the
+reference applies the same filter the search builds, so it honours
+<code>hgraph.use_extra_info_filter</code> (the filter then checks each vector’s extra info instead of its
+label) and excludes removed vectors. Recall is therefore measured against the filtered reference,
+for both auto-generated and supplied ground truth.</p>
 <p>For static structure and health information, including degree distributions, entry-point
 analysis, and Pyramid subindex quality, use the <code>GetStats()</code> JSON.</p>
-<h2 id="the-analyze_index-tool"><a class="header" href="#the-analyze_index-tool">The <code>analyze_index</code> Tool</a></h2>
+<h3 id="missed-recall-attribution-analyzemissed_recall"><a class="header" href="#missed-recall-attribution-analyzemissed_recall">Missed-recall attribution (<code>analyze.missed_recall</code>)</a></h3>
+<p>Missed-recall attribution answers a single question for each reference neighbor that a search did
+<strong>not</strong> return: <em>why was this neighbor missed?</em> For every sampled query the analyzer replays the
+same search with search reasoning enabled and classifies each missing reference neighbor from the
+recorded reasoning evidence (visited or not, when it was visited, and how it left the candidate
+pool).</p>
+<p>The feature is opt-in and analysis-only:</p>
+<ul>
+<li>It is disabled by default. While disabled, nothing is recorded and no <code>missed_recall</code> key is
+emitted, so existing analysis output is unchanged.</li>
+<li>It only runs inside <code>AnalyzeIndexBySearch</code>. Normal <code>KnnSearch</code> behavior, latency, and result
+quality are unaffected.</li>
+<li>It is implemented for <code>HGraph</code> only.</li>
+<li>It runs two <strong>single-query</strong> HGraph searches per analyzed query: the reasoning replay, and one
+pool probe that reproduces the candidate pool of that replay with reorder disabled and the result
+size raised to the pool width. The cost grows roughly linearly with <code>max_queries</code> and is about
+twice that of a plain replay. Attribution is a sampling-based diagnosis; analyze a representative
+subset of queries rather than an entire workload.</li>
+</ul>
+<h4 id="enabling-attribution"><a class="header" href="#enabling-attribution">Enabling attribution</a></h4>
+<p><code>missed_recall</code> is a nested object inside the <code>analyze</code> object of the search parameters:</p>
+<pre><code class="language-json">{
+  "hgraph": { "ef_search": 100 },
+  "analyze": {
+    "missed_recall": { "enable": true, "max_queries": 100, "max_details": 20 }
+  }
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>enable</code></td><td>boolean</td><td><code>false</code></td><td>Turns attribution on. While <code>false</code>, no attribution runs and no <code>missed_recall</code> key is emitted.</td></tr>
+<tr><td><code>max_queries</code></td><td>positive integer</td><td><code>100</code></td><td>Number of sampled queries, in query sample order, whose misses are attributed.</td></tr>
+<tr><td><code>max_details</code></td><td>non-negative integer</td><td><code>20</code></td><td>Total cap on the number of <code>samples</code> entries in the output.</td></tr>
+</tbody>
+</table>
+</div>
+<p>A wrong value type, a non-positive <code>max_queries</code>, or a negative <code>max_details</code> is rejected with
+<code>INVALID_ARGUMENT</code> naming the offending field.</p>
+<h4 id="output-schema"><a class="header" href="#output-schema">Output schema</a></h4>
+<p>Attribution results are reported under the <code>missed_recall</code> root key of the analysis JSON:</p>
+<pre><code class="language-json">{
+  "missed_recall": {
+    "reference": { "type": "exact", "source": "groundtruth" },
+    "queries_analyzed": 100,
+    "expected_total": 1000,
+    "missed_total": 87,
+    "excluded": { "removed": 12, "filtered_out": 0 },
+    "summary": {
+      "never_reached":           { "count": 51, "ratio": 0.586 },
+      "evicted_from_candidates": { "count": 22, "ratio": 0.253 },
+      "lost_in_reorder":         { "count": 9,  "ratio": 0.103 },
+      "topk_cut":                { "count": 4,  "ratio": 0.046 },
+      "unknown":                 { "count": 1,  "ratio": 0.011 }
+    },
+    "quantization": {
+      "evaluated": false,
+      "contributor_count": 0,
+      "reason": "the index does not keep lossless precise vectors"
+    },
+    "samples": [
+      {
+        "query_index": 3,
+        "label": 42,
+        "cause": "lost_in_reorder",
+        "true_distance": 0.8125,
+        "quantized_distance": 0.814,
+        "visited": true,
+        "visited_at_hop": 2
+      }
+    ]
+  }
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>reference.type</code> / <code>reference.source</code></td><td>How the reference neighbors were obtained: <code>exact</code> or <code>approximate</code>, from <code>groundtruth</code>, <code>base</code>, or the vectors stored in the <code>index</code>. It matches <code>_analysis.reference</code>.</td></tr>
+<tr><td><code>queries_analyzed</code></td><td>Number of queries actually attributed.</td></tr>
+<tr><td><code>expected_total</code></td><td>Eligible reference neighbors over the analyzed queries, i.e. the denominator of recall for those queries.</td></tr>
+<tr><td><code>missed_total</code></td><td>Eligible reference neighbors that the search did not return.</td></tr>
+<tr><td><code>excluded.removed</code></td><td>Reference labels that are absent from the index or deleted. Not counted as misses.</td></tr>
+<tr><td><code>excluded.filtered_out</code></td><td>Reference labels that the request filter rejected. Not counted as misses.</td></tr>
+<tr><td><code>summary.&lt;cause&gt;.count</code> / <code>.ratio</code></td><td>Misses per cause, and the share of <code>missed_total</code>. All five causes are always present; <code>ratio</code> is <code>0</code> when <code>missed_total</code> is <code>0</code>.</td></tr>
+<tr><td><code>quantization</code></td><td>Quantization contribution. See below.</td></tr>
+<tr><td><code>samples[]</code></td><td>Up to <code>max_details</code> individual misses with <code>query_index</code>, <code>label</code>, <code>cause</code>, <code>true_distance</code>, <code>quantized_distance</code>, <code>visited</code>, and <code>visited_at_hop</code>. <code>true_distance</code> is the reference distance and is omitted when <code>reference.type</code> is <code>approximate</code>, because only the quantized distance is known. <code>quantization_contributor</code> is added per sample only when <code>quantization.evaluated</code> is <code>true</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<h4 id="causes"><a class="header" href="#causes">Causes</a></h4>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Cause</th><th>Meaning</th><th>Typical action</th></tr>
+</thead>
+<tbody>
+<tr><td><code>never_reached</code></td><td>The neighbor was never visited by the bottom-layer graph traversal.</td><td>Increase <code>ef_search</code>; check graph connectivity (<code>connect_components</code>, <code>maximal_component_size</code>, <code>proximity_recall_neighbor</code>) and the entry point quality.</td></tr>
+<tr><td><code>evicted_from_candidates</code></td><td>The neighbor was visited, but it is not in the final candidate pool: it was pushed out of the pool, or it was rejected because the pool was already full.</td><td>Increase <code>ef_search</code> so the candidate pool is larger.</td></tr>
+<tr><td><code>lost_in_reorder</code></td><td>The neighbor is in the final candidate pool, and reorder ranked it out of the result.</td><td>Enlarge the reorder candidate pool, or use more precise codes for the precise stage.</td></tr>
+<tr><td><code>topk_cut</code></td><td>The neighbor is in the final candidate pool, no reorder ran, and the search codes ranked it below the result cut.</td><td>Enable reorder, or use a finer quantizer for the search codes.</td></tr>
+<tr><td><code>unknown</code></td><td>No evidence explains the miss: the reasoning report is unavailable, the route does not record its events, or the pool probe did not reproduce the candidate pool of the reasoning search.</td><td>Inspect the corresponding <code>samples</code> entries and the raw reasoning trace.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Causes are read from the <strong>final candidate pool</strong> of the bottom-layer search rather than from
+eviction flags, because the search can also drop a candidate without recording an eviction: it never
+admits a neighbor whose distance does not beat a full pool, and the reorder stage drops candidates it
+does not push into its own bounded heap. The analyzer therefore runs one additional single-query
+search per attributed query with the same parameters, filter and distance threshold, but with reorder
+disabled and the requested result size raised to the bottom-layer candidate-pool width
+(<code>max(ef_search, topk)</code> of the analyzed search). With reorder disabled that search returns exactly
+the pre-reorder candidate pool the analyzed search worked from, so a missed neighbor is classified as
+<code>evicted_from_candidates</code> when it is absent from the pool, and as <code>lost_in_reorder</code> or <code>topk_cut</code>
+when it is present. When the labels the reasoning search returned are not all inside that pool, the
+query’s misses are reported as <code>unknown</code>. Attribution is also reported as <code>unknown</code> for routes whose
+pool the probe cannot reproduce: fused RaBitQ layouts, parallel search, duplicate-capable indexes,
+the conjugate graph, a distance threshold, distance early stop, and the MCI, hybrid or brute-force
+routes.</p>
+<p>Only reference neighbors that exist, are not removed, and are accepted by the request filter can be
+misses. Removed and filtered-out targets are reported in <code>excluded</code> and are not counted in
+<code>expected_total</code>, <code>missed_total</code>, or any cause bucket. Excluded targets are counted from the
+reference rows before they are cut to <code>topk</code>, so the buckets describe reference neighbors the search
+was actually expected to return.</p>
+<h4 id="quantization-contribution"><a class="header" href="#quantization-contribution">Quantization contribution</a></h4>
+<p><code>quantization</code> reports whether quantization ordering could explain any of the misses:</p>
+<ul>
+<li>It is evaluated only when the recall reference is <code>exact</code> <em>and</em> the index keeps lossless precise
+vectors separately from its search codes (for example, with reorder enabled). In that case
+<code>evaluated</code> is <code>true</code> and each sample carries a <code>quantization_contributor</code> flag.</li>
+<li>Otherwise <code>evaluated</code> is <code>false</code>, <code>contributor_count</code> is <code>0</code>, and <code>reason</code> states why, for example
+because the reference is approximate or because no lossless precise vectors are available.
+<code>quantization_contributor</code> is then omitted from <code>samples</code>.</li>
+<li>Quantization is <strong>never</strong> reported as a primary cause. The five cause buckets always name the
+structural reason the neighbor was lost; the quantizer flag only marks misses whose ordering could
+additionally be explained by quantization.</li>
+<li>Unreachability is never inferred. A neighbor that was not visited is reported as
+<code>never_reached</code>; the analyzer does not claim it cannot be reached.</li>
+</ul>
+<h4 id="behavior-for-other-indexes"><a class="header" href="#behavior-for-other-indexes">Behavior for other indexes</a></h4>
+<p>Attribution is implemented for <code>HGraph</code> only. Requesting it on another index writes
+<code>_analysis.skipped.missed_recall</code> with the reason
+<code>"missed-recall attribution is only implemented for HGraph"</code> and does not affect the other metrics,
+which are still computed normally.</p>
+<h4 id="from-python-indexanalyze"><a class="header" href="#from-python-indexanalyze">From Python (<code>Index.analyze</code>)</a></h4>
+<p><code>pyvsag</code> exposes the same option as the <code>missed_recall</code> keyword argument of <code>Index.analyze</code>, so
+attribution does not have to be spelled out inside the search parameter JSON:</p>
+<pre><code class="language-python">report = index.analyze(
+    queries, 10, {"hgraph": {"ef_search": 100}},
+    groundtruth=ground_truth,
+    missed_recall=True,
+)
+print(report["missed_recall"]["summary"])
+</code></pre>
+<ul>
+<li><code>missed_recall=True</code> enables attribution with the defaults (<code>max_queries=100</code>,
+<code>max_details=20</code>); the default <code>None</code> (or <code>False</code>) leaves it off.</li>
+<li>A mapping enables it with caps, for example <code>missed_recall={"max_queries": 50, "max_details": 10}</code>.
+Only the <code>enable</code>, <code>max_queries</code> and <code>max_details</code> keys are accepted: an unknown key raises
+<code>ValueError</code>, a value of the wrong type raises <code>TypeError</code>, and an out-of-range count
+(<code>max_queries &lt; 1</code>, <code>max_details &lt; 0</code>) raises <code>ValueError</code>.</li>
+<li>Passing <code>missed_recall</code> together with <code>parameters</code> that already contain
+<code>analyze.missed_recall</code> raises <code>ValueError</code>.</li>
+<li>The result dictionary gains the <code>missed_recall</code> root key described above.</li>
+</ul>
+<p>The full Python diagnosis layer is described in <a href="../guide/pyvsag.html#diagnosis">pyvsag</a>.</p>
+<h4 id="from-the-command-line"><a class="header" href="#from-the-command-line">From the command line</a></h4>
+<p><code>pyvsag-analyze-index</code> turns the same option into flags:</p>
+<pre><code class="language-bash">pyvsag-analyze-index -i index.bin -qp query.bin \
+    --groundtruth_path gt.bin \
+    --missed_recall --missed_recall_max_details 10 --format markdown
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Flag</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--missed_recall</code></td><td>Runs attribution and adds the <strong>Missed recall</strong> section to the report. Requires <code>--query_path</code>.</td></tr>
+<tr><td><code>--missed_recall_max_queries N</code></td><td>Attributes at most <code>N</code> of the analyzed queries (positive integer, default <code>100</code>). Requires <code>--missed_recall</code>.</td></tr>
+<tr><td><code>--missed_recall_max_details M</code></td><td>Keeps at most <code>M</code> sample misses in the report (non-negative integer, default <code>20</code>). Requires <code>--missed_recall</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The dash spellings (<code>--missed-recall</code>, <code>--missed-recall-max-queries</code>,
+<code>--missed-recall-max-details</code>) are equivalent. <code>--max_queries</code> still limits how many queries are
+analyzed at all; <code>--missed_recall_max_queries</code> limits how many of those analyzed queries are
+attributed, which is the relevant cost knob because attribution replays one single-query search
+per attributed query.</p>
+<h4 id="in-the-diagnosis-report"><a class="header" href="#in-the-diagnosis-report">In the diagnosis report</a></h4>
+<p>When attribution ran, every rendered format (<code>text</code>, <code>json</code>, <code>markdown</code>, <code>html</code>) contains a
+<strong>Missed recall</strong> section:</p>
+<ul>
+<li>the reference the misses were measured against — <code>exact</code> or <code>approximate</code>, with a warning when
+the reference is approximate;</li>
+<li>the totals <code>queries_analyzed</code>, <code>expected_total</code> and <code>missed_total</code>, plus the <code>excluded</code>
+<code>removed</code> / <code>filtered_out</code> counts;</li>
+<li>the five causes ranked by their share of <code>missed_total</code>;</li>
+<li>the quantization result — whether it was evaluated, how many misses it could explain, and the
+reason when it was not evaluated;</li>
+<li>a samples table with up to <code>max_details</code> individual misses.</li>
+</ul>
+<p>The JSON report carries the same data under the <code>missed_recall</code> key. When a report is assembled by
+hand with <code>build_report</code>, pass the block through its <code>missed_recall</code> argument; the CLI fills it in
+automatically.</p>
+<p>The health checks add a <code>missed-recall-&lt;cause&gt;</code> finding when a single cause dominates the misses:
+its share of <code>missed_total</code> must reach <code>missed_recall_dominant_share</code>, and at least
+<code>missed_recall_min_misses</code> misses must have been observed. The <em>Rules</em> table under
+<em>Diagnosis Report</em> below lists the condition and the recommendation of each rule. When the
+reference is approximate the severity drops one step and the detail adds a caveat.</p>
+<p>The advice follows the cause semantics: because <code>quantization.evaluated</code> is only <code>true</code> when HGraph
+already keeps a lossless precise copy and reorders, the <code>evicted_from_candidates</code> recommendation
+never asks for reorder — it adds <em>use finer search codes</em> only when the analyzer flagged quantization
+contributors. <code>topk_cut</code> is the opposite case: it is attributed only when no reorder stage ran, so
+its recommendation asks for a precise reorder stage or finer search codes, except when
+<code>quantization.reason</code> is <code>the search codes are lossless</code>, where the misses are genuine near-ties at
+the cut and raising <code>topk</code> is the advice.</p>
+<h2 id="the-analyze_index-tool-deprecated"><a class="header" href="#the-analyze_index-tool-deprecated">The <code>analyze_index</code> Tool (deprecated)</a></h2>
+<blockquote>
+<p><strong>Deprecated:</strong> the C++ <code>analyze_index</code> executable is deprecated and will be removed in a future
+release. Use the pip-installed <code>pyvsag-analyze-index</code> command instead
+(<code>pip install pyvsag &amp;&amp; pyvsag-analyze-index --help</code>). <code>pyvsag-analyze-index</code> supports HGraph
+indexes only; until it is removed, the deprecated C++ <code>analyze_index</code> tool remains available for
+other index types. For HGraph indexes it reads the same index files, applies the same analyzers
+and additionally produces the diagnosis report. The rest of this section documents the old flags
+and their <code>pyvsag-analyze-index</code> equivalents for migration only.</p>
+</blockquote>
 <p><code>analyze_index</code> is the user-facing wrapper around the analyzer APIs. It loads a serialized VSAG
 index from disk, prints its metadata and <code>GetStats()</code> output, and (optionally) runs
 <code>AnalyzeIndexBySearch</code> against a query file.</p>
+<h3 id="migrating-to-pyvsag-analyze-index"><a class="header" href="#migrating-to-pyvsag-analyze-index">Migrating to <code>pyvsag-analyze-index</code></a></h3>
+<p>The pip CLI supports HGraph indexes only; for other index types the C++ tool remains available
+(deprecated) until its removal. For HGraph indexes the pip CLI accepts the same option names as the
+C++ tool, so most command lines only need the executable replaced:</p>
+<pre><code class="language-bash"># before
+./build-release/tools/analyze_index/analyze_index \
+    --index_path my_index.hgraph --query_path q.bin --topk 50
+
+# after
+pyvsag-analyze-index -i my_index.hgraph --query_path q.bin --topk 50 --format json
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th><code>analyze_index</code></th><th><code>pyvsag-analyze-index</code></th><th>Notes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--index_path</code> / <code>-i</code></td><td><code>--index_path</code> / <code>-i</code></td><td>Same meaning; the pip CLI also accepts the <code>--index-path</code> spelling of every underscore option.</td></tr>
+<tr><td><code>--build_parameter</code> / <code>-bp</code></td><td><code>--build_parameter</code> / <code>-bp</code></td><td>Same meaning; only needed for files whose footer does not record enough metadata.</td></tr>
+<tr><td><code>--query_path</code> / <code>-qp</code></td><td><code>--query_path</code> / <code>-qp</code></td><td>Same meaning; without it only the static analysis runs.</td></tr>
+<tr><td><code>--query_data_type</code></td><td><code>--query_data_type</code></td><td>The pip CLI accepts <code>auto</code>, <code>dense</code>, <code>npy</code>, <code>fvecs</code>, <code>bvecs</code> and <code>ivecs</code>, and detects the layout by default (<code>auto</code>). The C++ <code>sparse</code> value has no equivalent: the pip CLI reads dense query datasets only.</td></tr>
+<tr><td><code>--base_path</code></td><td><code>--base_path</code></td><td>Base dataset of the query analysis (ground-truth generation); requires <code>--query_path</code> and is ignored with a warning on stderr without it.</td></tr>
+<tr><td><code>--groundtruth_path</code></td><td><code>--groundtruth_path</code></td><td>Same meaning; the pip CLI slices it together with <code>--max_queries</code>.</td></tr>
+<tr><td><code>--save_groundtruth_path</code></td><td><code>--save_groundtruth_path</code></td><td>Same meaning.</td></tr>
+<tr><td><code>--search_parameter</code> / <code>-sp</code></td><td><code>--search_parameter</code> / <code>-sp</code></td><td>Same meaning.</td></tr>
+<tr><td><code>--topk</code> / <code>-k</code></td><td><code>--topk</code> / <code>-k</code></td><td>Both default to <code>100</code>.</td></tr>
+<tr><td>—</td><td><code>--max_queries</code></td><td>New in the pip CLI: analyze only the first N queries.</td></tr>
+<tr><td>—</td><td><code>--format</code>, <code>--output</code>, <code>--quiet</code></td><td>New in the pip CLI: report format (<code>json</code> by default, also <code>text</code>, <code>markdown</code> and <code>html</code>), report file and native logger switch.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The C++ tool prints log lines to stdout that carry the index metadata, the <code>GetStats()</code> JSON and —
+with <code>--query_path</code> — the <code>Search Analyze: { ... }</code> JSON. <code>pyvsag-analyze-index</code> prints a single structured report
+instead: use <code>--format json</code> (the default) and read the same data from its <code>stats</code> and <code>analysis</code>
+fields, which carry the raw JSON produced by <code>GetStats()</code> and <code>AnalyzeIndexBySearch</code>.</p>
 <h3 id="building"><a class="header" href="#building">Building</a></h3>
 <p>Tools are not built by default — enable them explicitly:</p>
 <pre><code class="language-bash"># via the project Makefile
@@ -547,9 +982,9 @@ cmake --build build-release -j
 </thead>
 <tbody>
 <tr><td><code>--index_path</code></td><td><code>-i</code></td><td><strong>Yes</strong></td><td>Path to the serialized VSAG index file.</td></tr>
-<tr><td><code>--build_parameter</code></td><td><code>-bp</code></td><td>No</td><td>Build parameters (JSON) used when reloading the index. Defaults to the parameters embedded in the index file.</td></tr>
+<tr><td><code>--build_parameter</code></td><td><code>-bp</code></td><td>No</td><td>Build parameters (JSON) that override what is embedded in the index file. Only needed for files whose footer does not record enough to reopen them.</td></tr>
 <tr><td><code>--query_path</code></td><td><code>-qp</code></td><td>No</td><td>Binary query vector dataset path. This is not Pyramid hierarchy-path metadata. If omitted, only static analysis is performed.</td></tr>
-<tr><td><code>--query_data_type</code></td><td></td><td>No</td><td>Query dataset type: <code>auto</code>, <code>dense</code>, or <code>sparse</code>. <code>auto</code> uses sparse loading for SINDI.</td></tr>
+<tr><td><code>--query_data_type</code></td><td></td><td>No</td><td>Query dataset type: <code>auto</code>, <code>dense</code>, or <code>sparse</code>. <code>auto</code> uses sparse loading for SINDI, SINDI_V2 and any index built with <code>dtype: sparse</code>. Query analysis is not yet supported for SINDI/SINDI_V2 indexes over float16/bfloat16 values; the tool reports an error instead of producing wrong scores.</td></tr>
 <tr><td><code>--base_path</code></td><td></td><td>No</td><td>Optional sparse CSR base dataset for SINDI analysis and ground-truth generation.</td></tr>
 <tr><td><code>--groundtruth_path</code></td><td></td><td>No</td><td>Optional SINDI <code>.dev.gt</code> ground-truth file. If present, it is reused.</td></tr>
 <tr><td><code>--save_groundtruth_path</code></td><td></td><td>No</td><td>Optional path for saving generated SINDI ground truth.</td></tr>
@@ -579,15 +1014,173 @@ ground truth from the original sparse base vectors and can save it through <code
 <p>Reports the index name, dimension, data type, metric, build parameters, and <code>GetStats()</code> JSON.</p>
 <p><strong>2. Static + dynamic analysis</strong></p>
 <pre><code class="language-bash">./build-release/tools/analyze_index/analyze_index \
-    --index_path /path/to/my_index.ivf \
+    --index_path /path/to/my_index.hgraph \
     --query_path /path/to/queries.bin \
-    --search_parameter '{"ivf":{"scan_buckets_count":16}}' \
+    --search_parameter '{"hgraph":{"ef_search":128}}' \
     --topk 50
 </code></pre>
 <p>In addition to the static section, prints a <code>Search Analyze: { ... }</code> JSON block produced by
 <code>AnalyzeIndexBySearch</code>.</p>
-<p>When a serialized index only embeds <code>index_param</code>, <code>analyze_index</code> can still reload it without
-<code>--build_parameter</code>; missing metadata fields are filled with analyzer defaults where possible.</p>
+<p>Index files written by this release record the full metadata needed to reopen them — the
+dimension, the metric, the data type (including float32/float16/bfloat16 values of sparse indexes),
+the extra-info size and the index parameters — so <code>analyze_index</code> reopens HGraph, IVF, Pyramid,
+SINDI, SINDI_V2 and BruteForce/WARP files <strong>without</strong> <code>--build_parameter</code>. The tool rebuilds the
+index through the same parameter form the file stores (the internal index parameters), which is
+what makes the override unnecessary. Storage that the index kept outside memory (for example
+<code>buffer_io</code> or <code>mmap_io</code> with a file path) is reopened in memory, so the tool never opens or
+overwrites the backing files of the process that wrote the index.</p>
+<p>Files whose metadata is incomplete are refused without <code>--build_parameter</code>, because guessing can
+silently load the wrong data. This covers files written by older releases whose footers only embed
+<code>index_param</code> (no dimension, metric, data type or extra-info size), SINDI/SINDI_V2 files written
+before the data type was recorded (their values may be float16/bfloat16), and SINDI files with
+extra info (SINDI does not serialize the extra-info block). Pass the build parameters that created
+such an index; the tool then loads it through <code>--build_parameter</code> exactly as before.</p>
+<p>While loading, the tool also logs the VSAG version that wrote the file (<code>index vsag version</code>), read
+from the footer’s <code>_version</code> record; files written by older releases do not carry it and log
+<code>unknown</code>.</p>
+<h2 id="diagnosis-report-pyvsaganalyze"><a class="header" href="#diagnosis-report-pyvsaganalyze">Diagnosis Report (<code>pyvsag.analyze</code>)</a></h2>
+<p>The analyzers above return raw JSON. <code>pyvsag.analyze</code> turns that JSON into a self-contained,
+reviewable diagnosis report: a normalised <code>_analysis</code> summary, the raw inputs, and the findings
+produced by a fixed registry of health rules. The registry is versioned by
+<code>RULES_VERSION</code> (importable from <code>pyvsag.analyze</code>) — currently <code>RULES_VERSION = 2</code> — which is
+bumped whenever a rule is added, removed, re-scoped to other index types or given a different
+default threshold.</p>
+<h3 id="building-and-rendering-a-report"><a class="header" href="#building-and-rendering-a-report">Building and rendering a report</a></h3>
+<pre><code class="language-python">from pyvsag.analyze import build_report, render_report
+
+stats = open("stats.json").read()             # Index::GetStats() JSON (string or dict)
+analysis = open("analysis.json").read()       # optional: Index::AnalyzeIndexBySearch() JSON
+report = build_report(
+    stats=stats,
+    analysis=analysis,                        # optional
+    index={"index_name": "hgraph", "dim": 128},  # optional descriptive metadata
+    missed_recall=None,                       # optional missed-recall block
+    thresholds=None,                          # optional rule thresholds, see below
+)
+
+print(render_report(report, "text"))          # text | markdown | html | json
+</code></pre>
+<ul>
+<li><code>stats</code> and <code>analysis</code> are the dictionaries (or JSON strings) returned by <code>Index::GetStats()</code> and
+<code>Index::AnalyzeIndexBySearch</code>. The <code>_analysis</code> block embedded in the stats dictionary is used
+first and the analysis block overlays it, so <code>build_report(stats=stats)</code> on its own still selects
+the index-specific rules.</li>
+<li><code>index</code> adds summary rows (index name, dimension, data type, metric, element count, VSAG version)
+and is the last-resort source of the index type when no <code>_analysis.index_type</code> exists.</li>
+<li><code>missed_recall</code> is an optional block describing missed neighbours. The report’s reference type
+comes from its <code>reference.type</code> first, then from the <code>_analysis.reference</code> the analyzer records
+(<code>exact</code>, <code>approximate</code> or <code>none</code>), drives the <code>approximate-reference</code> rule. The block is rendered as the <strong>Missed recall</strong> section
+of every format (see <em>Missed-recall attribution</em> above).</li>
+<li><code>stats</code>, <code>analysis</code>, <code>missed_recall</code> and <code>index</code> may also be JSON text; text that is not a JSON
+object raises <code>ValueError</code>.</li>
+<li><code>render_report(report, fmt)</code> accepts four format names:</li>
+</ul>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Format</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>text</code></td><td>Plain ASCII report for terminals and logs; lines are wrapped to at most 96 columns.</td></tr>
+<tr><td><code>markdown</code></td><td>Markdown tables, suitable for pull-request comments and wiki pages.</td></tr>
+<tr><td><code>html</code></td><td>Single self-contained HTML document with inline CSS and no external assets.</td></tr>
+<tr><td><code>json</code></td><td>The <code>Report.to_dict()</code> structure, JSON encoded.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Rendering is deterministic — it never reads the clock, never uses random ordering and never emits
+absolute paths — so two reports of the same input render byte-identically. Besides
+<code>render_report</code>, the module exposes <code>Report.to_dict()</code> / <code>Report.from_dict()</code> (a JSON round-trip),
+<code>report.findings</code>, <code>report.sorted_findings()</code> (severity first, then code) and
+<code>report.summary_counts()</code>.</p>
+<h3 id="rules"><a class="header" href="#rules">Rules</a></h3>
+<p>Every check lives in the rule registry (<code>pyvsag.analyze.rules.RULES</code>). Rules are defensive: a
+missing, non-numeric or non-finite metric simply means the rule does not fire. The rules cover
+HGraph indexes: the index-specific rules apply only to <code>hgraph</code>, and the generic rules read the
+metric keys HGraph emits.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Code</th><th>Applies to</th><th>What it checks</th><th>Stat keys read</th><th>Default threshold(s)</th><th>Severity</th><th>Recommendation summary</th></tr>
+</thead>
+<tbody>
+<tr><td><code>empty-index</code></td><td>all</td><td>The index holds no measurable element, so no metric can be evaluated</td><td><code>total_count</code>; without it, any known metric key or a numeric search-analysis metric marks the index as populated</td><td>—</td><td>info</td><td>Build the index before diagnosing it.</td></tr>
+<tr><td><code>hgraph-components</code></td><td><code>hgraph</code></td><td>The proximity graph is split into several components, or the largest component does not cover the reachable slots</td><td><code>connect_components</code>, <code>maximal_component_size</code>, <code>total_count</code>, <code>deleted_count</code>, <code>duplicate_ratio</code></td><td><code>min_max_component_ratio</code> = 0.99</td><td>warning</td><td>Rebuild the index, or raise <code>max_degree</code> so the graph stays connected.</td></tr>
+<tr><td><code>isolated-nodes</code></td><td><code>hgraph</code></td><td>Too many nodes have out-degree 0</td><td><code>out_degree_distribution</code>, <code>total_count</code></td><td><code>isolated_degree_ratio_warning</code> = 0.05</td><td>warning</td><td>Rebuild; check the graph degree and the insertion order.</td></tr>
+<tr><td><code>low-average-degree</code></td><td><code>hgraph</code></td><td>The average node degree is too low</td><td><code>average_degree</code></td><td><code>average_degree_warning</code> = 4.0</td><td>warning</td><td>Raise <code>max_degree</code> (or <code>base_degree</code>) and rebuild.</td></tr>
+<tr><td><code>low-recall-base</code></td><td>all</td><td>Recall measured on the base data is low</td><td><code>recall_base</code> (stats)</td><td><code>low_recall_warning</code> = 0.90, <code>low_recall_critical</code> = 0.70</td><td>critical below 0.70, warning up to 0.90</td><td>Raise <code>ef_search</code> or the graph degree, and check the quantization parameters.</td></tr>
+<tr><td><code>low-recall-query</code></td><td>all</td><td>Recall measured on the query sample is low</td><td><code>recall_query</code> (stats or analysis)</td><td><code>low_recall_warning</code> = 0.90</td><td>warning</td><td>Raise <code>ef_search</code>, or analyze more queries.</td></tr>
+<tr><td><code>quantization-bias</code></td><td>all</td><td>Quantized distances drift away from the exact distances</td><td><code>quantization_bias_ratio</code> (stats), <code>quantization_bias_ratio_query</code> (analysis)</td><td><code>quantization_bias_warning</code> = 0.10</td><td>warning</td><td>Enable reorder, or use a finer quantizer such as <code>sq8</code>/<code>fp32</code>.</td></tr>
+<tr><td><code>quantization-inversion</code></td><td>all</td><td>Quantization inverts the ranking of neighbour pairs</td><td><code>quantization_inversion_count_rate</code> (stats), <code>quantization_inversion_count_rate_query</code> (analysis)</td><td><code>quantization_inversion_warning</code> = 0.05</td><td>warning</td><td>Enable reorder, or use a finer quantizer.</td></tr>
+<tr><td><code>deleted-ratio</code></td><td>all</td><td>Too many deleted slots remain in the index</td><td><code>deleted_count</code>, <code>total_count</code> (no finding without <code>total_count</code>)</td><td><code>deleted_ratio_warning</code> = 0.20</td><td>warning</td><td>Rebuild the index or run a compaction.</td></tr>
+<tr><td><code>duplicate-ratio</code></td><td><code>hgraph</code></td><td>Many duplicate vectors</td><td><code>duplicate_ratio</code></td><td><code>duplicate_ratio_info</code> = 0.10</td><td>info</td><td>Deduplicate the base data if the duplicates are not intentional.</td></tr>
+<tr><td><code>skipped-analysis:&lt;key&gt;</code></td><td>all</td><td>One finding per entry of <code>_analysis.skipped</code></td><td><code>_analysis.skipped</code></td><td>—</td><td>info</td><td>Re-run the analysis with the inputs that <code>&lt;key&gt;</code> requires.</td></tr>
+<tr><td><code>approximate-reference</code></td><td>all</td><td>Recall was measured against approximate instead of exact reference results</td><td><code>missed_recall.reference.type</code>, else <code>_analysis.reference</code></td><td>—</td><td>info</td><td>Provide brute-force ground truth.</td></tr>
+<tr><td><code>missed-recall-never-reached</code></td><td><code>hgraph</code></td><td>Most missed reference neighbors were never visited by the graph search</td><td><code>missed_recall.summary.never_reached</code>, <code>missed_recall.missed_total</code></td><td><code>missed_recall_dominant_share</code> = 0.30, <code>missed_recall_min_misses</code> = 10</td><td>warning</td><td>Raise <code>ef_search</code>; check connectivity and the entry point, or rebuild with a higher <code>max_degree</code>.</td></tr>
+<tr><td><code>missed-recall-evicted-from-candidates</code></td><td><code>hgraph</code></td><td>Most missed neighbors were visited but the ef_search-sized candidate pool did not keep them</td><td><code>missed_recall.summary.evicted_from_candidates</code>, <code>missed_recall.missed_total</code></td><td><code>missed_recall_dominant_share</code> = 0.30, <code>missed_recall_min_misses</code> = 10</td><td>warning</td><td>Raise <code>ef_search</code>; when quantization contributed, use finer search codes (<code>sq8</code>, or <code>fp32</code> as <code>base_quantization_type</code>) — never enable reorder, which that mode already uses.</td></tr>
+<tr><td><code>missed-recall-lost-in-reorder</code></td><td><code>hgraph</code></td><td>Most missed neighbors reached the reorder stage but were ranked out of the top-k</td><td><code>missed_recall.summary.lost_in_reorder</code>, <code>missed_recall.missed_total</code></td><td><code>missed_recall_dominant_share</code> = 0.30, <code>missed_recall_min_misses</code> = 10</td><td>warning</td><td>Raise the reorder pool (reorder candidate count or <code>ef_search</code>), or use more precise reorder codes (<code>fp32</code> as <code>precise_quantization_type</code>).</td></tr>
+<tr><td><code>missed-recall-topk-cut</code></td><td><code>hgraph</code></td><td>Most missed neighbors reached the candidate pool but ranked just outside the top-k by the search distance, with no reorder step re-ranking them</td><td><code>missed_recall.summary.topk_cut</code>, <code>missed_recall.missed_total</code></td><td><code>missed_recall_dominant_share</code> = 0.30, <code>missed_recall_min_misses</code> = 10</td><td>warning</td><td>Enable precise reorder (<code>use_reorder</code> with a finer <code>precise_quantization_type</code>) or use finer search codes; when <code>quantization.reason</code> is <code>the search codes are lossless</code>, the misses are genuine near-ties and raising <code>topk</code> is the advice.</td></tr>
+<tr><td><code>missed-recall-unknown</code></td><td><code>hgraph</code></td><td>Most missed neighbors have no recorded explanation</td><td><code>missed_recall.summary.unknown</code>, <code>missed_recall.missed_total</code></td><td><code>missed_recall_dominant_share</code> = 0.30, <code>missed_recall_min_misses</code> = 10</td><td>info</td><td>Inspect the matching <code>missed_recall.samples</code>; some search routes are not fully attributable.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Notes:</p>
+<ul>
+<li><code>low-recall-base</code> is declared <code>critical</code>; it is reported as <code>warning</code> inside the band
+<code>low_recall_critical &lt;= recall_base &lt; low_recall_warning</code>.</li>
+<li><code>all</code> means every index type that reports the key; rules whose keys are not emitted by an index
+stay silent for it. The rules are scoped to HGraph indexes, the only index type the pyvsag
+diagnosis tool accepts.</li>
+<li>Steps that an analyzer puts into <code>_analysis.skipped</code> are surfaced as <em>not evaluated</em>: they are
+listed in the <strong>Not evaluated</strong> section of the text, Markdown and HTML renderers (all renderer
+headings are English), and each one also produces an <code>info</code> finding
+<code>skipped-analysis:&lt;key&gt;</code>. The report never guesses a metric the analyzer explicitly skipped.</li>
+<li>The <code>missed-recall-*</code> rules read the <code>missed_recall</code> block instead of the statistics. One fires
+per cause whose share of <code>missed_total</code> reaches <code>missed_recall_dominant_share</code>, and only once at
+least <code>missed_recall_min_misses</code> misses were observed, so small samples stay silent. When the
+reference is <code>approximate</code>, the severity drops one step (<code>warning</code> → <code>info</code>) and the detail says
+the shares are relative to an approximate reference.</li>
+<li><code>missed-recall-evicted-from-candidates</code> adds <em>use finer search codes</em> only when
+<code>missed_recall.quantization.evaluated</code> is <code>true</code> and <code>contributor_count</code> is greater than zero; it
+never asks for reorder, because that evaluated mode already reorders. <code>missed-recall-topk-cut</code>
+takes no quantization-contributor branch (the two cannot co-occur): it asks for a precise reorder
+stage, or — when <code>quantization.reason</code> is <code>the search codes are lossless</code> — for a larger <code>topk</code>,
+because the misses are then genuine near-ties at the cut.</li>
+</ul>
+<h3 id="thresholds"><a class="header" href="#thresholds">Thresholds</a></h3>
+<p><code>build_report(thresholds=...)</code> accepts either a mapping of threshold names to values or an already
+built <code>Thresholds</code> instance; a mapping may override only some names.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Threshold</th><th>Default</th><th>Consumed by</th></tr>
+</thead>
+<tbody>
+<tr><td><code>low_recall_warning</code></td><td>0.90</td><td><code>low-recall-base</code>, <code>low-recall-query</code></td></tr>
+<tr><td><code>low_recall_critical</code></td><td>0.70</td><td><code>low-recall-base</code> (severity switch)</td></tr>
+<tr><td><code>quantization_bias_warning</code></td><td>0.10</td><td><code>quantization-bias</code></td></tr>
+<tr><td><code>quantization_inversion_warning</code></td><td>0.05</td><td><code>quantization-inversion</code></td></tr>
+<tr><td><code>deleted_ratio_warning</code></td><td>0.20</td><td><code>deleted-ratio</code></td></tr>
+<tr><td><code>duplicate_ratio_info</code></td><td>0.10</td><td><code>duplicate-ratio</code></td></tr>
+<tr><td><code>average_degree_warning</code></td><td>4.0</td><td><code>low-average-degree</code></td></tr>
+<tr><td><code>isolated_degree_ratio_warning</code></td><td>0.05</td><td><code>isolated-nodes</code></td></tr>
+<tr><td><code>min_max_component_ratio</code></td><td>0.99</td><td><code>hgraph-components</code></td></tr>
+<tr><td><code>missed_recall_dominant_share</code></td><td>0.30</td><td><code>missed-recall-*</code></td></tr>
+<tr><td><code>missed_recall_min_misses</code></td><td>10</td><td><code>missed-recall-*</code></td></tr>
+</tbody>
+</table>
+</div>
+<pre><code class="language-python">from pyvsag.analyze import Thresholds, build_report, render_report
+
+report = build_report(stats=stats, thresholds={"low_recall_warning": 0.95})
+# equivalent, with every other threshold left at its default:
+report = build_report(stats=stats, thresholds=Thresholds(low_recall_warning=0.95))
+
+print(render_report(report, "json"))
+</code></pre>
+<p>An unknown threshold name raises <code>ValueError</code> listing the valid names, and a non-numeric or
+non-finite value raises <code>TypeError</code> / <code>ValueError</code>, so a typo cannot silently fall back to a
+default.</p>
 <h2 id="typical-use-cases"><a class="header" href="#typical-use-cases">Typical Use Cases</a></h2>
 <ul>
 <li><strong>Recall regression triage</strong>: confirm whether a drop is caused by quantization
@@ -606,6 +1199,7 @@ for indexes whose parameters are not embedded in the file.</li>
 <li>API: <code>Index::AnalyzeIndexBySearch</code> in <code>include/vsag/index.h</code></li>
 <li>Implementations: <code>src/analyzer/{analyzer,hgraph_analyzer,pyramid_analyzer}.h</code></li>
 <li>Tool source: <code>tools/analyze_index/</code></li>
+<li>Python report helpers: <code>python/pyvsag/analyze/</code> (<code>report.py</code>, <code>rules.py</code>, <code>render.py</code>)</li>
 <li>Local tool entry point: <code>tools/analyze_index/README.md</code></li>
 </ul>
 

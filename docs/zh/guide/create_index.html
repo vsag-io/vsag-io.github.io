@@ -165,10 +165,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3c8ce5c5.js";
+            window.path_to_searchindex_js = "../searchindex-7aa6370b.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-35b608f1.js"></script>
+        <script src="../toc-d0f6b44e.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -360,6 +360,57 @@ auto index = vsag::Factory::CreateIndex("sindi_v2", params).value();
 <li><code>dim</code>：向量维度，必须与后续写入的数据一致。</li>
 </ul>
 <p>索引特有参数以嵌套对象形式提供，例如 HGraph 在构建期使用 <code>index_param</code> 子对象（<code>hgraph</code> 保留给 <code>ef_search</code> 等查询期参数）。</p>
+<h2 id="可选的延迟构建lazy"><a class="header" href="#可选的延迟构建lazy">可选的延迟构建（Lazy）</a></h2>
+<p>在 <code>hgraph</code> 或 <code>ivf</code> 上启用顶层 <code>lazy</code> 特性，可先使用穷举检索的 BruteForce
+索引，在集合增长后同步构建目标索引。目标索引的构建参数仍放在 <code>index_param</code> 中，例如：</p>
+<pre><code class="language-json">{
+    "dim": 128,
+    "dtype": "float32",
+    "metric_type": "l2",
+    "lazy": {"enabled": true, "transition_threshold": 1000},
+    "index_param": {"base_quantization_type": "fp32", "max_degree": 32}
+}
+</code></pre>
+<p>将上述 JSON 传给 <code>Factory::CreateIndex("hgraph", params)</code>。阈值必须为正整数，默认
+<code>1000</code>。省略 <code>lazy</code> 或设置 <code>enabled: false</code> 时使用普通索引。不支持的目标索引及未知
+lazy 参数会被拒绝。</p>
+<ul>
+<li><code>Build</code> 时低于阈值保持 flat，达到阈值直接构建目标索引。<code>Add</code> 根据 flat 存活向量数
+触发单向转换。若转换失败，已经成功写入 flat 的数据仍然存在，后续 <code>Add</code> 可重试。
+转换期间会暂时同时持有两个索引及回放数据。</li>
+<li>两阶段均使用目标索引的查询参数子对象（<code>hgraph</code> 或 <code>ivf</code>）；即使集合较小，也应传入
+合法的目标查询参数。仅支持单条查询，支持 ID 过滤。不支持 iterator/session、批量查询、
+<code>UpdateId</code> 及流式（streaming）序列化接口。</li>
+<li>HGraph 支持稠密 <code>float32</code>、<code>fp16</code>、<code>bf16</code> 输入，配置 extra info 时支持其过滤；
+不支持属性过滤、融合 RaBitQ、增量 PIPNN 和 MCI。仅允许独立的内存 I/O。
+通用 Lazy HGraph 不支持 <code>use_old_serial_format=true</code> 或 <code>ignore_reorder=true</code>，
+以免序列化或克隆时丢失原始向量或精排编码。
+通用 Lazy 拒绝快照配置无法保留的 <code>graph_type="odescent"</code> 和 <code>build_by_base=true</code>。
+使用 RaBitQ 基础编码时，必须设置 <code>store_raw_vector=true</code> 或使用精排编码重排，
+才能在晋升后继续 <code>Add</code>。仅用基础编码重排不满足此条件。
+范围查询和原始向量读取取决于具体配置，调用前请使用 <code>CheckFeature</code> 检查。</li>
+<li>IVF 限定为 FP32 输入及 FP32 基础量化，普通 IVF CPU K-means 分区，每向量一个桶，
+不支持残差编码、重排、属性、extra info 和桶内图。阈值和训练样本数均不得小于桶数。
+不支持删除及向量更新，不得启用 <code>disable_bucket_scan</code>。</li>
+<li>通用 Lazy 的 KNN 和范围查询在两个阶段都仅接受一条查询，参数不能为空，须提供
+<code>hgraph.ef_search</code> 或 <code>ivf.scan_buckets_count</code>。不要依赖旧版平坦阶段的默认参数或批量行为。
+KNN 的 <code>k</code> 必须为正。平坦阶段的 IVF 会校验参数，但执行全量扫描，仅 <code>ivf.parallelism</code>
+控制扫描并行度，选桶、重排和超时参数不限制扫描。</li>
+<li>通用 HGraph 的能力在晋升前后保持一致。范围查询要求基础编码为 FP32、FP16、BF16、
+SQ8-local 或 SQ4-local。读取原始向量要求 float32 输入、FP32 基础编码和非余弦度量。
+余弦回放所保留的模长不意味着可读取原始向量。<code>GetIndexType()</code> 表示目标类型而非当前阶段，
+请使用 <code>CheckFeature</code> 检查操作支持情况。</li>
+<li>Lazy 使用独立的序列化格式，校验目标类型、阶段及配置。反序列化时使用相同的 lazy
+目标和配置；不能与普通目标索引的文件互换。</li>
+</ul>
+<p>旧版 <a href="../indexes/lazy_hgraph.html"><code>lazy_hgraph</code></a> 入口保留原有嵌套参数、索引身份及序列化格式，
+不得与顶层 <code>lazy</code> 参数混用。
+已有 v1 文件须通过 <code>lazy_hgraph</code> 加载，不能用开启 <code>lazy</code> 的 <code>hgraph</code> 直接读取。
+迁移时，请用原始向量和 ID 按新配置重新构建索引，再序列化新索引。重新保存旧索引仍会写出 v1 格式。</p>
+<p>两个入口中，触发阈值的 <code>Add</code> 都会同步构建目标索引。构建期间，查询、写入及序列化均需等待。
+序列化也会在生成快照期间独占索引，请勿在写入回调中再次访问同一索引。</p>
+<p>通用 lazy HGraph 晋升后，若仍有标记删除的记录，<code>Serialize</code> 和 <code>Clone</code> 会返回
+<code>UNSUPPORTED_INDEX_OPERATION</code>，因为原生格式不保存这些删除标记。请用有效数据重建后再保存。</p>
 <h2 id="示例创建-hgraph-索引"><a class="header" href="#示例创建-hgraph-索引">示例：创建 HGraph 索引</a></h2>
 <pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 

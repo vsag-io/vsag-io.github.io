@@ -165,10 +165,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-0c911255.js";
+            window.path_to_searchindex_js = "../searchindex-2e6a753e.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-587ddf82.js"></script>
+        <script src="../toc-00662e8e.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -312,8 +312,10 @@ vector storage. It is not a standalone index type: create the index as <code>hgr
 small fraction of vectors. HGraph chooses between normal graph traversal and the MCI
 companion by comparing <code>Filter::ValidRatio()</code> with a threshold.</p>
 <h2 id="build-configuration"><a class="header" href="#build-configuration">Build Configuration</a></h2>
-<p>MCI build parameters are flat fields in <code>index_param</code>. The companion is enabled when
-<code>use_mci</code> is true or when any MCI build parameter is present. The <code>mci_knng_source</code>
+<p>MCI build parameters are flat fields in <code>index_param</code>. Set <code>use_mci</code> to true or specify
+an MCI build parameter to enable the companion. If <code>mci_clique_retirement_interval</code> is
+the only MCI option, a positive value enables MCI. With zero or the field omitted,
+HGraph uses its ordinary graph. The <code>mci_knng_source</code>
 parameter selects whether clique construction derives its KNN graph from the completed
 HGraph bottom graph or builds a dedicated ODescent graph:</p>
 <pre><code class="language-json">{
@@ -354,7 +356,7 @@ preserves the seed under the clique-size cap, and counts only stored memberships
 </div>
 <h3 id="incremental-maintenance-parameters"><a class="header" href="#incremental-maintenance-parameters">Incremental Maintenance Parameters</a></h3>
 <p>These parameters also belong in <code>index_param</code>. They control ADD and survivor repair after deletion.
-Repair shares ADD’s existing-clique join and new-clique construction routines; it does not
+Repair shares multi-row ADD’s existing-clique join and new-clique construction routines; it does not
 reinsert the existing vector into HGraph.</p>
 <p>Degree is the size of the deduplicated union of other live members of all effective cliques
 covering the current point. It is neither HGraph out-degree nor the point’s clique-membership count.
@@ -390,11 +392,12 @@ can exceed the target.</p>
 <tr><th>Parameter</th><th>Default and range</th><th>Meaning</th></tr>
 </thead>
 <tbody>
+<tr><td><code>mci_clique_retirement_interval</code></td><td>Nonnegative integer, default <code>0</code> (off).</td><td>Check for redundant whole cliques after a single-row Add brings the physical row count to a multiple of the interval.</td></tr>
 <tr><td><code>mci_incremental_join_ratio_threshold</code></td><td>Default <code>0.6</code>; range <code>[0, 1]</code>.</td><td>Overlap threshold for joining an existing clique: the number of its live members present in the point’s KNN candidates, divided by its live member count. For a 10-member clique with 6 members in the candidates, the ratio is <code>0.6</code>: threshold <code>0.6</code> qualifies, whereas <code>0.7</code> does not. The clique must also have room and add new neighbors. This ratio does not revalidate distance constraints against every member. Lowering the threshold relaxes joining; raising it is stricter and may leave more degree deficits for new-clique construction. Compare <code>0.5 / 0.6 / 0.7</code> while measuring recall, ADD time, and total memberships.</td></tr>
 <tr><td><code>mci_incremental_degree_min</code></td><td>Default <code>50</code>; positive integer.</td><td>Floor in the degree-target formula, still capped at <code>N-1</code>. At <code>N=10000, mcs=200</code>, the default target is <code>50</code>; setting the floor to <code>70</code> makes the target <code>70</code>. At <code>N≈3m, mcs=200</code>, both floors produce target <code>100</code>. If many points have low degree, try a higher floor and verify recall; a lower floor can reduce maintenance needed to reach the target but may reduce search connectivity. First check whether the floor actually determines the target.</td></tr>
 <tr><td><code>mci_incremental_degree_n_divisor</code></td><td>Default <code>10000</code>; positive integer.</td><td>Controls the size-dependent term <code>N / divisor</code>. At <code>N=800000, mcs=200, degree_min=50</code>, the default target is <code>80</code>. Changing the divisor to <code>20000</code> makes this term <code>40</code>, so the floor sets the final target to <code>50</code>. A smaller divisor raises the size-dependent term; a larger divisor lowers it. Use it to adjust how the target grows with the dataset, noting that the floor or MCS term can make a change ineffective.</td></tr>
 <tr><td><code>mci_incremental_degree_mcs_divisor</code></td><td>Default <code>2</code>; positive integer.</td><td>Controls <code>mcs / divisor</code>, which is combined with the size-dependent term before applying the floor. At <code>N≈3m, mcs=200, degree_min=50</code>, divisor <code>2</code> gives target <code>100</code>; divisor <code>4</code> gives target <code>50</code>. A smaller divisor can raise the target and a larger one can lower it, subject to the other terms. This parameter does not change the number of KNN candidates; change <code>mci_mcs</code> to change that candidate budget.</td></tr>
-<tr><td><code>mci_incremental_clique_max</code></td><td>Default <code>50</code>; integer at least <code>2</code>.</td><td>Caps both newly constructed incremental cliques and the size after appending to an existing clique. With cap <code>50</code>, a 49-member clique can grow to 50, but a 50-member clique cannot accept another point. Full-build cliques already at size 50 therefore cannot be appended to under the defaults. New cliques can be smaller than the cap. Raising it allows some formerly full cliques to grow and permits larger new cliques; lowering it may require more cliques to fill the degree deficit. Evaluate it together with <code>mci_clique_max</code>, total memberships, and query cost.</td></tr>
+<tr><td><code>mci_incremental_clique_max</code></td><td>Default <code>50</code>, integer at least <code>2</code>.</td><td>With retirement enabled, single-row Add uses this as the initial clique threshold and may expand a clique beyond it. For multi-row Add, deletion repair and the default single-row path it caps both new cliques and joins. At the default cap, a 49-member clique can grow to 50.</td></tr>
 <tr><td><code>mci_delete_clique_size_threshold</code></td><td>Default <code>30</code>; positive integer.</td><td>Retire a clique affected by the deletion batch only if its remaining live member count after the entire batch is strictly below the threshold: 29 is retired, 30 is retained by default. Retirement removes the clique and its memberships, not surviving vectors; unrelated small cliques are not scanned for retirement. This is not a construction size cap. A higher threshold expands retirement and may increase repair cost and structural change; a lower threshold retains more small cliques. Start at <code>30</code> and adjust in steps of <code>10</code>, comparing retired cliques, repair counts, deletion time, and recall rather than assuming higher is better. If a construction size cap is below this threshold, every affected clique of that size is retired; evaluate the settings together.</td></tr>
 <tr><td><code>mci_delete_node_mct_threshold</code></td><td>Default <code>3</code>; positive integer.</td><td>Selects surviving members of retired cliques whose projected effective clique count is strictly below the threshold. Counts exclude all cliques retiring in the batch, and repair candidates are deduplicated. By default, projected counts 0, 1, and 2 qualify; 3 does not. This counts cliques, not unique neighbors. Raising the threshold expands the candidate set; lowering it narrows the set. Value <code>1</code> selects only candidates projected to lose all clique coverage. Compare <code>3 → 4 → 5 → 6</code> for repair cost and query quality. Coverage is checked again before repair, so selection does not guarantee creation of a new clique.</td></tr>
 </tbody>
@@ -522,7 +525,8 @@ redundant, not as an approximation. <code>GetStatistics()</code> reports the beh
 </div>
 <p>Node-deletion and clique-retirement markers are separate. Flush merges delta into CSR,
 preserves vector inner IDs, and may renumber cliques. FORCE_REMOVE also moves vector inner IDs.</p>
-<p>Shared ADD/repair pipeline:</p>
+<p>The default Add path, multi-row Add and deletion repair share the following steps. Enabling
+whole-clique retirement selects a separate local clique builder for single-row Add.</p>
 <ol>
 <li>Insert an ADD batch into HGraph, then maintain the successful points: each chunk is planned
 in parallel and merged in inner-ID order by a single thread, and every row still follows the
@@ -560,11 +564,10 @@ candidate generation; FP32 findings do not establish RaBitQ behavior.</p>
 </tbody>
 </table>
 </div>
-<p>Add and MARK_REMOVE share a 100-successful-vector counter: Add checks per point; deletion checks
-after the complete batch is projected and repaired. Failed inserts and duplicate/missing removals
-do not count. A successful compaction, full rebuild, load, or FORCE_REMOVE end-of-batch compaction
-resets the counter. Allocation failure during automatic maintenance retains delta and retries on
-the next successful mutation. Delta remains searchable and serializable below the threshold.</p>
+<p>By default, Add and MARK_REMOVE share a counter for every 100 successful vector mutations.
+A serial Add checks per point and a parallel batch checks after a chunk merges. MARK_REMOVE
+checks after repairing the batch. With a positive retirement interval, a single-row Add uses
+its own checkpoints. Incremental changes remain searchable before compaction.</p>
 <p>MCI mutations share a serialization mutex. Physical moves and final shrinking hold exclusive
 force-remove protection. Repair releases that lock so internal HGraph queries can acquire read
 locks; MCI is unpublished and external searches may fall back to HGraph. Queries are not
@@ -612,6 +615,7 @@ enables reverse edges, and rejects incompatible deduplication, duplicate-group, 
 <tr><td><code>mci_clique_max</code></td><td style="text-align: right">50</td><td><code>--mci-clique-max</code>; full-build clique cap</td></tr>
 <tr><td><code>mci_alpha</code></td><td style="text-align: right">1.2</td><td><code>--mci-alpha</code>; expansion coefficient</td></tr>
 <tr><td><code>mci_incremental_join_ratio_threshold</code></td><td style="text-align: right">0.6</td><td><code>--mci-incremental-join-ratio-threshold</code>; [0,1]</td></tr>
+<tr><td><code>mci_clique_retirement_interval</code></td><td style="text-align: right">0</td><td>Physical row interval for whole-clique retirement after single-row Add</td></tr>
 <tr><td><code>mci_incremental_degree_min</code></td><td style="text-align: right">50</td><td>Positive degree-target floor; serialized with the index</td></tr>
 <tr><td><code>mci_incremental_degree_n_divisor</code></td><td style="text-align: right">10000</td><td>Positive live-count divisor for the degree target</td></tr>
 <tr><td><code>mci_incremental_degree_mcs_divisor</code></td><td style="text-align: right">2</td><td>Positive MCS divisor for the degree target</td></tr>
@@ -672,30 +676,83 @@ Compaction is automatic, including at the end of FORCE_REMOVE; it does not seria
 Remove accepts external labels, not inner slots; do not retain internal node/clique IDs across compaction.
 See <code>examples/cpp/324_feature_hgraph_mci_companion.cpp</code> for Dataset and Filter construction.</p>
 <h2 id="add-delete-serialize-and-stats"><a class="header" href="#add-delete-serialize-and-stats">Add, Delete, Serialize, and Stats</a></h2>
-<p>When MCI is enabled by the flat build parameters, <code>HGraph::Add()</code> first inserts the HGraph
-batch, then updates the MCI companion for the successfully inserted rows. It first tries to join
-suitable existing cliques, then creates incremental cliques if the unique neighbor degree is still
-too low.</p>
-<p>That update works in chunks. Inside a chunk the candidate KNN, the clique JOIN proposals and the
+<p><code>HGraph::Add()</code> first inserts the HGraph batch, then updates MCI for the successfully inserted
+rows. The default path tries to join existing cliques before creating more to meet the degree target.</p>
+<p>Parallel batch Add works in chunks. Inside a chunk the candidate KNN, the clique JOIN proposals and the
 local clique construction of every row are planned in parallel against one frozen read view, and a
 single thread then merges the plans in inner-ID order and applies them. Per-row coverage and the
 degree target do not depend on the planning order, but the candidate KNN comes from concurrent
 graph search, so as in the full parallel build the resulting clique structure may depend on the
 thread count and on scheduling.</p>
-<p>Prefer <code>Build()</code> for the initial index, followed by incremental additions. Add on an empty
-index can trigger construction, but many tiny Adds are not recommended as a replacement
-for bulk Build.</p>
-<p>When ADD needs a new clique, it shares the local graph, maximal-clique enumeration and selection
+<p>Prefer <code>Build()</code> when the initial data is available in bulk. To ingest a stream from an empty
+index, create the HGraph and call <code>Add()</code> with a one-row dataset for each vector.</p>
+<p>When the default ADD path needs a new clique, it shares the local graph, maximal-clique enumeration and selection
 core with full <code>BuildMCICliques</code>. The incremental size cap determines the local size threshold;
 it no longer accepts two members as the alpha-expansion stopping criterion. JOIN and construction
 use the degree target defined by the incremental maintenance parameters above, stopping when
 the target is reached, candidates are exhausted, or construction stalls.
 High-alpha fallback may still emit smaller cliques.</p>
+<h3 id="whole-clique-retirement-on-single-row-add"><a class="header" href="#whole-clique-retirement-on-single-row-add">Whole-clique retirement on single-row Add</a></h3>
+<p>Set <code>index_param.mci_clique_retirement_interval</code> to a positive integer to enable this mode.
+For a single-row Add, MCI builds an initial clique around the new point, then extends it over
+the full local candidate pool at the same distance radius until it is locally maximal.
+<code>mci_incremental_clique_max</code> is the initial threshold in this mode. The final clique can be larger.
+For IP, if the nearest candidate has zero similarity, the strict seed radius moves one float
+above distance 1. This admits ties at zero similarity while excluding negative similarities.</p>
+<p>For in-memory FP32 squared L2, a single insertion can reuse the HGraph candidates
+before edge pruning when <code>ef_construction &gt;= mci_mcs</code>, duplicate tracking and storage
+deduplication are disabled, and the index uses no precise reorder. Bottom-only insertions
+start this search at the graph entry point. MCI takes the closest distinct live predecessors,
+breaking distance ties by inner ID. If fewer than <code>min(mci_mcs, previous_row_count)</code> qualify,
+MCI runs its own neighbor search. The same local maximality rule applies to both paths.</p>
+<p>A retirement pass checks live cliques from oldest to newest using their memberships, independently
+of query filters. A clique qualifies as large when its live size exceeds the current adaptive
+degree target. For example, at a target of 50, a 51-member clique gives each member 50 distinct
+neighbors. Each point that had a large clique keeps at least one. A point without one keeps all
+its memberships. A clique can retire only if every member still meets its rule after removal.</p>
+<p>Set the interval to <code>1</code> to retire eligible cliques before each single-row <code>Add()</code> returns.
+MCI keeps a count of live large cliques for each point. With a fixed degree target, it updates
+the counts of affected members and checks new or affected cliques in creation order. If
+<code>L(v)</code> is this count, a small clique can retire when every member has <code>L(v) &gt;= 1</code>. A large
+clique requires <code>L(v) &gt;= 2</code> for every member because retiring it removes one qualifying
+membership. Only increases from 0 to 1 or 1 to 2 can make an unchanged old clique newly
+eligible. MCI finds these old cliques through the affected points’ reverse memberships.
+A retired clique immediately disappears from both lookup directions. Surviving cliques keep all their
+members and the local maximality established at construction.</p>
+<p>At interval <code>1</code>, the first check after a load or a change in the adaptive degree target
+rebuilds the counts. Once at least 4,096 clique slots
+are retired and they occupy at least half the slots, the triggering Add synchronously rebuilds
+both CSR maps. This can cause a latency spike. If allocation for this compaction fails, the
+Add and logical retirements remain visible. Each subsequent incremental pass rechecks the
+threshold. Retired slots can remain allocated while the index is idle. <code>Serialize()</code> and
+<code>SetImmutable()</code> flush pending single-row changes even below the threshold.</p>
+<p>For an interval <code>N &gt; 1</code>, a single-row Add triggers a full retirement pass when the physical
+row count reaches a multiple of <code>N</code>. MARK_REMOVE keeps its slots, so consecutive single-row
+appends still reach the next multiple. FORCE_REMOVE can reduce the count, and a batch can
+cross a multiple. Mixed workloads therefore have no guarantee of a pass every <code>N</code> calls.
+Compaction triggered by multi-row Add or MARK_REMOVE merges pending changes without a
+retirement pass. If single-row changes are still pending, <code>Serialize()</code> and <code>SetImmutable()</code>
+run a full retirement pass.</p>
+<p>For either interval, the public <code>Serialize()</code> and <code>SetImmutable()</code> calls must finish flushing
+pending single-row changes before writing the snapshot or freezing the index. If that flush
+runs out of memory, the call returns <code>NO_ENOUGH_MEMORY</code>. The index stays mutable and keeps
+the pending work. Retry the call after memory becomes available.</p>
+<p>Measure recall and throughput at the intended selectivity, including during ingestion for
+concurrent workloads.</p>
+<p>To resume, create an HGraph with the same parameters, call <code>Deserialize()</code>, then add the next row.
+The <a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/333_feature_hgraph_mci_clique_retirement.cpp">C++ example</a>
+retires after each addition, saves 152 one-hot vectors, restores the index, and finds the next
+inserted vector with a filtered MCI query. Run these commands from the repository root.</p>
+<pre><code class="language-sh">cmake -S . -B build -DENABLE_EXAMPLES=ON
+cmake --build build --target 333_feature_hgraph_mci_clique_retirement
+./build/examples/cpp/333_feature_hgraph_mci_clique_retirement
+</code></pre>
+<h3 id="removal-and-compaction"><a class="header" href="#removal-and-compaction">Removal and compaction</a></h3>
 <p><code>MARK_REMOVE</code> updates the MCI companion as part of the same operation. After removing a node, MCI
 keeps every affected clique whose remaining live size is at least
 <code>mci_delete_clique_size_threshold</code>. It retires only smaller cliques and collects only their live
 members whose projected clique count is below <code>mci_delete_node_mct_threshold</code>. Those
-under-covered nodes are repaired with the same incremental join/build routine used by <code>Add()</code>, so
+under-covered nodes are repaired with the incremental join/build routine used by multi-row <code>Add()</code>, so
 the new memberships and cliques share Add’s delta storage. This avoids rebuilding the full
 one-hop neighborhood when most members still have sufficient clique coverage.
 <code>MARK_REMOVE</code> remains the default: logical deletion does not reclaim vector slots.</p>
@@ -717,15 +774,15 @@ remain, and an unfinished companion is not published to fast search. CSR replace
 commits only after allocation succeeds; temporary old/new buffers coexist during compaction.
 Allocator retention and IO block granularity mean RSS need not fall proportionally to index
 memory accounting.</p>
-<p>MCI automatically merges incremental metadata into its two CSR arrays after 100 successful
-vector mutations, using one counter shared by Add and MARK_REMOVE. Add checks after each
-inserted point, including within a large batch. MARK_REMOVE projects and repairs the complete
-deletion batch before checking the threshold, so a large deletion batch compacts once at its end.
-Duplicate/missing removal IDs and failed insertions do not count; repair seeds do not count as
-new vectors. FORCE_REMOVE retains its mandatory end-of-batch compaction and resets the counter.
-Successful compaction resets the counter to zero; a new full build or load also resets this
-runtime-only counter. Below the threshold, queries and serialization still include delta.
-There is no public Flush interface and no change to the Index virtual interface for compaction.</p>
+<p>With the retirement interval at <code>0</code>, Add and MARK_REMOVE trigger compaction at 100 successful
+vector mutations. For a positive interval, single-row Add uses the retirement schedule described
+above. Multi-row Add and MARK_REMOVE still check the shared counter, which includes single-row
+additions. Serial insertion checks after each point, parallel insertion after each merged chunk,
+and deletion after the whole batch has been repaired. Failed insertions, duplicate or missing
+removal IDs and repair seeds do not increment the counter. A full build, load or end-of-batch
+FORCE_REMOVE resets it. Flush is internal.</p>
+<p>New cliques are immediately searchable in delta storage. Packed filtering scans both the base
+and incremental member spans in order. Pending memberships use memory until compaction.</p>
 <p>Flush includes new delta cliques and members appended to base cliques, drops retired cliques and
 deleted members, and rebuilds the node-to-clique mapping with compact clique IDs. It clears the
 delta storage but preserves vector inner IDs and deletion markers. The operation is idempotent
@@ -734,14 +791,15 @@ and does not rebuild HGraph or persist data to disk; use <code>Serialize()</code
 and publishing the replacement, so searches may wait. Replacement buffers are allocated before
 publication; an allocation failure leaves the old clique representation intact. Automatic
 maintenance defers allocation failures without failing a completed Add/MARK_REMOVE and retries
-on the next successful mutation. This does not change FORCE_REMOVE’s failure semantics. Temporary memory
+at the next applicable checkpoint. This does not change FORCE_REMOVE’s failure semantics. Temporary memory
 includes both the old and new CSR. Do not retain clique IDs across a flush.
 Loading a validated compact CSR with no delta entries, empty clique rows, or deletion/retirement
 markers preserves the clean state, so its first Flush skips rebuilding the CSR. Other snapshots
 are conservatively compacted when flushed.</p>
-<p>MCI search pins CSR, delta, and deletion masks with one shared lock per query and traverses them
-without copying membership lists. Contiguous FP32 vectors continue to use direct distance
-calculation after Add/Remove, before or after Flush; <code>mci_raw_float_csr</code> reports this path, including
+<p>With locking enabled, MCI and hybrid traversal pin CSR, delta, and deletion masks with one
+shared lock per query, so clique IDs stay valid across expansions. MCI uses direct distance
+calculation for contiguous FP32 vectors after Add/Remove, before or after Flush.
+<code>mci_raw_float_csr</code> reports this path, including
 queries that traverse delta. Other vector layouts use the same traversal and candidate queue with
 their normal distance computer. Deletion filtering pins the deletion set once per MCI query,
 checks the user filter first, and avoids acquiring the deletion-set lock for every visited node.</p>
@@ -790,7 +848,7 @@ Do not mix their recall conclusions.</p>
 <tbody>
 <tr><td><code>stage</code>, <code>active_vectors</code>, <code>index_elements</code></td><td>Stage, live count, public element count; the last is not physical storage accounting</td></tr>
 <tr><td><code>ef_search</code>, <code>recall_at_k</code>, <code>qps</code></td><td>Search width, recall, timed throughput; fixed ef is not fixed quality</td></tr>
-<tr><td><code>build_seconds</code>, <code>mutation_seconds</code>, <code>flush_seconds</code></td><td>Historical build/mutation/explicit-flush timings; current automatic compaction is included in mutation time, with no public post-stage Flush</td></tr>
+<tr><td><code>build_seconds</code>, <code>mutation_seconds</code>, <code>flush_seconds</code></td><td>Historical build, mutation, and explicit-flush timings. Configured retirement checkpoints can also compact during single-row Add.</td></tr>
 <tr><td><code>index_memory_bytes</code>, <code>vector_memory_bytes</code>, <code>graph_memory_bytes</code>, <code>mci_memory_bytes</code></td><td>Index/component accounting, not RSS</td></tr>
 <tr><td><code>mci_route_ratio</code>, <code>mci_raw_float_ratio</code></td><td>Actual MCI/direct FP32 route rates</td></tr>
 <tr><td><code>mci_total_cliques</code>, <code>mci_delta_cliques</code>, <code>mci_total_memberships</code></td><td>Clique, delta-clique, and membership counts</td></tr>
@@ -826,7 +884,7 @@ They do not change the sparse-graph or <code>use_hybrid_traversal=true</code> ex
 <tr><td><code>mci_activation_cap</code></td><td><code>0</code></td><td>Maximum number of outgoing clique incidences considered for each expanded point. Zero means all incidences. Already visited cliques still consume this prefix. This changes the explored graph and can lower recall.</td></tr>
 <tr><td><code>mci_hops_limit</code></td><td><code>4294967295</code></td><td>Depth limit independent of the legacy HGraph <code>hops_limit</code>. Seeds have depth 1; a child has its parent’s depth plus 1. Points at the limit are scored but not expanded.</td></tr>
 <tr><td><code>mci_expansion_idle_window</code></td><td><code>0</code></td><td>Stop after this many expanded parents insert no new candidates. Zero disables this heuristic. It monitors the bounded candidate queue, not only the final top-k results.</td></tr>
-<tr><td><code>search_no_lock</code></td><td><code>false</code></td><td>Skip index reader locks for a synchronous query. The caller must exclude ALL index mutation and destruction. Query-internal <code>parallelism</code> must be 1; independent concurrent queries are allowed. Shared mutable query pools retain synchronization. An unlocked MCI query requires a compact static CSR and rejects pending delta/tombstone state.</td></tr>
+<tr><td><code>search_no_lock</code></td><td><code>false</code></td><td>Skip index reader locks for a synchronous query. The caller must exclude ALL index mutation and destruction. Query-internal <code>parallelism</code> must be 1; independent concurrent queries are allowed. Shared mutable query pools retain synchronization. Pure MCI requires compact static CSR in this mode. Hybrid traversal can also read pending delta rows and tombstones under the same caller guarantee.</td></tr>
 </tbody>
 </table>
 </div>
@@ -869,9 +927,9 @@ Tune nonzero caps with a ranked build and revalidate recall. This is a positiona
 not a quota of new cliques: if its entries were already visited, this parent expands no
 new clique. The KNN-edge property above describes the stored truncated graph, not a
 minimum amount of new work or a recall guarantee for each expanded parent.
-Incremental changes and compaction preserve
-memberships, but can change these priorities; rebuild to restore the full-build greedy order
-and revalidate recall. Do not assume that flushing after mutation restores the ranked order.</p>
+Retirement removes whole cliques and preserves the relative order of surviving entrances.
+Incremental changes can affect their priorities. Rebuild to restore the full-build greedy order
+and revalidate recall.</p>
 <p>For example, a small-seed pure MCI query can use:</p>
 <pre><code class="language-json">{
   "hgraph": {

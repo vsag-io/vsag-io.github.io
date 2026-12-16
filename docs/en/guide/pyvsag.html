@@ -165,10 +165,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-0c911255.js";
+            window.path_to_searchindex_js = "../searchindex-2e6a753e.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-587ddf82.js"></script>
+        <script src="../toc-00662e8e.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -352,7 +352,7 @@ pip install wheelhouse/pyvsag-*.whl
 </code></pre>
 <p><code>make pyvsag</code> runs <code>scripts/python/local_build_wheel.sh</code> from the repository root and writes the
 wheel to <code>wheelhouse/</code>. On Linux, with Docker it builds inside the <code>manylinux_2_28</code> image and runs
-part of <code>tests/python</code> there. Without Docker it builds a native <code>linux_&lt;arch&gt;</code> wheel using
+all of <code>tests/python</code> there. Without Docker it builds a native <code>linux_&lt;arch&gt;</code> wheel using
 <code>python -m build</code>, installs it into the active virtual environment and runs <code>tests/python</code>.
 Outside an active virtual environment the script creates <code>.venv/</code> in the repository.</p>
 <p>On macOS Apple Silicon, install Xcode Command Line Tools and Homebrew, then run:</p>
@@ -395,7 +395,8 @@ export PYTHONPATH="$PWD/python"
 to the Python files.</p>
 <h2 id="quick-start"><a class="header" href="#quick-start">Quick Start</a></h2>
 <p><code>pyvsag.Index(name, parameters)</code> accepts the index name and a JSON-encoded parameter string,
-matching the C++ <code>vsag::Factory::CreateIndex</code> signature:</p>
+matching the C++ <code>vsag::Factory::CreateIndex</code> signature. A <code>dict</code> (or any <code>Mapping</code>) is also
+accepted and serialized to JSON, which is convenient when the parameters are built in code:</p>
 <pre><code class="language-python">import json
 import numpy as np
 import pyvsag
@@ -463,8 +464,8 @@ of being truncated;</li>
 <tr><th>Method</th><th>Returns</th></tr>
 </thead>
 <tbody>
-<tr><td><code>knn_search(vector, k, parameters)</code></td><td><code>(ids, distances)</code>: arrays of shape <code>(k,)</code> (<code>int64</code>, <code>float32</code>). Slots the search could not fill hold <code>-1</code>.</td></tr>
-<tr><td><code>knn_search(index_pointers, indices, values, k, parameters)</code></td><td>The same for a batch of sparse queries, with shape <code>(num_queries, k)</code>.</td></tr>
+<tr><td><code>knn_search(vector, k, parameters)</code></td><td><code>(ids, distances)</code>: arrays of shape <code>(actual_count,)</code> (<code>int64</code>, <code>float32</code>), without padding.</td></tr>
+<tr><td><code>knn_search(index_pointers, indices, values, k, parameters)</code></td><td>Rectangular arrays of shape <code>(num_queries, k)</code>, padded with ID <code>-1</code> and distance <code>+inf</code>.</td></tr>
 <tr><td><code>range_search(point, threshold, parameters)</code></td><td><code>(ids, distances)</code> of all results within <code>threshold</code>; empty arrays if none.</td></tr>
 <tr><td><code>knn_search_with_statistics(...)</code> / <code>range_search_with_statistics(...)</code></td><td>The arrays above plus the search statistics as a JSON string (a list of strings for sparse batches). See <a href="search_statistics.html">Search Statistics</a>.</td></tr>
 </tbody>
@@ -496,8 +497,121 @@ result_ids, result_dists = index.knn_search(
 new_index = pyvsag.Index("hgraph", index_params)
 new_index.load("index.bin")
 </code></pre>
-<p><code>save</code> and <code>load</code> raise <code>RuntimeError</code> when the underlying serialization or deserialization fails,
-including when the file cannot be opened.</p>
+<p><code>save</code> and <code>load</code> raise <code>OSError</code> for file open/final stream I/O failures, and <code>VsagError</code> for native serialization/deserialization failures. A failed save is not transactional: it may leave a partial file. These methods use the native stream format; they do not add a new Python-only persistence format.</p>
+<h2 id="diagnosis"><a class="header" href="#diagnosis">Diagnosis</a></h2>
+<p><code>pyvsag</code> exposes the diagnosis layer of the library: static analysis of a built index, query-driven
+analysis of its search quality, and inspection of a serialized index file. None of them rebuilds
+the index or changes its configuration. Diagnosis (<code>get_stats</code>, <code>analyze</code>, <code>Index.from_file</code>, the
+diagnosis features of <code>supports</code> and the command line) supports HGraph indexes only;
+<code>pyvsag.analyze.inspect_file</code> reads the metadata of any serialized index file.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>API</th><th>Returns</th><th>Purpose</th></tr>
+</thead>
+<tbody>
+<tr><td><code>index.get_stats()</code></td><td><code>dict</code></td><td>Static structure and health metrics of the HGraph index. Other indexes raise <code>ValueError</code>.</td></tr>
+<tr><td><code>index.analyze(queries, k, parameters=None, *, groundtruth=None, base=None, save_groundtruth=None, filter=None, missed_recall=None)</code></td><td><code>dict</code></td><td>Searches <code>queries</code>, keeps <code>k</code> neighbors per query and reports recall and latency. <code>missed_recall</code> adds per-query attribution of the missed reference neighbors. HGraph only; other indexes raise <code>ValueError</code>.</td></tr>
+<tr><td><code>index.supports(feature)</code></td><td><code>bool</code></td><td>Whether the index supports a named feature such as <code>"get_stats"</code>, <code>"analyze_index_by_search"</code>, <code>"knn_search"</code> or <code>"serialize_file"</code>. An unknown name raises <code>ValueError</code>. The diagnosis features <code>"get_stats"</code> and <code>"analyze_index_by_search"</code> return <code>False</code> for non-HGraph indexes.</td></tr>
+<tr><td><code>Index.from_file(path, build_parameter=None)</code></td><td><code>Index</code></td><td>Reopens a saved HGraph index file; the name, dtype and dimension come from the file. Loading another index type raises <code>RuntimeError</code> with a message naming the type.</td></tr>
+<tr><td><code>pyvsag.analyze.inspect_file(path)</code></td><td><code>dict</code></td><td>Reads the file metadata (<code>index_name</code>, <code>dim</code>, <code>data_type</code>, <code>metric_type</code>, <code>build_params</code>, …) without rebuilding the index.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The same diagnosis pipeline is available from the command line. The wheel installs
+<code>pyvsag-analyze-index</code> (also <code>python -m pyvsag.analyze</code>), which loads a saved HGraph index file,
+optionally analyzes queries, and prints the report as JSON, text, Markdown or HTML — see
+<a href="../resources/analyze_index.html#command-line-pip">Command line (pip)</a> and
+<a href="../resources/analyze_index.html">Index Analysis</a>.</p>
+<p>Every statistics and analysis document carries an <code>_analysis</code> object:</p>
+<pre><code class="language-json">{
+  "_analysis": {
+    "schema_version": 1,
+    "index_type": "hgraph",
+    "analysis_type": "stats",
+    "status": "complete",
+    "consistency": "weak_snapshot",
+    "reference": "none"
+  }
+}
+</code></pre>
+<p><code>analysis_type</code> is <code>"stats"</code> for <code>get_stats</code> and <code>"search"</code> for <code>analyze</code>. <code>status</code> is <code>complete</code>
+when every applicable metric was computed, <code>partial</code> when some are listed under
+<code>_analysis.skipped</code>, and <code>not_applicable</code> when the request is valid but nothing can be computed
+(for example, search analysis of an empty index).</p>
+<h3 id="static-analysis"><a class="header" href="#static-analysis">Static analysis</a></h3>
+<p><code>get_stats()</code> reports what the HGraph index knows about itself without running a search. Other
+index types raise <code>ValueError</code>.</p>
+<pre><code class="language-python">stats = index.get_stats()
+print(stats["total_count"], stats["average_degree"])
+</code></pre>
+<h3 id="query-analysis"><a class="header" href="#query-analysis">Query analysis</a></h3>
+<p><code>analyze</code> runs searches against the HGraph index and reports how close they are to the reference
+neighbors. Other index types raise <code>ValueError</code>. <code>queries</code> is a two-dimensional matrix of dense
+queries; <code>k</code> is the number of neighbors kept per query and <code>parameters</code> takes the search
+parameters.</p>
+<p>Recall needs a reference, supplied with one of the keyword arguments below. Each accepts either an
+in-memory array, which is written to a temporary file for the duration of the call, or a path:</p>
+<ul>
+<li><code>groundtruth</code>: an <code>(num_queries, &gt;= k)</code> integer matrix of ids (or an <code>(ids, distances)</code> pair), or
+a path to a <code>.dev.gt</code> file. An ids-only matrix is stored with zero distances, so <code>recall_query</code>
+is meaningful but <code>avg_distance_query</code> is not; pass the <code>(ids, distances)</code> pair when the
+distances matter. For HGraph, whose analyzer reads the file, its header and size
+are checked like an array before the analysis starts: a missing or truncated file, a row count
+other than the number of queries, or fewer than <code>k</code> columns raises <code>ValueError</code>.</li>
+<li><code>base</code>: the original base data as a <code>float32</code> matrix, or a path to such a file. The analyzer
+computes exact ground truth from it.</li>
+<li><code>save_groundtruth</code>: a path that receives the ground truth the analyzer generated. The analyzer writes into a private (mode 0700) directory next to the path, and the path is replaced only by a complete ground truth file; otherwise an existing file is left unchanged and the report gives the reason under <code>_analysis.skipped.save_groundtruth_path</code>. An existing path that is not a regular file (a device node or FIFO, for example) raises <code>ValueError</code>. If the path is a symbolic link, the link itself is replaced and its target is never written. The directory of the path is opened when <code>analyze</code> starts, so renaming or replacing it with a link during the call cannot redirect the write.</li>
+</ul>
+<p><code>_analysis.reference</code> states how the recall reference was obtained: <code>exact</code> for supplied ground
+truth or original base vectors, <code>approximate</code> when it is derived from quantized codes, and <code>none</code>
+when no recall was computed. Options an index cannot consume are reported under
+<code>_analysis.skipped</code>. See <a href="../resources/analyze_index.html">Index Analysis</a> for the file layouts and
+the per-index metrics.</p>
+<pre><code class="language-python">report = index.analyze(
+    queries, 10, {"hgraph": {"ef_search": 100}}, base=base_vectors,
+)
+print(report["_analysis"]["reference"], report["recall_query"])
+</code></pre>
+<p><code>missed_recall</code> explains <em>why</em> the reference neighbors were missed, not just how many. Attribution
+is implemented for <code>HGraph</code> only, and its result is stored under the <code>missed_recall</code> root key of
+the dictionary; other indexes list <code>missed_recall</code> under <code>_analysis.skipped</code> instead.</p>
+<ul>
+<li><code>missed_recall=True</code> enables attribution with the defaults (up to <code>100</code> attributed queries and
+<code>20</code> sample details); the default <code>None</code> (or <code>False</code>) leaves it off.</li>
+<li>A mapping enables it with caps, for example <code>{"max_queries": 50, "max_details": 10}</code>. Only the
+<code>enable</code>, <code>max_queries</code> and <code>max_details</code> keys are accepted; an unknown key or an out-of-range
+count raises <code>ValueError</code>, and a value of the wrong type raises <code>TypeError</code>.</li>
+<li>Combining <code>missed_recall</code> with <code>parameters</code> that already contain <code>analyze.missed_recall</code> raises
+<code>ValueError</code>.</li>
+</ul>
+<pre><code class="language-python">report = index.analyze(
+    queries, 10, {"hgraph": {"ef_search": 100}},
+    groundtruth=ground_truth,
+    missed_recall={"max_queries": 50, "max_details": 10},
+)
+print(report["missed_recall"]["summary"])
+</code></pre>
+<p>Filters are not supported yet; pass <code>filter=None</code>. Invalid arguments (for example <code>k &lt; 1</code>, a wrong
+dtype or dimension, or an <code>analyze</code> key set both in <code>parameters</code> and as a keyword argument) raise
+<code>ValueError</code>, and failures reported by the library raise <code>RuntimeError</code>.</p>
+<h3 id="reopening-an-index-file"><a class="header" href="#reopening-an-index-file">Reopening an index file</a></h3>
+<p><code>Index.from_file</code> loads a saved HGraph index without repeating its build parameters. Loading a
+file of another index type raises <code>RuntimeError</code> with a message naming the type found in the file:</p>
+<pre><code class="language-python">info = pyvsag.analyze.inspect_file("index.bin")
+print(info["index_name"], info["dim"], info["metric_type"])
+
+loaded = pyvsag.Index.from_file("index.bin")
+assert loaded.get_num_elements() == index.get_num_elements()
+</code></pre>
+<p><code>build_parameter</code> (a JSON <code>str</code>, <code>dict</code> or <code>Mapping</code>) overrides the parameters recorded in the
+file; it is only needed for files that do not record enough metadata to reopen themselves. For
+those files the index name, data type and dimension come from it, so include a <code>type</code> entry (or
+<code>index_param.type</code>) so the loaded index is recognized as HGraph and diagnosis operations accept
+it.
+File-backed storage named in it (<code>buffer_io</code>, <code>mmap_io</code>, <code>async_io</code> or <code>uring_io</code> with a file
+path) is ignored and the loaded copy is kept in memory, so reopening a snapshot never writes to
+the producer’s backing files.</p>
 <h2 id="index-operations"><a class="header" href="#index-operations">Index Operations</a></h2>
 <div class="table-wrapper">
 <table>
@@ -505,13 +619,13 @@ including when the file cannot be opened.</p>
 <tr><th>Method</th><th>Result</th><th>Notes</th></tr>
 </thead>
 <tbody>
-<tr><td><code>build(...)</code></td><td><code>None</code></td><td>Dense <code>build(vectors, ids, num_elements, dim)</code> or sparse <code>build(index_pointers, indices, values, ids)</code>.</td></tr>
-<tr><td><code>add(...)</code></td><td><code>None</code></td><td>The same two forms as <code>build</code>.</td></tr>
-<tr><td><code>remove(ids)</code></td><td><code>int</code></td><td>Removes a one-dimensional integer ID array and returns the number actually removed. Returns <code>0</code> both when no ID is removed and when the operation fails.</td></tr>
+<tr><td><code>build(...)</code></td><td><code>list[int]</code> of failed IDs</td><td>Dense <code>build(vectors, ids, num_elements, dim)</code> or sparse <code>build(index_pointers, indices, values, ids)</code>.</td></tr>
+<tr><td><code>add(...)</code></td><td><code>list[int]</code> of failed IDs</td><td>The same two forms as <code>build</code>.</td></tr>
+<tr><td><code>remove(ids)</code></td><td><code>int</code></td><td>Removes a one-dimensional integer ID array and returns the number actually removed. A successful removal of no IDs returns <code>0</code>; errors raise.</td></tr>
 <tr><td><code>get_num_elements()</code></td><td><code>int</code></td><td>Current number of elements.</td></tr>
 <tr><td><code>get_memory_usage()</code></td><td><code>int</code></td><td>Index memory usage in bytes.</td></tr>
 <tr><td><code>check_id_exist(id)</code></td><td><code>bool</code></td><td>Whether an ID currently exists.</td></tr>
-<tr><td><code>get_min_max_id()</code></td><td><code>(min_id, max_id)</code></td><td>Returns <code>(-1, -1)</code> if the operation fails.</td></tr>
+<tr><td><code>get_min_max_id()</code></td><td><code>(min_id, max_id)</code></td><td>Native min/max IDs; errors raise rather than becoming a sentinel.</td></tr>
 <tr><td><code>calc_distances_by_id(query, ids)</code> (legacy alias <code>cal_distance_by_id</code>)</td><td><code>numpy.ndarray</code></td><td>One float32 distance per ID. Missing or removed IDs produce <code>NaN</code>; test with <code>numpy.isnan</code>.</td></tr>
 </tbody>
 </table>
@@ -546,17 +660,19 @@ multi-vector or multi-query input.</p>
 <tr><th>Failure</th><th>What happens</th></tr>
 </thead>
 <tbody>
-<tr><td><code>pyvsag.Index(...)</code> cannot create the index</td><td><code>RuntimeError</code> (<code>error type: UNSUPPORTED_INDEX</code>, <code>error type: invalid_parameter</code> or <code>error type: unexpectedError</code>)</td></tr>
-<tr><td><code>build</code>, <code>add</code>, <code>save</code>, <code>load</code>, <code>get_num_elements</code>, <code>get_memory_usage</code>, <code>check_id_exist</code>, <code>calc_distances_by_id</code>, <code>*_with_statistics</code></td><td><code>RuntimeError</code> whose message starts with the operation name and carries the C++ error</td></tr>
-<tr><td><code>knn_search</code></td><td>No exception: ids and distances are filled with <code>-1</code></td></tr>
-<tr><td><code>range_search</code></td><td>No exception: empty arrays</td></tr>
-<tr><td><code>remove</code></td><td>No exception: returns <code>0</code></td></tr>
-<tr><td><code>get_min_max_id</code></td><td>No exception: returns <code>(-1, -1)</code></td></tr>
-<tr><td>Wrong dtype, shape, layout, byte order or integer range</td><td><code>ValueError</code>; a call with the wrong arguments raises <code>TypeError</code></td></tr>
+<tr><td>Native operation failure, including ordinary and statistics searches</td><td><code>pyvsag.VsagError</code>, a <code>RuntimeError</code> subclass, with integer <code>.code</code>, public <code>.operation</code> and native message</td></tr>
+<tr><td>File open or final stream I/O failure in <code>save</code> / <code>load</code></td><td><code>OSError</code></td></tr>
+<tr><td>Wrong dtype, shape, layout, byte order or representable range</td><td><code>ValueError</code>; invalid call arguments raise <code>TypeError</code></td></tr>
 </tbody>
 </table>
 </div>
-<p>Use the <code>*_with_statistics</code> variants when a failed search must raise.</p>
+<p><code>.code</code> uses the positive native C++ error value (the negative C ABI code is converted at the Python boundary). Ordinary searches no longer silently substitute empty or padded results for errors. Successful dense KNN returns only actual hits; sparse batches keep their rectangular shape and use <code>(-1, +inf)</code> padding. Build/add return failed IDs even when some vectors were inserted successfully; an empty list means none failed. Existing code that ignores their return values still works.</p>
+<pre><code class="language-python">try:
+    result_ids, distances = index.knn_search(query, 10, search_params)
+except pyvsag.VsagError as error:
+    print(error.operation, error.code, str(error))
+</code></pre>
+<p>CSR integer inputs are range-checked before conversion to <code>uint32</code>; negative and overflowing indices are rejected. Sparse values that overflow during conversion to float32 are rejected rather than passed as infinities. Non-contiguous supported ID/CSR inputs are copied in logical order; dense vector dtype/layout rules remain unchanged.</p>
 <h2 id="logging"><a class="header" href="#logging">Logging</a></h2>
 <pre><code class="language-python">pyvsag.set_logger_off()     # silence the library
 pyvsag.set_logger_info()    # important information only

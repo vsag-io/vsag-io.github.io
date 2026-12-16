@@ -165,10 +165,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-0c911255.js";
+            window.path_to_searchindex_js = "../searchindex-2e6a753e.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-587ddf82.js"></script>
+        <script src="../toc-00662e8e.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -337,6 +337,75 @@ index-specific options.</p>
 </tbody>
 </table>
 </div>
+<h2 id="optional-lazy-construction"><a class="header" href="#optional-lazy-construction">Optional lazy construction</a></h2>
+<p>Enable the top-level <code>lazy</code> feature on <code>hgraph</code> or <code>ivf</code> to start with an
+exhaustive BruteForce index and materialize the selected target synchronously
+when the collection grows. Target build parameters remain in <code>index_param</code>.
+For example:</p>
+<pre><code class="language-json">{
+    "dim": 128,
+    "dtype": "float32",
+    "metric_type": "l2",
+    "lazy": {"enabled": true, "transition_threshold": 1000},
+    "index_param": {"base_quantization_type": "fp32", "max_degree": 32}
+}
+</code></pre>
+<p>Pass this JSON to <code>Factory::CreateIndex("hgraph", params)</code>. The threshold is a
+positive integer (default <code>1000</code>). Omit <code>lazy</code>, or set <code>enabled</code> to <code>false</code>,
+to use the ordinary index. Other enabled targets and unknown lazy keys are rejected.</p>
+<ul>
+<li><code>Build</code> below the threshold stays flat; at or above it the target is built
+directly. <code>Add</code> can trigger a one-way transition based on the live flat count.
+If promotion fails, successfully inserted flat data remains present; a later
+<code>Add</code> can retry. Promotion temporarily holds both indexes and replay data.</li>
+<li>Search uses the target’s search object (<code>hgraph</code> or <code>ivf</code>) in both phases;
+use valid target search parameters even when the collection is small. Only
+single-query search is supported, including ID filtering. Iterator/session,
+batch search, <code>UpdateId</code> and streaming serialization are not supported.</li>
+<li>HGraph supports dense <code>float32</code>, <code>fp16</code>, <code>bf16</code> inputs, with extra-info
+filtering when configured. Attribute filtering, fused RaBitQ, incremental
+PIPNN and MCI are excluded. Only independent in-memory I/O is supported.
+Generic lazy HGraph requires the current payload format and persistent reorder
+settings. It rejects <code>use_old_serial_format=true</code> and <code>ignore_reorder=true</code>
+to avoid losing raw vectors or precise codes during serialization or cloning.
+Generic lazy rejects <code>graph_type="odescent"</code> and <code>build_by_base=true</code> because
+the snapshot configuration cannot preserve them. RaBitQ base codes require
+<code>store_raw_vector=true</code> or precise-code reordering to keep accepting <code>Add</code>
+after promotion. Reordering from base codes alone does not suffice.
+Range search and raw-vector retrieval depend on the configuration; check
+<code>CheckFeature</code> before use.</li>
+<li>IVF is restricted to FP32 input and FP32 base quantization, ordinary IVF
+K-means partitioning on CPU, one bucket per vector, no residual coding,
+reorder, attributes, extra info or bucket graph. Both threshold and training
+sample count must cover the bucket count. Remove and vector update are not
+supported; <code>disable_bucket_scan</code> must not be enabled.</li>
+<li>Generic lazy KNN and range search require one query and nonempty target parameters
+in both phases (<code>hgraph.ef_search</code> or <code>ivf.scan_buckets_count</code>). Do not rely on
+legacy flat defaults or batch behavior. KNN requires positive <code>k</code>.
+Flat IVF validates the IVF parameters but scans every row: only <code>ivf.parallelism</code>
+controls the scan. Bucket selection, reordering and timeout do not limit it.</li>
+<li>Generic HGraph capabilities stay fixed across promotion. Range search requires
+FP32, FP16, BF16, SQ8-local or SQ4-local base codes. Raw vector retrieval requires
+float32 input, FP32 base codes and a non-cosine metric. Cosine norms retained for
+replay do not enable raw retrieval. <code>GetIndexType()</code> identifies the target, not
+the current phase; use <code>CheckFeature</code> to check operations.</li>
+<li>Lazy serialization uses a separate format with target, phase and configuration
+checks. Restore using the same lazy target and configuration; native target
+files are not interchangeable with lazy files.</li>
+</ul>
+<p>The legacy <a href="../indexes/lazy_hgraph.html"><code>lazy_hgraph</code></a> entry point keeps its
+existing nested parameters, identity and serialization format. Do not combine
+it with the top-level <code>lazy</code> option.
+Load existing v1 files through <code>lazy_hgraph</code>, not through <code>hgraph</code> with <code>lazy</code> enabled.
+To migrate, rebuild from the original vectors and IDs with the new configuration and
+serialize the new index. Saving the legacy index again still writes v1.</p>
+<p>For both entry points, the <code>Add</code> that reaches the threshold builds the target
+synchronously. Searches, writes and serialization wait for the build to finish.
+Serialization also takes exclusive access for the snapshot; do not call back into
+the same index from a writer.</p>
+<p>After generic lazy HGraph promotion, <code>Serialize</code> and <code>Clone</code> reject snapshots with
+outstanding marked deletions (<code>UNSUPPORTED_INDEX_OPERATION</code>). The native payload
+does not retain those deletion markers. Rebuild from live rows before saving.</p>
 <h2 id="examples"><a class="header" href="#examples">Examples</a></h2>
 <h3 id="hgraph"><a class="header" href="#hgraph">HGraph</a></h3>
 <p>HGraph uses <code>index_param</code> as the build-time sub-object (<code>hgraph</code> is reserved for search-time

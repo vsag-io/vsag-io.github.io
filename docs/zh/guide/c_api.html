@@ -165,10 +165,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3c8ce5c5.js";
+            window.path_to_searchindex_js = "../searchindex-7aa6370b.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-35b608f1.js"></script>
+        <script src="../toc-d0f6b44e.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -309,7 +309,10 @@
 绑定（<code>pyvsag</code> 即基于它构建）的基础，也适合需要不透明句柄和纯 C 函数的应用。该头文件可同时被 C
 和 C++ 包含。</p>
 <p><code>libvsag_c</code>（共享库，需 <code>ENABLE_PYBINDS=ON</code> 构建）只导出 <code>vsag_*</code> 符号。C API 通过
-<code>VSAG_C_API_VERSION</code> 标识版本，绑定在加载库时应将其与 <code>vsag_c_api_version()</code> 比较。</p>
+<code>VSAG_C_API_VERSION</code> 标识版本，当前为 <code>3</code>；绑定在加载库时应将其与 <code>vsag_c_api_version()</code>
+比较。版本 2 新增了下文描述的索引检查、分析与文件加载函数；版本 1 中没有这些函数。版本 3 新增了
+带回失败 ID 的构建/写入入口、用于上报序列化/反序列化文件 I/O 失败的 <code>VSAG_FILE_IO_PREFIX</code>
+消息前缀，并明确了 <code>vsag_index_knn_search</code> 的 k/空索引契约。</p>
 <p>面向 Linux x86_64 的独立 C 产物包（<code>vsag-c-&lt;version&gt;-linux-x86_64.tar.gz</code>）包含 C 头文件、
 <code>libvsag_c.so</code> 及其运行时依赖说明，纯 C 程序无需 C++ 工具链即可使用 VSAG。参见
 <a href="../development/building.html#独立-c-产物包">独立 C 产物包</a>。</p>
@@ -323,6 +326,8 @@
 <li><strong>借用缓冲区：</strong> 向量、id 和过滤器数据不会被库复制或释放。传给某次调用的缓冲区只需在该调用期间
 有效；挂到 dataset 或 bitmap 过滤器上的缓冲区需在该句柄使用期间保持有效。</li>
 <li><strong>返回的指针：</strong> 从句柄读取的指针在该句柄销毁前有效。</li>
+<li><strong>返回的字符串：</strong> 写入 <code>char**</code> 输出参数的字符串由调用方持有，用 <code>vsag_string_destroy</code>
+释放；调用失败时为 <code>NULL</code>。</li>
 <li><strong>类型：</strong> 签名中只使用定宽整数；标志位为 <code>int32_t</code>（0 表示假）。</li>
 <li><strong>参数：</strong> 索引参数和搜索参数与 C++ API 一样是 JSON 字符串。</li>
 <li><strong>线程：</strong> 索引可被并发搜索。dataset、过滤器和搜索结果可并发读取，但在其他线程使用时不得修改
@@ -401,9 +406,124 @@ vsag_index_destroy(index);
 <li><strong>复制与复用：</strong> <code>vsag_index_clone</code>、<code>vsag_index_export_model</code>。</li>
 <li><strong>持久化：</strong> <code>vsag_index_serialize_file</code>、<code>vsag_index_deserialize_file</code>；对于把索引字节放在自有
 存储中的宿主，还有 <code>vsag_index_serialize_writer</code> 和 <code>vsag_index_deserialize_reader</code>。</li>
+<li><strong>检查与分析：</strong> <code>vsag_index_get_stats</code>、<code>vsag_index_analyze_by_search</code>、
+<code>vsag_index_check_feature</code>、<code>vsag_inspect_index_file</code>、<code>vsag_index_load_file</code>。</li>
 </ul>
 <p>是否支持仍取决于所选索引，不支持的操作返回 <code>VSAG_UNSUPPORTED_INDEX_OPERATION</code>。请检查返回的
 错误码是否为 <code>VSAG_READ_ERROR</code>、<code>VSAG_MISSING_FILE</code> 等非成功值，不要假定文件操作一定完成。</p>
+<h2 id="检查分析与加载"><a class="header" href="#检查分析与加载">检查、分析与加载</a></h2>
+<p>这些函数无需 C++ API 即可描述并重新打开索引。</p>
+<p><code>vsag_index_get_stats(index, &amp;json)</code> 渲染与 <code>Index::GetStats()</code> 相同的文档：一个 JSON 对象，
+描述已加载到内存中的索引的运行时统计信息。不支持静态分析的索引返回
+<code>VSAG_UNSUPPORTED_INDEX_OPERATION</code>。</p>
+<p><code>vsag_index_analyze_by_search(index, query, k, parameters, filter, &amp;json)</code> 用一组查询（可含
+多条）搜索索引，每条查询最多保留 <code>k</code> 个近邻，并返回描述搜索行为的 JSON 报告：平均距离、有
+ground truth 时的召回率、耗时，以及 <code>_analysis</code> 元数据块。<code>parameters</code> 是搜索参数，<code>k</code> 须在
+1 到 4294967295 之间。<code>filter</code> 为保留参数，必须传 <code>NULL</code>：分析目前不应用过滤条件，传入非
+<code>NULL</code> 的 filter 返回 <code>VSAG_UNSUPPORTED_INDEX_OPERATION</code>。<code>query</code> 为 <code>NULL</code> 或 <code>k</code> 不在
+[1, 4294967295] 范围内时返回 <code>VSAG_INVALID_ARGUMENT</code>。</p>
+<p><code>vsag_inspect_index_file(file_path, &amp;json)</code> 读取序列化索引文件的 footer，返回 JSON 描述——
+<code>index_name</code>、<code>build_params</code>、<code>dim</code>、<code>data_type</code>、<code>metric_type</code>、<code>extra_info_size</code>、
+<code>has_footer</code>、<code>metadata_complete</code> 等——而无需重建索引。文件不存在返回 <code>VSAG_MISSING_FILE</code>，
+没有可用 footer 的文件返回 <code>VSAG_INVALID_BINARY</code>。返回的 <code>build_params</code> 用于描述文件，可能是
+内部的 <code>index_param</code> 形式，因此不能作为 <code>vsag_index_create</code> 或 <code>vsag_index_load_file</code> 的构建参数；
+重新打开这类文件时传 <code>NULL</code> 构建参数即可。</p>
+<p><code>vsag_index_load_file(file_path, build_parameter, &amp;index)</code> 加载文件中存储的 HGraph 索引，返回的
+句柄与 <code>vsag_index_create</code> 创建的句柄用法完全相同。索引类型不是 HGraph 的文件返回
+<code>VSAG_UNSUPPORTED_INDEX_OPERATION</code>，错误信息中会指明文件中记录的索引类型。<code>build_parameter</code>
+可为 <code>NULL</code>：此时索引按文件 footer 中记录的参数重建。传入 <code>build_parameter</code> 时优先生效。对于带 footer 的文件，索引类型来自
+footer，因此传入与 <code>vsag_index_create</code> 相同的参数即可；对于没有 footer 的文件，参数必须自行
+指明索引类型（例如带 <code>"type"</code> 字段）。对于未记录足够元数据、无法自行重建的文件（例如 footer
+尚未保存构建参数时写出的旧文件），必须传入构建参数。与 <code>vsag_index_create</code> 一样，加载出的索引使用进程默认的分配器和线程池。出错时
+<code>*out_index</code> 为 <code>NULL</code>。</p>
+<p>三个 JSON 结果都是由库 <code>malloc</code> 分配、由调用方持有的字符串。用 <code>vsag_string_destroy</code> 释放
+（它也接受 <code>NULL</code>），并按需一直保留；它们不依赖索引或文件。</p>
+<pre><code class="language-c">char* info = NULL;
+vsag_error_t* error = vsag_inspect_index_file("my.index", &amp;info);
+if (error != NULL) {
+    vsag_error_destroy(error);   /* info 为 NULL */
+} else {
+    /* 使用 info */
+    vsag_string_destroy(info);
+}
+</code></pre>
+<h3 id="特性名称"><a class="header" href="#特性名称">特性名称</a></h3>
+<p><code>vsag_index_check_feature(index, name, &amp;supported)</code> 报告索引是否支持某个特性：
+<code>*out_supported</code> 为 <code>1</code> 或 <code>0</code>。名称是稳定的字符串——即 <code>include/vsag/index_features.h</code>
+中的 C++ 枚举去掉 <code>SUPPORT_</code> 前缀并转为小写——因此绑定不依赖数值枚举值。未知名称返回
+<code>VSAG_INVALID_ARGUMENT</code>。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>名称</th><th>特性</th></tr>
+</thead>
+<tbody>
+<tr><td><code>need_train</code></td><td>使用前需要训练</td></tr>
+<tr><td><code>build</code></td><td>从数据集构建</td></tr>
+<tr><td><code>add_after_build</code></td><td>构建后继续添加向量</td></tr>
+<tr><td><code>add_from_empty</code></td><td>向空索引添加向量</td></tr>
+<tr><td><code>knn_search</code></td><td>k 近邻搜索</td></tr>
+<tr><td><code>knn_search_with_id_filter</code></td><td>带 id 过滤的 knn 搜索</td></tr>
+<tr><td><code>range_search</code></td><td>范围搜索</td></tr>
+<tr><td><code>range_search_with_id_filter</code></td><td>带 id 过滤的范围搜索</td></tr>
+<tr><td><code>knn_iterator_filter_search</code></td><td>基于迭代器的过滤搜索</td></tr>
+<tr><td><code>delete_by_id</code></td><td>按 id 删除向量</td></tr>
+<tr><td><code>batch_search</code></td><td>批量搜索</td></tr>
+<tr><td><code>metric_type_l2</code></td><td>L2 距离度量</td></tr>
+<tr><td><code>metric_type_inner_product</code></td><td>内积距离度量</td></tr>
+<tr><td><code>metric_type_cosine</code></td><td>余弦距离度量</td></tr>
+<tr><td><code>serialize_file</code></td><td>序列化到文件</td></tr>
+<tr><td><code>serialize_binary_set</code></td><td>序列化到 binary set</td></tr>
+<tr><td><code>serialize_write_func</code></td><td>通过写回调序列化</td></tr>
+<tr><td><code>deserialize_file</code></td><td>从文件反序列化</td></tr>
+<tr><td><code>deserialize_binary_set</code></td><td>从 binary set 反序列化</td></tr>
+<tr><td><code>deserialize_reader_set</code></td><td>从 reader set 反序列化</td></tr>
+<tr><td><code>reset</code></td><td>重置索引</td></tr>
+<tr><td><code>feedback</code></td><td>反馈</td></tr>
+<tr><td><code>cal_distance_by_id</code></td><td>按 id 计算距离</td></tr>
+<tr><td><code>train_with_multi_thread</code></td><td>多线程训练</td></tr>
+<tr><td><code>build_with_multi_thread</code></td><td>多线程构建</td></tr>
+<tr><td><code>batch_add_with_multi_thread</code></td><td>多线程批量添加</td></tr>
+<tr><td><code>search_one_with_multi_thread</code></td><td>多线程单条搜索</td></tr>
+<tr><td><code>batch_search_with_multi_thread</code></td><td>多线程批量搜索</td></tr>
+<tr><td><code>add_concurrent</code></td><td>并发添加</td></tr>
+<tr><td><code>update_id_concurrent</code></td><td>并发更新 id</td></tr>
+<tr><td><code>update_vector_concurrent</code></td><td>并发更新向量</td></tr>
+<tr><td><code>update_extra_info_concurrent</code></td><td>并发更新 extra info</td></tr>
+<tr><td><code>search_concurrent</code></td><td>并发搜索</td></tr>
+<tr><td><code>delete_concurrent</code></td><td>并发删除</td></tr>
+<tr><td><code>add_search_concurrent</code></td><td>并发添加与搜索</td></tr>
+<tr><td><code>add_delete_concurrent</code></td><td>并发添加与删除</td></tr>
+<tr><td><code>search_delete_concurrent</code></td><td>并发搜索与删除</td></tr>
+<tr><td><code>add_search_delete_concurrent</code></td><td>并发添加、搜索与删除</td></tr>
+<tr><td><code>estimate_memory</code></td><td>按数据量估算内存</td></tr>
+<tr><td><code>get_memory_usage</code></td><td>报告内存占用</td></tr>
+<tr><td><code>check_id_exist</code></td><td>检查 id 是否存在</td></tr>
+<tr><td><code>merge_index</code></td><td>合并同类型索引</td></tr>
+<tr><td><code>get_extra_info_by_id</code></td><td>按 id 读取 extra info</td></tr>
+<tr><td><code>get_raw_vector_by_ids</code></td><td>按 id 读取原始向量</td></tr>
+<tr><td><code>get_data_by_ids</code></td><td>按 id 读取数据</td></tr>
+<tr><td><code>export_ids</code></td><td>导出 id</td></tr>
+<tr><td><code>knn_search_with_ex_filter</code></td><td>带 extra info 过滤的 knn 搜索</td></tr>
+<tr><td><code>clone</code></td><td>克隆索引</td></tr>
+<tr><td><code>export_model</code></td><td>导出模型</td></tr>
+<tr><td><code>tune</code></td><td>调优索引</td></tr>
+<tr><td><code>batch_calc_distance_by_id</code></td><td>按 id 批量计算距离</td></tr>
+<tr><td><code>continue_search_session</code></td><td>续搜会话</td></tr>
+<tr><td><code>get_stats</code></td><td>通过 <code>vsag_index_get_stats</code> 进行静态分析</td></tr>
+<tr><td><code>analyze_index_by_search</code></td><td>通过 <code>vsag_index_analyze_by_search</code> 进行查询分析</td></tr>
+</tbody>
+</table>
+</div>
+<pre><code class="language-c">int32_t supported = 0;
+if (vsag_index_check_feature(index, "get_stats", &amp;supported) == NULL &amp;&amp; supported == 1) {
+    char* stats = NULL;
+    if (vsag_index_get_stats(index, &amp;stats) == NULL) {
+        /* 使用 stats */
+        vsag_string_destroy(stats);
+    }
+}
+</code></pre>
 <h2 id="宿主存储回调"><a class="header" href="#宿主存储回调">宿主存储回调</a></h2>
 <p><code>vsag_index_serialize_writer(index, write_fn, user_data)</code> 把序列化后的字节交给
 <code>write_fn(user_data, offset, size, data)</code>。<code>vsag_index_deserialize_reader(index, read_fn, size_fn, user_data)</code> 通过 <code>read_fn(user_data, offset, size, dest)</code> 和 <code>size_fn(user_data)</code> 读回；

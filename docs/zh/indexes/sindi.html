@@ -165,10 +165,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3c8ce5c5.js";
+            window.path_to_searchindex_js = "../searchindex-7aa6370b.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-35b608f1.js"></script>
+        <script src="../toc-d0f6b44e.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -588,6 +588,8 @@ SPLADE。</li>
 召回通常优于任意两路组合。</li>
 <li>在索引层面，SINDI 也可以承载 BM25 风格打分：查询侧用逆文档频率作为词项权重，
 文档侧用词频等特征计算出的词项权重作为向量值即可。</li>
+<li>SINDI 不存储 <a href="../advanced/extra_info.html">extra info</a>：以 <code>extra_info_size &gt; 0</code>
+创建时返回 <code>INVALID_ARGUMENT</code>。稀疏向量需要附带 extra info 时请使用 SINDI_V2。</li>
 </ul>
 <h2 id="常用配置"><a class="header" href="#常用配置">常用配置</a></h2>
 <ol>
@@ -632,6 +634,11 @@ SPLADE。</li>
 granted=1和<code>sindi_resources_ready=false</code>。降级结果以显式P1为对照，不保证与已准备
 资源后的并行候选计划相同。串行请求无需准备；VSAG不读取VecBase在线配置。</p>
 <p>每个独立 SearchResource 在构造期间同步创建自己的 worker 组。存在多个索引组的宿主应显式设置 <code>max_background_workers</code>，并按需复用共享 SearchResource；VSAG 不跨独立资源组实施进程级线程总预算。</p>
+<h3 id="阻塞读取资源隔离"><a class="header" href="#阻塞读取资源隔离">阻塞读取资源隔离</a></h3>
+<p>宿主可通过 <code>SearchResource(common, cpu_options, execution_options)</code> 为支持并行文件读取的检索配置独立 IO helper 池。<code>execution_options</code> 类型为 <code>SearchExecutionOptions</code>；其 <code>io</code> 为可选 <code>SearchIOResourceOptions</code>，存在且不设置 <code>workers</code> 时按 <code>min(32, max(4, 2 * visible_cpu_slots))</code> 创建；CPU 槽位结合 affinity 与 cgroup 配额识别。显式值范围为 0–512，0 表示仅由调用线程读取，不借用 CPU 池。该池只分离读取 helper，不并行化读后距离计算；内存读取和单批路径保持原读取方式。</p>
+<p>原两参数构造入口保留共享 CPU/读取池行为。每个独立 SearchResource 创建自己的池；宿主应通过共享构造器复用资源。线程在加载期创建，构造失败不发布半初始化资源；线程数及共享范围不会随请求的并行度改变。新配置入口要求匹配版本的头文件与运行库。</p>
+<p>SINDI v2 的 <code>profile_search</code> 增加 <code>sindi_v2_rerank_io_isolated</code>、<code>sindi_v2_rerank_io_workers</code>、<code>sindi_v2_rerank_io_denied_helpers</code>、<code>sindi_v2_rerank_io_queue_sum_us/max_us</code> 和 <code>sindi_v2_rerank_read_max_us</code>。queue 是后台提交至实际进入 worker 的时间，read 是读取回调墙钟时间；原 <code>rerank_read_wait_us</code> 是调用线程等待 future 的时间，三者不可互相替代。读取槽位包含 caller，IO workers 仅指后台线程。<code>io_busy_snapshot</code>、<code>io_running_snapshot</code> 及累计 <code>io_denied_total</code>、<code>io_failures_total</code> 是共享资源的诊断快照，不能跨查询求和当作进程计数；并发采样不保证各字段同一时刻。</p>
+<p><code>SearchExecutionOptions::helper_policy</code> 可选 <code>SearchHelperPolicy::ONCE</code>（默认，一次准入）或 <code>ELASTIC</code>（任务归还许可、运行中回补及竞争让出）。<code>io</code> 缺省时读取共享CPU helper；<code>io.emplace()</code> 启用自动大小的独立IO池。两者正交，可在同一库中比较四种组合。构造时校验枚举及IO范围，已共享的资源不可在请求中改变策略。ELASTIC适用于使用共享稀疏执行器的SINDI/SINDI v2，不承诺OS同时执行n线程或严格管理服务全部CPU。</p>
 
                     </main>
 

@@ -165,10 +165,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-0c911255.js";
+            window.path_to_searchindex_js = "../searchindex-2e6a753e.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-587ddf82.js"></script>
+        <script src="../toc-00662e8e.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -434,6 +434,12 @@ time-enabled indexes share the boundary-window behavior documented for SINDI.</p
 </thead>
 <tbody>
 <tr><td><code>n_candidate</code></td><td>int</td><td><code>0</code></td><td>Coarse candidate count; <code>0</code> uses the index default derived from <code>topk</code>.</td></tr>
+<tr><td><code>window_parallelism</code></td><td>integer</td><td><code>1</code></td><td>Requested execution slots including the caller, <code>[1,16]</code>; eligible immutable in-memory KNN partitions compute, filter and collect candidates independently.</td></tr>
+<tr><td><code>parallel_n_candidate_ratio</code></td><td>number</td><td><code>2</code></td><td>Total local capacity multiplier R (finite, &gt;=1); merged rerank candidates remain bounded by N.</td></tr>
+<tr><td><code>parallel_rerank_reads</code></td><td>bool</td><td><code>false</code></td><td>Parallelize multiple AsyncIO/libaio rerank read batches within the existing slot limit.</td></tr>
+<tr><td><code>profile_search</code></td><td>bool</td><td><code>false</code></td><td>Collect partition phases, cumulative work and logical rerank reads.</td></tr>
+<tr><td><code>diagnose_search</code></td><td>bool</td><td><code>false</code></td><td>Collect bounded candidate and result digests for controlled quality comparisons. Hashes are diagnostic evidence, not proof of equality.</td></tr>
+<tr><td><code>profile_cpu</code></td><td>bool</td><td><code>false</code></td><td>Sample caller and background-worker CPU time; unavailable clocks are explicitly marked.</td></tr>
 <tr><td><code>filter_callback_limit</code></td><td>uint64</td><td><code>0</code></td><td>Maximum user <code>Filter::CheckValid</code> callback invocations for one filtered search. <code>0</code> disables the limit. Reaching a positive limit stops candidate and window scanning after processing the final callback result and returns the candidates accepted so far, so the result may be partial. The limit applies to the regular KNN and range-search APIs.</td></tr>
 <tr><td><code>query_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td>Fraction of the lowest-weight query terms skipped (<code>[0.0, 1.0)</code>).</td></tr>
 <tr><td><code>term_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td>Fraction of the lowest stored values skipped in each term list (<code>[0.0, 1.0)</code>).</td></tr>
@@ -447,6 +453,65 @@ non-empty term list.</p>
 <code>doc_prune_ratio</code> and search-time <code>query_prune_ratio</code>. With the current <code>0.1</code>
 threshold, it uses distance-array insertion when both ratios are <code>&lt;= 0.1</code>; if
 either ratio is greater than <code>0.1</code>, it uses term-list heap insertion.</p>
+<h3 id="partitioned-parallel-knn"><a class="header" href="#partitioned-parallel-knn">Partitioned parallel KNN</a></h3>
+<p>Inject a shared <code>SearchResource</code> through <code>Engine</code> before index creation/loading. Request
+<code>{"sindi_v2":{"window_parallelism":4,"parallel_n_candidate_ratio":2}}</code>.
+P1, missing resources, mutable/file postings, range and reasoning retain serial execution.
+An eligible search with only one granted slot retains its partition plan and deadline.</p>
+<p>The original <code>SearchResource</code> constructor keeps one-time helper admission and shared CPU/read
+helpers. To request fair helper refill and a separate pool for blocking reads, use the optional
+execution settings when creating the shared resource:</p>
+<pre><code class="language-cpp">vsag::SearchExecutionOptions execution;
+execution.helper_policy = vsag::SearchHelperPolicy::ELASTIC;
+execution.io = vsag::SearchIOResourceOptions{};
+vsag::SearchResource search_resource(common_resources, {}, execution);
+</code></pre>
+<p>CPU helpers default to the visible CPU budget minus the caller. Isolated IO helpers default to
+<code>min(32, max(4, 2 * visible CPU slots))</code>; explicit IO worker counts above 512 are rejected, and
+zero keeps reads on the caller without borrowing CPU helpers. Omitting <code>execution.io</code> retains
+shared CPU/read helpers. Keep the resource alive while the Engine borrows it.
+ELASTIC refills runnable work when resources return; it does not reserve or guarantee the requested
+width. CPU and IO admission are independent, so retrieval and read concurrency may differ.</p>
+<p>Each partition has a local candidate heap. Persistent slots compute distances, evaluate independent
+Filters and update those heaps; the caller merges at most N candidates before reranking.
+With <code>parallel_rerank_reads=true</code>, AsyncIO/libaio reranking can distribute multiple batches of
+globally merged read ranges using the
+same execution-slot limit and shared admission. A single libaio batch remains intact. Range planning,
+distance evaluation and final heap insertion order are preserved; range reads drain before computation
+or error propagation. Memory, mmap and other rerank backends retain their original execution path.
+Read admission is separate from partition admission, so the granted slot counts can differ.
+Parallel reads hold shared worker slots and can increase in-flight IO buffer memory.
+A non-null parallel Filter must implement <code>ConcurrentFilterProvider</code>; a serial fallback leases one
+evaluator. Ordinary filters are not made parallel by a global lock.</p>
+<p>Parallel rerank reads default off and only affect eligible partition searches. P1 and serial
+fallbacks retain their original execution. Enable <code>parallel_rerank_reads=true</code> to compare parallel
+reading with the existing P4 path; it does not alter P/R/N or partition quotas.</p>
+<p>Let C=ceil(R*N), W be routed windows, K_plan=K (N for a distance threshold).
+The plan has G=min(16,W,floor(C/K_plan)); quotas sum to C. The partition count is
+independent of the requested and granted execution slots. Slot admission does not change G
+or quotas. Local truncation and pruning may change results, including ties; serial approximate
+output is a comparator, not ground truth. P1 does not apply R or partitions.</p>
+<p>Parallel deadlines cover lock wait, preparation, partition work, merge, rerank and publication.
+Cancellation is cooperative. Submitted tasks drain before errors escape. Callback permits are
+shared across partitions for one invocation; reaching the limit can return partial candidates.
+Parallel deadline failures return <code>ErrorType::INTERNAL_ERROR</code> after draining, with no result
+Dataset. The serial timeout path can still return partial results and set <code>is_timeout=true</code> in
+the search statistics; enabling window parallelism changes this timeout result contract.</p>
+<p>Per-slot distance scratch is initialized once. Sparse immutable windows then clear only the scanned
+posting IDs, including signed residuals; dense windows retain contiguous full clearing. Windows
+with no matching postings require no extra scratch writes.</p>
+<p><code>profile_search</code> reports partition wall time, cumulative compute/consume/clear/filter time,
+join wait, merge and rerank read/compute. Cumulative times overlap wall time and must not be added.
+<code>profile_cpu</code> reports caller and background-worker CPU. <code>diagnose_search</code> hashes bounded candidates
+and results, never full window scratch arrays. All diagnostics default off. <code>execution_complete</code>
+tracks scan termination; the original <code>complete</code> only describes distance-count coverage.</p>
+<p>Rerank read diagnostics distinguish caller wall time (<code>sindi_v2_rerank_read_us</code>) from overlapping
+read-task time (<code>sindi_v2_rerank_read_sum_us</code>), plus read slots, planned tasks, admission and join wait.
+With <code>profile_search</code> enabled, a non-empty direct fallback in <code>ReadSparseRanges</code> (for example, at most
+100 ranges, zero IO workers or unavailable libaio) schedules no executor work but records one logical
+read task (<code>sindi_v2_rerank_read_tasks=1</code>) and includes the synchronous read duration in
+<code>sindi_v2_rerank_read_sum_us</code>. The task count therefore does not imply background-task submission.
+Empty reads add no task or read duration; read wall time, ranges and bytes describe the actual reads.</p>
 <h2 id="choosing-between-sindi-and-sindi_v2"><a class="header" href="#choosing-between-sindi-and-sindi_v2">Choosing between SINDI and SINDI_V2</a></h2>
 <p>Use SINDI when the full sparse index remains in memory and window-first
 serialization is appropriate. Use SINDI_V2 when persisted postings should be

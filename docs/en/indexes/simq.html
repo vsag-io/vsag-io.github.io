@@ -165,10 +165,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-0c911255.js";
+            window.path_to_searchindex_js = "../searchindex-2e6a753e.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-587ddf82.js"></script>
+        <script src="../toc-00662e8e.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -317,7 +317,7 @@ is computed via <strong>MaxSim</strong> (sum of maximum per-query-token similari
 <ol>
 <li><strong>Graph-driven token partitioning.</strong> Tokens are encoded in a temporary pool. Sampled real tokens initialize an HGraph (batch-built with PiPNN by default); remaining tokens route through the graph, and oversized partitions split dynamically. This is not iterative k-means.</li>
 <li><strong>Representative graph routing.</strong> Each partition selects a real member token as its representative. A quantized HGraph routes each query token to candidate partitions, whose document lists form a coarse-ranked candidate set.</li>
-<li><strong>MaxSim reranking.</strong> The top <code>rerank_k</code> candidate documents are read from memory or disk and decoded. MaxSim is evaluated over these stored representations. With lossy quantization this is not exact scoring against the original FP32 input.</li>
+<li><strong>MaxSim reranking.</strong> By default, the top <code>rerank_k</code> candidate documents are read from memory or disk and decoded. MaxSim is evaluated over these stored representations. With lossy quantization this is not exact scoring against the original FP32 input.</li>
 </ol>
 <p>The nested HGraph uses <code>graph_type="pipnn"</code> for one-shot batch construction. This offers faster build times than the default NSW but requires dense floating-point inputs.</p>
 <p>Each document reachable through the representative graph enters the coarse candidate set once per query, including when its accumulated coarse score is zero or contributions from query tokens cancel out. On very small datasets or with certain quantizations, PiPNN may form fewer clusters than the document count — undivided documents are still guaranteed unique and valid, but the per-query candidate count may be lower.</p>
@@ -418,7 +418,7 @@ query-&gt;Float16MultiVectors(&amp;half_query);
 </table>
 </div>
 <h3 id="fields-under-index_param"><a class="header" href="#fields-under-index_param">Fields under <code>index_param</code></a></h3>
-<p>These are all 16 public SIMQ build fields. Other keys under <code>index_param</code> are rejected.</p>
+<p>These are all 20 public SIMQ build fields. Other keys under <code>index_param</code> are rejected.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -430,6 +430,10 @@ query-&gt;Float16MultiVectors(&amp;half_query);
 <tr><td><code>base_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>Enable the optional LRU page cache for <code>async_io</code>, <code>uring_io</code>, <code>buffer_io</code>, and <code>reader_io</code>. Ignored by <code>memory_io</code>, <code>block_memory_io</code>, and <code>mmap_io</code> (<code>NoCache</code>).</td></tr>
 <tr><td><code>base_cache_total_size</code></td><td>unsigned int</td><td><code>268435456</code> (256 MiB)</td><td>Non-negative byte budget for that cache. Capacity is rounded down to 128 KiB pages; less than one page (including <code>0</code>) disables caching even when enabled. Applies to the document-code IO instance, not the representative graph.</td></tr>
 <tr><td><code>quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Factory-supported document/graph storage types: <code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8_uniform</code>, <code>int8</code>. See the <code>int8</code> caveat below; this is independent of the input <code>dtype</code>.</td></tr>
+<tr><td><code>rerank_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Default preserves existing storage selected by <code>quantization_type</code>. <code>rabitq_split</code> requires FP32 input and FP32 coarse quantization, and stores document tokens in configurable RaBitQ split codes. <code>rabitq_split_3_5</code> is the legacy fixed 3+5 alias. Static Build only.</td></tr>
+<tr><td><code>rabitq_bits_per_dim_base</code></td><td>integer</td><td>—</td><td>Required for <code>rabitq_split</code>; resident filter bits (1–7).</td></tr>
+<tr><td><code>rabitq_bits_per_dim_precise</code></td><td>integer</td><td>—</td><td>Required for <code>rabitq_split</code>; supplement bits (1–7). Sum of filter and supplement bits must be at most 8.</td></tr>
+<tr><td><code>rabitq_bits_per_dim_query</code></td><td>integer</td><td><code>32</code></td><td>Optional for <code>rabitq_split</code>; only 32 is supported.</td></tr>
 <tr><td><code>build_thread_count</code></td><td>unsigned int</td><td><code>1</code></td><td>Shared parser accepts non-negative integers without a SIMQ-specific positive check; use <code>&gt;= 1</code>. Controls construction/representative HGraphs and clustering work, not a per-query parallelism override. Clustering uses at least one worker.</td></tr>
 <tr><td><code>enable_build_centroid_updates</code></td><td>bool</td><td><code>false</code></td><td>Update cluster centers as tokens are inserted during the initial Build and enable parallel token insertion. The final representative graph uses cluster means. The default uses fixed seed centers during clustering and selects a representative token per cluster.</td></tr>
 <tr><td><code>init_cluster_ratio</code></td><td>float</td><td><code>0.2</code></td><td>In <code>(0, 1]</code>; fraction of tokens selected as initial seeds. Smaller values tend to produce fewer, larger partitions.</td></tr>
@@ -461,7 +465,7 @@ faster coarse search at the cost of recall. Start with
 <code>split_start_idx</code>, then tune with the search parameters.</p>
 </blockquote>
 <h2 id="search-parameters"><a class="header" href="#search-parameters">Search parameters</a></h2>
-<p>The following fields under the <code>simq</code> sub-object apply to both <code>KnnSearch</code> and <code>RangeSearch</code>:</p>
+<p>Set search parameters under <code>simq</code>:</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -470,10 +474,18 @@ faster coarse search at the cost of recall. Start with
 <tbody>
 <tr><td><code>coarse_k</code></td><td>int</td><td><code>-1</code> → build value</td><td>Positive values override the build value; omitted or <code>&lt;= 0</code> falls back to it. More clusters per query token widen the candidate pool, usually at higher latency.</td></tr>
 <tr><td><code>rerank_k</code></td><td>int</td><td><code>-1</code> → build value</td><td>Positive values override the build value; omitted or <code>&lt;= 0</code> falls back to it. More candidates increase MaxSim IO/compute; this is independent of requested <code>topk</code>/range output size.</td></tr>
+<tr><td><code>adaptive_rerank</code></td><td>bool</td><td><code>false</code></td><td>When enabled, skip both build-time and query-time <code>rerank_k</code> limits and consider all documents found by coarse search. This can improve recall at higher CPU and memory cost. Requires split KNN with <code>rabitq_pruning: true</code>; other combinations are rejected.</td></tr>
+<tr><td><code>rabitq_pruning</code></td><td>bool</td><td><code>true</code></td><td>Only affects KNN in split mode. Uses probabilistic lower bounds to avoid supplement reads; may change returned top-k. <code>false</code> fully refines all retained candidates using stored 8-bit codes. Range search ignores this switch.</td></tr>
 <tr><td><code>timeout_ms</code></td><td>int</td><td>omitted (no deadline)</td><td>Soft elapsed-time budget in milliseconds. Presence enables timing; the parser has no positivity check, so <code>&lt;= 0</code> is an immediately expired budget, not “disabled”. Can return partial or empty results.</td></tr>
 </tbody>
 </table>
 </div>
+<p>SIMQ parses and validates search parameters before returning early for an empty index
+(KNN or range) or <code>k = 0</code> (KNN). Invalid parameters such as a non-boolean
+<code>adaptive_rerank</code> can therefore produce <code>INVALID_ARGUMENT</code> instead of an empty result.</p>
+<p>With split KNN pruning, a timeout during the lower-bound scan returns <strong>no results</strong>
+(<code>is_timeout = true</code>): bounds alone are not refined scores. With <code>adaptive_rerank: true</code>,
+the scan covers all coarse candidates, so the same <code>timeout_ms</code> budget may expire more often.</p>
 <p>The timeout starts before coarse search but does not interrupt representative-graph searches or
 in-flight IO/MaxSim work. It is checked after coarse search and between rerank work units
 (up to 32 documents per KNN batch; one document for range search), and again before returning.
@@ -528,11 +540,11 @@ auto values = result-&gt;GetStatistics(
 <tr><th>Key</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>dist_cmp</code></td><td>Exact MaxSim distance comparisons during reranking</td></tr>
+<tr><td><code>dist_cmp</code></td><td>Full stored-code MaxSim distance comparisons during reranking (excluding split bound checks)</td></tr>
 <tr><td><code>simq_coarse_dist_cmp</code></td><td>Distance comparisons performed by representative-graph searches</td></tr>
 <tr><td><code>simq_coarse_probe_count</code></td><td>Representative clusters probed across all query tokens</td></tr>
 <tr><td><code>simq_coarse_candidate_count</code></td><td>Unique document candidates produced by coarse search before applying <code>rerank_k</code></td></tr>
-<tr><td><code>simq_rerank_candidate_count</code></td><td>Candidates retained after applying <code>rerank_k</code></td></tr>
+<tr><td><code>simq_rerank_candidate_count</code></td><td>Candidates retained before pruning (no <code>rerank_k</code> cap in adaptive mode)</td></tr>
 <tr><td><code>simq_filtered_candidate_count</code></td><td>Rerank candidates rejected by the supplied filter</td></tr>
 <tr><td><code>simq_result_count</code></td><td>Results returned after reranking and range/top-k limits</td></tr>
 <tr><td><code>simq_limited_size_applied</code></td><td>Whether <code>RangeSearch</code> truncated matches to <code>limited_size</code></td></tr>
@@ -590,8 +602,10 @@ overflows; centering it keeps the two halves balanced.</li>
 <p>Dataset input type and storage quantization are independent. SIMQ encodes tokens before partition construction and uses the selected quantizer’s native code-to-code distance for partition maintenance. Both construction and representative HGraphs use quantized base storage without an FP32 reorder copy. Temporary FP32 decoding remains necessary for graph insertion/query APIs and mean accumulation; this is not zero-decode construction.</p>
 <p>Construction avoids a full FP32 flattened token copy. It uses a temporary encoded token pool, token-address metadata, and at most 4096 FP32 tokens per training/staging buffer. The encoded pool duplicates document codes until Build returns. Caller-owned input and O(tokens) metadata still contribute to peak memory. Build passes a deterministic sample of at most 4096 tokens to the document quantizer’s Train method (sampling with replacement for larger inputs); whether training learns data-dependent state is quantizer-specific. Subsequent Add calls reuse the document model without retraining. HGraphs own separate models and never exchange encoded bytes across models.</p>
 <p>Use <code>Build(first_batch)</code> followed by <code>Add(next_batch)</code> for incremental ingestion. The first batch should represent subsequent data. A quantized or incrementally built index need not produce the same partitions or recall as an all-at-once FP32 build; benchmark your workload. SIMQ supports only the inner-product metric. FP16 input avoids a full FP32 input copy, but individual tokens and queries may still be widened for computation.</p>
+<h3 id="static-split-reranking"><a class="header" href="#static-split-reranking">Static split reranking</a></h3>
+<p>Set <code>rerank_quantization_type: "rabitq_split"</code>, <code>rabitq_bits_per_dim_base: 3</code>, and <code>rabitq_bits_per_dim_precise: 5</code> under <code>index_param</code> with <code>dtype: "float32"</code>, <code>metric_type: "ip"</code> and <code>quantization_type: "fp32"</code>. Supported <code>base_io_type</code> values are <code>memory_io</code>, <code>block_memory_io</code>, <code>buffer_io</code>, and <code>async_io</code>. The filter records remain resident; the supplements use the selected backend. For example, use 1+7, 2+6, 3+5, or 4+4 to trade resident memory against supplement I/O. The legacy <code>rabitq_split_3_5</code> mode takes no bit parameters and remains compatible with 3+5 version-3 indexes; loading requires matching bit widths. The coarse graph remains FP32. Document and query tokens must be finite and have squared L2 norm no greater than <code>FLT_MAX / 2^24</code>; the conservative margin protects intermediate FP32 calculations after centroid centering. The mode is lossy and the bounds are probabilistic, not a deterministic top-k guarantee; disabling pruning still scores the quantized representation, not original input. <code>Add</code> is unsupported before and after Build or Deserialize.</p>
 <h3 id="serialization-compatibility"><a class="header" href="#serialization-compatibility">Serialization compatibility</a></h3>
-<p>New readers support legacy, unversioned SIMQ indexes when constructed with matching dimension and document quantization. Legacy representative graphs remain FP32 to preserve existing search behavior. Load reconstructs document-model representative codes and refreshes token distances, requiring an O(tokens) migration pass with bounded vector scratch; subsequent incremental partitions are not promised to match older implementations. Resaving preserves the actual graph quantization and upgraded representative metadata. New writes use SIMQ format version 1; unknown versions and mismatched dimensions/quantizers are rejected. Reading new files with older binaries is not guaranteed.</p>
+<p>New readers support legacy, unversioned SIMQ indexes when constructed with matching dimension and document quantization. Legacy representative graphs remain FP32 to preserve existing search behavior. Load reconstructs document-model representative codes and refreshes token distances, requiring an O(tokens) migration pass with bounded vector scratch; subsequent incremental partitions are not promised to match older implementations. Resaving preserves the actual graph quantization and upgraded representative metadata. Mutable-layout regular writes use SIMQ format version 1; split writes before SetImmutable use version 3. After SetImmutable, both storage types use compact version 4, recording the storage layout explicitly, retaining serving statistics, and omitting build-only maintenance vectors. Versions 0–3 remain readable with matching parameters; split archives require matching rerank quantization on load; unknown versions and mismatched dimensions/quantizers are rejected. Reading new files with older binaries is not guaranteed.</p>
 
                     </main>
 

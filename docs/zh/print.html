@@ -166,10 +166,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-3c8ce5c5.js";
+            window.path_to_searchindex_js = "searchindex-7aa6370b.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-35b608f1.js"></script>
+        <script src="toc-d0f6b44e.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -469,6 +469,57 @@ auto index = vsag::Factory::CreateIndex("sindi_v2", params).value();
 <li><code>dim</code>：向量维度，必须与后续写入的数据一致。</li>
 </ul>
 <p>索引特有参数以嵌套对象形式提供，例如 HGraph 在构建期使用 <code>index_param</code> 子对象（<code>hgraph</code> 保留给 <code>ef_search</code> 等查询期参数）。</p>
+<h2 id="可选的延迟构建lazy"><a class="header" href="#可选的延迟构建lazy">可选的延迟构建（Lazy）</a></h2>
+<p>在 <code>hgraph</code> 或 <code>ivf</code> 上启用顶层 <code>lazy</code> 特性，可先使用穷举检索的 BruteForce
+索引，在集合增长后同步构建目标索引。目标索引的构建参数仍放在 <code>index_param</code> 中，例如：</p>
+<pre><code class="language-json">{
+    "dim": 128,
+    "dtype": "float32",
+    "metric_type": "l2",
+    "lazy": {"enabled": true, "transition_threshold": 1000},
+    "index_param": {"base_quantization_type": "fp32", "max_degree": 32}
+}
+</code></pre>
+<p>将上述 JSON 传给 <code>Factory::CreateIndex("hgraph", params)</code>。阈值必须为正整数，默认
+<code>1000</code>。省略 <code>lazy</code> 或设置 <code>enabled: false</code> 时使用普通索引。不支持的目标索引及未知
+lazy 参数会被拒绝。</p>
+<ul>
+<li><code>Build</code> 时低于阈值保持 flat，达到阈值直接构建目标索引。<code>Add</code> 根据 flat 存活向量数
+触发单向转换。若转换失败，已经成功写入 flat 的数据仍然存在，后续 <code>Add</code> 可重试。
+转换期间会暂时同时持有两个索引及回放数据。</li>
+<li>两阶段均使用目标索引的查询参数子对象（<code>hgraph</code> 或 <code>ivf</code>）；即使集合较小，也应传入
+合法的目标查询参数。仅支持单条查询，支持 ID 过滤。不支持 iterator/session、批量查询、
+<code>UpdateId</code> 及流式（streaming）序列化接口。</li>
+<li>HGraph 支持稠密 <code>float32</code>、<code>fp16</code>、<code>bf16</code> 输入，配置 extra info 时支持其过滤；
+不支持属性过滤、融合 RaBitQ、增量 PIPNN 和 MCI。仅允许独立的内存 I/O。
+通用 Lazy HGraph 不支持 <code>use_old_serial_format=true</code> 或 <code>ignore_reorder=true</code>，
+以免序列化或克隆时丢失原始向量或精排编码。
+通用 Lazy 拒绝快照配置无法保留的 <code>graph_type="odescent"</code> 和 <code>build_by_base=true</code>。
+使用 RaBitQ 基础编码时，必须设置 <code>store_raw_vector=true</code> 或使用精排编码重排，
+才能在晋升后继续 <code>Add</code>。仅用基础编码重排不满足此条件。
+范围查询和原始向量读取取决于具体配置，调用前请使用 <code>CheckFeature</code> 检查。</li>
+<li>IVF 限定为 FP32 输入及 FP32 基础量化，普通 IVF CPU K-means 分区，每向量一个桶，
+不支持残差编码、重排、属性、extra info 和桶内图。阈值和训练样本数均不得小于桶数。
+不支持删除及向量更新，不得启用 <code>disable_bucket_scan</code>。</li>
+<li>通用 Lazy 的 KNN 和范围查询在两个阶段都仅接受一条查询，参数不能为空，须提供
+<code>hgraph.ef_search</code> 或 <code>ivf.scan_buckets_count</code>。不要依赖旧版平坦阶段的默认参数或批量行为。
+KNN 的 <code>k</code> 必须为正。平坦阶段的 IVF 会校验参数，但执行全量扫描，仅 <code>ivf.parallelism</code>
+控制扫描并行度，选桶、重排和超时参数不限制扫描。</li>
+<li>通用 HGraph 的能力在晋升前后保持一致。范围查询要求基础编码为 FP32、FP16、BF16、
+SQ8-local 或 SQ4-local。读取原始向量要求 float32 输入、FP32 基础编码和非余弦度量。
+余弦回放所保留的模长不意味着可读取原始向量。<code>GetIndexType()</code> 表示目标类型而非当前阶段，
+请使用 <code>CheckFeature</code> 检查操作支持情况。</li>
+<li>Lazy 使用独立的序列化格式，校验目标类型、阶段及配置。反序列化时使用相同的 lazy
+目标和配置；不能与普通目标索引的文件互换。</li>
+</ul>
+<p>旧版 <a href="#lazyhgraph-1"><code>lazy_hgraph</code></a> 入口保留原有嵌套参数、索引身份及序列化格式，
+不得与顶层 <code>lazy</code> 参数混用。
+已有 v1 文件须通过 <code>lazy_hgraph</code> 加载，不能用开启 <code>lazy</code> 的 <code>hgraph</code> 直接读取。
+迁移时，请用原始向量和 ID 按新配置重新构建索引，再序列化新索引。重新保存旧索引仍会写出 v1 格式。</p>
+<p>两个入口中，触发阈值的 <code>Add</code> 都会同步构建目标索引。构建期间，查询、写入及序列化均需等待。
+序列化也会在生成快照期间独占索引，请勿在写入回调中再次访问同一索引。</p>
+<p>通用 lazy HGraph 晋升后，若仍有标记删除的记录，<code>Serialize</code> 和 <code>Clone</code> 会返回
+<code>UNSUPPORTED_INDEX_OPERATION</code>，因为原生格式不保存这些删除标记。请用有效数据重建后再保存。</p>
 <h2 id="示例创建-hgraph-索引"><a class="header" href="#示例创建-hgraph-索引">示例：创建 HGraph 索引</a></h2>
 <pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
@@ -759,7 +810,10 @@ false；true 也不是所有执行路径均已插桩的证明。请结合支持�
 绑定（<code>pyvsag</code> 即基于它构建）的基础，也适合需要不透明句柄和纯 C 函数的应用。该头文件可同时被 C
 和 C++ 包含。</p>
 <p><code>libvsag_c</code>（共享库，需 <code>ENABLE_PYBINDS=ON</code> 构建）只导出 <code>vsag_*</code> 符号。C API 通过
-<code>VSAG_C_API_VERSION</code> 标识版本，绑定在加载库时应将其与 <code>vsag_c_api_version()</code> 比较。</p>
+<code>VSAG_C_API_VERSION</code> 标识版本，当前为 <code>3</code>；绑定在加载库时应将其与 <code>vsag_c_api_version()</code>
+比较。版本 2 新增了下文描述的索引检查、分析与文件加载函数；版本 1 中没有这些函数。版本 3 新增了
+带回失败 ID 的构建/写入入口、用于上报序列化/反序列化文件 I/O 失败的 <code>VSAG_FILE_IO_PREFIX</code>
+消息前缀，并明确了 <code>vsag_index_knn_search</code> 的 k/空索引契约。</p>
 <p>面向 Linux x86_64 的独立 C 产物包（<code>vsag-c-&lt;version&gt;-linux-x86_64.tar.gz</code>）包含 C 头文件、
 <code>libvsag_c.so</code> 及其运行时依赖说明，纯 C 程序无需 C++ 工具链即可使用 VSAG。参见
 <a href="#独立-c-产物包">独立 C 产物包</a>。</p>
@@ -773,6 +827,8 @@ false；true 也不是所有执行路径均已插桩的证明。请结合支持�
 <li><strong>借用缓冲区：</strong> 向量、id 和过滤器数据不会被库复制或释放。传给某次调用的缓冲区只需在该调用期间
 有效；挂到 dataset 或 bitmap 过滤器上的缓冲区需在该句柄使用期间保持有效。</li>
 <li><strong>返回的指针：</strong> 从句柄读取的指针在该句柄销毁前有效。</li>
+<li><strong>返回的字符串：</strong> 写入 <code>char**</code> 输出参数的字符串由调用方持有，用 <code>vsag_string_destroy</code>
+释放；调用失败时为 <code>NULL</code>。</li>
 <li><strong>类型：</strong> 签名中只使用定宽整数；标志位为 <code>int32_t</code>（0 表示假）。</li>
 <li><strong>参数：</strong> 索引参数和搜索参数与 C++ API 一样是 JSON 字符串。</li>
 <li><strong>线程：</strong> 索引可被并发搜索。dataset、过滤器和搜索结果可并发读取，但在其他线程使用时不得修改
@@ -851,9 +907,124 @@ vsag_index_destroy(index);
 <li><strong>复制与复用：</strong> <code>vsag_index_clone</code>、<code>vsag_index_export_model</code>。</li>
 <li><strong>持久化：</strong> <code>vsag_index_serialize_file</code>、<code>vsag_index_deserialize_file</code>；对于把索引字节放在自有
 存储中的宿主，还有 <code>vsag_index_serialize_writer</code> 和 <code>vsag_index_deserialize_reader</code>。</li>
+<li><strong>检查与分析：</strong> <code>vsag_index_get_stats</code>、<code>vsag_index_analyze_by_search</code>、
+<code>vsag_index_check_feature</code>、<code>vsag_inspect_index_file</code>、<code>vsag_index_load_file</code>。</li>
 </ul>
 <p>是否支持仍取决于所选索引，不支持的操作返回 <code>VSAG_UNSUPPORTED_INDEX_OPERATION</code>。请检查返回的
 错误码是否为 <code>VSAG_READ_ERROR</code>、<code>VSAG_MISSING_FILE</code> 等非成功值，不要假定文件操作一定完成。</p>
+<h2 id="检查分析与加载"><a class="header" href="#检查分析与加载">检查、分析与加载</a></h2>
+<p>这些函数无需 C++ API 即可描述并重新打开索引。</p>
+<p><code>vsag_index_get_stats(index, &amp;json)</code> 渲染与 <code>Index::GetStats()</code> 相同的文档：一个 JSON 对象，
+描述已加载到内存中的索引的运行时统计信息。不支持静态分析的索引返回
+<code>VSAG_UNSUPPORTED_INDEX_OPERATION</code>。</p>
+<p><code>vsag_index_analyze_by_search(index, query, k, parameters, filter, &amp;json)</code> 用一组查询（可含
+多条）搜索索引，每条查询最多保留 <code>k</code> 个近邻，并返回描述搜索行为的 JSON 报告：平均距离、有
+ground truth 时的召回率、耗时，以及 <code>_analysis</code> 元数据块。<code>parameters</code> 是搜索参数，<code>k</code> 须在
+1 到 4294967295 之间。<code>filter</code> 为保留参数，必须传 <code>NULL</code>：分析目前不应用过滤条件，传入非
+<code>NULL</code> 的 filter 返回 <code>VSAG_UNSUPPORTED_INDEX_OPERATION</code>。<code>query</code> 为 <code>NULL</code> 或 <code>k</code> 不在
+[1, 4294967295] 范围内时返回 <code>VSAG_INVALID_ARGUMENT</code>。</p>
+<p><code>vsag_inspect_index_file(file_path, &amp;json)</code> 读取序列化索引文件的 footer，返回 JSON 描述——
+<code>index_name</code>、<code>build_params</code>、<code>dim</code>、<code>data_type</code>、<code>metric_type</code>、<code>extra_info_size</code>、
+<code>has_footer</code>、<code>metadata_complete</code> 等——而无需重建索引。文件不存在返回 <code>VSAG_MISSING_FILE</code>，
+没有可用 footer 的文件返回 <code>VSAG_INVALID_BINARY</code>。返回的 <code>build_params</code> 用于描述文件，可能是
+内部的 <code>index_param</code> 形式，因此不能作为 <code>vsag_index_create</code> 或 <code>vsag_index_load_file</code> 的构建参数；
+重新打开这类文件时传 <code>NULL</code> 构建参数即可。</p>
+<p><code>vsag_index_load_file(file_path, build_parameter, &amp;index)</code> 加载文件中存储的 HGraph 索引，返回的
+句柄与 <code>vsag_index_create</code> 创建的句柄用法完全相同。索引类型不是 HGraph 的文件返回
+<code>VSAG_UNSUPPORTED_INDEX_OPERATION</code>，错误信息中会指明文件中记录的索引类型。<code>build_parameter</code>
+可为 <code>NULL</code>：此时索引按文件 footer 中记录的参数重建。传入 <code>build_parameter</code> 时优先生效。对于带 footer 的文件，索引类型来自
+footer，因此传入与 <code>vsag_index_create</code> 相同的参数即可；对于没有 footer 的文件，参数必须自行
+指明索引类型（例如带 <code>"type"</code> 字段）。对于未记录足够元数据、无法自行重建的文件（例如 footer
+尚未保存构建参数时写出的旧文件），必须传入构建参数。与 <code>vsag_index_create</code> 一样，加载出的索引使用进程默认的分配器和线程池。出错时
+<code>*out_index</code> 为 <code>NULL</code>。</p>
+<p>三个 JSON 结果都是由库 <code>malloc</code> 分配、由调用方持有的字符串。用 <code>vsag_string_destroy</code> 释放
+（它也接受 <code>NULL</code>），并按需一直保留；它们不依赖索引或文件。</p>
+<pre><code class="language-c">char* info = NULL;
+vsag_error_t* error = vsag_inspect_index_file("my.index", &amp;info);
+if (error != NULL) {
+    vsag_error_destroy(error);   /* info 为 NULL */
+} else {
+    /* 使用 info */
+    vsag_string_destroy(info);
+}
+</code></pre>
+<h3 id="特性名称"><a class="header" href="#特性名称">特性名称</a></h3>
+<p><code>vsag_index_check_feature(index, name, &amp;supported)</code> 报告索引是否支持某个特性：
+<code>*out_supported</code> 为 <code>1</code> 或 <code>0</code>。名称是稳定的字符串——即 <code>include/vsag/index_features.h</code>
+中的 C++ 枚举去掉 <code>SUPPORT_</code> 前缀并转为小写——因此绑定不依赖数值枚举值。未知名称返回
+<code>VSAG_INVALID_ARGUMENT</code>。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>名称</th><th>特性</th></tr>
+</thead>
+<tbody>
+<tr><td><code>need_train</code></td><td>使用前需要训练</td></tr>
+<tr><td><code>build</code></td><td>从数据集构建</td></tr>
+<tr><td><code>add_after_build</code></td><td>构建后继续添加向量</td></tr>
+<tr><td><code>add_from_empty</code></td><td>向空索引添加向量</td></tr>
+<tr><td><code>knn_search</code></td><td>k 近邻搜索</td></tr>
+<tr><td><code>knn_search_with_id_filter</code></td><td>带 id 过滤的 knn 搜索</td></tr>
+<tr><td><code>range_search</code></td><td>范围搜索</td></tr>
+<tr><td><code>range_search_with_id_filter</code></td><td>带 id 过滤的范围搜索</td></tr>
+<tr><td><code>knn_iterator_filter_search</code></td><td>基于迭代器的过滤搜索</td></tr>
+<tr><td><code>delete_by_id</code></td><td>按 id 删除向量</td></tr>
+<tr><td><code>batch_search</code></td><td>批量搜索</td></tr>
+<tr><td><code>metric_type_l2</code></td><td>L2 距离度量</td></tr>
+<tr><td><code>metric_type_inner_product</code></td><td>内积距离度量</td></tr>
+<tr><td><code>metric_type_cosine</code></td><td>余弦距离度量</td></tr>
+<tr><td><code>serialize_file</code></td><td>序列化到文件</td></tr>
+<tr><td><code>serialize_binary_set</code></td><td>序列化到 binary set</td></tr>
+<tr><td><code>serialize_write_func</code></td><td>通过写回调序列化</td></tr>
+<tr><td><code>deserialize_file</code></td><td>从文件反序列化</td></tr>
+<tr><td><code>deserialize_binary_set</code></td><td>从 binary set 反序列化</td></tr>
+<tr><td><code>deserialize_reader_set</code></td><td>从 reader set 反序列化</td></tr>
+<tr><td><code>reset</code></td><td>重置索引</td></tr>
+<tr><td><code>feedback</code></td><td>反馈</td></tr>
+<tr><td><code>cal_distance_by_id</code></td><td>按 id 计算距离</td></tr>
+<tr><td><code>train_with_multi_thread</code></td><td>多线程训练</td></tr>
+<tr><td><code>build_with_multi_thread</code></td><td>多线程构建</td></tr>
+<tr><td><code>batch_add_with_multi_thread</code></td><td>多线程批量添加</td></tr>
+<tr><td><code>search_one_with_multi_thread</code></td><td>多线程单条搜索</td></tr>
+<tr><td><code>batch_search_with_multi_thread</code></td><td>多线程批量搜索</td></tr>
+<tr><td><code>add_concurrent</code></td><td>并发添加</td></tr>
+<tr><td><code>update_id_concurrent</code></td><td>并发更新 id</td></tr>
+<tr><td><code>update_vector_concurrent</code></td><td>并发更新向量</td></tr>
+<tr><td><code>update_extra_info_concurrent</code></td><td>并发更新 extra info</td></tr>
+<tr><td><code>search_concurrent</code></td><td>并发搜索</td></tr>
+<tr><td><code>delete_concurrent</code></td><td>并发删除</td></tr>
+<tr><td><code>add_search_concurrent</code></td><td>并发添加与搜索</td></tr>
+<tr><td><code>add_delete_concurrent</code></td><td>并发添加与删除</td></tr>
+<tr><td><code>search_delete_concurrent</code></td><td>并发搜索与删除</td></tr>
+<tr><td><code>add_search_delete_concurrent</code></td><td>并发添加、搜索与删除</td></tr>
+<tr><td><code>estimate_memory</code></td><td>按数据量估算内存</td></tr>
+<tr><td><code>get_memory_usage</code></td><td>报告内存占用</td></tr>
+<tr><td><code>check_id_exist</code></td><td>检查 id 是否存在</td></tr>
+<tr><td><code>merge_index</code></td><td>合并同类型索引</td></tr>
+<tr><td><code>get_extra_info_by_id</code></td><td>按 id 读取 extra info</td></tr>
+<tr><td><code>get_raw_vector_by_ids</code></td><td>按 id 读取原始向量</td></tr>
+<tr><td><code>get_data_by_ids</code></td><td>按 id 读取数据</td></tr>
+<tr><td><code>export_ids</code></td><td>导出 id</td></tr>
+<tr><td><code>knn_search_with_ex_filter</code></td><td>带 extra info 过滤的 knn 搜索</td></tr>
+<tr><td><code>clone</code></td><td>克隆索引</td></tr>
+<tr><td><code>export_model</code></td><td>导出模型</td></tr>
+<tr><td><code>tune</code></td><td>调优索引</td></tr>
+<tr><td><code>batch_calc_distance_by_id</code></td><td>按 id 批量计算距离</td></tr>
+<tr><td><code>continue_search_session</code></td><td>续搜会话</td></tr>
+<tr><td><code>get_stats</code></td><td>通过 <code>vsag_index_get_stats</code> 进行静态分析</td></tr>
+<tr><td><code>analyze_index_by_search</code></td><td>通过 <code>vsag_index_analyze_by_search</code> 进行查询分析</td></tr>
+</tbody>
+</table>
+</div>
+<pre><code class="language-c">int32_t supported = 0;
+if (vsag_index_check_feature(index, "get_stats", &amp;supported) == NULL &amp;&amp; supported == 1) {
+    char* stats = NULL;
+    if (vsag_index_get_stats(index, &amp;stats) == NULL) {
+        /* 使用 stats */
+        vsag_string_destroy(stats);
+    }
+}
+</code></pre>
 <h2 id="宿主存储回调"><a class="header" href="#宿主存储回调">宿主存储回调</a></h2>
 <p><code>vsag_index_serialize_writer(index, write_fn, user_data)</code> 把序列化后的字节交给
 <code>write_fn(user_data, offset, size, data)</code>。<code>vsag_index_deserialize_reader(index, read_fn, size_fn, user_data)</code> 通过 <code>read_fn(user_data, offset, size, dest)</code> 和 <code>size_fn(user_data)</code> 读回；
@@ -961,7 +1132,8 @@ export PYTHONPATH="$PWD/python"
 <p><code>PYVSAG_LIBRARY</code> 指定要加载的 <code>libvsag_c</code>；未设置时，<code>pyvsag</code> 加载与 Python 文件放在一起的那一份。</p>
 <h2 id="快速开始"><a class="header" href="#快速开始">快速开始</a></h2>
 <p><code>pyvsag.Index(name, parameters)</code> 接受索引名称和 JSON 字符串形式的参数，与 C++ 的
-<code>vsag::Factory::CreateIndex</code> 签名对应：</p>
+<code>vsag::Factory::CreateIndex</code> 签名对应。也接受 <code>dict</code>（或任意 <code>Mapping</code>）并序列化为 JSON，
+便于在代码中直接构造参数：</p>
 <pre><code class="language-python">import json
 import numpy as np
 import pyvsag
@@ -1025,8 +1197,8 @@ for rid, rdist in zip(result_ids, result_dists):
 <tr><th>方法</th><th>返回值</th></tr>
 </thead>
 <tbody>
-<tr><td><code>knn_search(vector, k, parameters)</code></td><td><code>(ids, distances)</code>：形状为 <code>(k,)</code> 的数组（<code>int64</code>、<code>float32</code>）。搜索未能填满的位置为 <code>-1</code>。</td></tr>
-<tr><td><code>knn_search(index_pointers, indices, values, k, parameters)</code></td><td>稀疏查询批次的同样结果，形状为 <code>(num_queries, k)</code>。</td></tr>
+<tr><td><code>knn_search(vector, k, parameters)</code></td><td><code>(ids, distances)</code>：形状为 <code>(actual_count,)</code> 的数组（<code>int64</code>、<code>float32</code>）。只返回实际命中，不补齐到 k。</td></tr>
+<tr><td><code>knn_search(index_pointers, indices, values, k, parameters)</code></td><td>稀疏查询批次的矩形结果，形状为 <code>(num_queries, k)</code>，以 ID <code>-1</code> / 距离 <code>+inf</code> 补齐。</td></tr>
 <tr><td><code>range_search(point, threshold, parameters)</code></td><td><code>threshold</code> 范围内所有结果的 <code>(ids, distances)</code>；没有结果时为空数组。</td></tr>
 <tr><td><code>knn_search_with_statistics(...)</code> / <code>range_search_with_statistics(...)</code></td><td>上述数组，外加 JSON 字符串形式的搜索统计信息（稀疏批次为字符串列表）。见 <a href="#查询统计信息">搜索统计</a>。</td></tr>
 </tbody>
@@ -1055,7 +1227,109 @@ result_ids, result_dists = index.knn_search(
 new_index = pyvsag.Index("hgraph", index_params)
 new_index.load("index.bin")
 </code></pre>
-<p>底层序列化或反序列化失败（包括文件无法打开）时，<code>save</code> 与 <code>load</code> 会抛出 <code>RuntimeError</code>。</p>
+<p>文件打开或最终 stream I/O 失败时，<code>save</code> 与 <code>load</code> 抛出 <code>OSError</code>；核心序列化/反序列化失败抛出 <code>VsagError</code>。保存失败不保证事务性回滚，可能留下部分文件。这里沿用 native stream 格式，不引入 Python 专属持久化格式。</p>
+<h2 id="诊断"><a class="header" href="#诊断">诊断</a></h2>
+<p><code>pyvsag</code> 暴露了库的诊断能力：已构建索引的静态分析、针对搜索质量的查询分析，以及序列化索引
+文件的元信息读取。这些能力都不会重建索引，也不会改变索引配置。诊断功能（<code>get_stats</code>、
+<code>analyze</code>、<code>Index.from_file</code>、<code>supports</code> 的诊断特性以及命令行）仅支持 HGraph 索引；
+<code>pyvsag.analyze.inspect_file</code> 可读取任意序列化索引文件的元信息。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>接口</th><th>返回值</th><th>用途</th></tr>
+</thead>
+<tbody>
+<tr><td><code>index.get_stats()</code></td><td><code>dict</code></td><td>HGraph 索引的静态结构与健康度指标；其他索引会抛出 <code>ValueError</code>。</td></tr>
+<tr><td><code>index.analyze(queries, k, parameters=None, *, groundtruth=None, base=None, save_groundtruth=None, filter=None, missed_recall=None)</code></td><td><code>dict</code></td><td>对 <code>queries</code> 执行搜索，每个查询保留 <code>k</code> 个近邻，并报告召回率与时延；<code>missed_recall</code> 可对未召回的参照近邻做逐查询归因。仅支持 HGraph，其他索引会抛出 <code>ValueError</code>。</td></tr>
+<tr><td><code>index.supports(feature)</code></td><td><code>bool</code></td><td>索引是否支持指定特性，例如 <code>"get_stats"</code>、<code>"analyze_index_by_search"</code>、<code>"knn_search"</code> 或 <code>"serialize_file"</code>。名称未知时抛出 <code>ValueError</code>。诊断特性 <code>"get_stats"</code> 与 <code>"analyze_index_by_search"</code> 对非 HGraph 索引返回 <code>False</code>。</td></tr>
+<tr><td><code>Index.from_file(path, build_parameter=None)</code></td><td><code>Index</code></td><td>重新打开已保存的 HGraph 索引文件，名称、数据类型与维度取自文件。加载其他类型的索引会抛出 <code>RuntimeError</code>，错误信息中指明索引类型。</td></tr>
+<tr><td><code>pyvsag.analyze.inspect_file(path)</code></td><td><code>dict</code></td><td>在不重建索引的情况下读取文件元信息（<code>index_name</code>、<code>dim</code>、<code>data_type</code>、<code>metric_type</code>、<code>build_params</code> 等）。</td></tr>
+</tbody>
+</table>
+</div>
+<p>同一条诊断流水线也可以从命令行使用：安装 wheel 后会提供 <code>pyvsag-analyze-index</code>
+（也可 <code>python -m pyvsag.analyze</code>），它加载已保存的 HGraph 索引文件、可选地做查询分析，并以 JSON、文本、
+Markdown 或 HTML 输出报告。详见<a href="#索引分析analyzeindexbysearch-与-pyvsag-analyze-index">索引分析</a>文档中的
+「命令行（pip）」一节。</p>
+<p>每个统计或分析结果都带有 <code>_analysis</code> 对象：</p>
+<pre><code class="language-json">{
+  "_analysis": {
+    "schema_version": 1,
+    "index_type": "hgraph",
+    "analysis_type": "stats",
+    "status": "complete",
+    "consistency": "weak_snapshot",
+    "reference": "none"
+  }
+}
+</code></pre>
+<p><code>analysis_type</code> 在 <code>get_stats</code> 中为 <code>"stats"</code>，在 <code>analyze</code> 中为 <code>"search"</code>。<code>status</code> 为 <code>complete</code>
+表示所有可用指标都已计算，<code>partial</code> 表示部分指标被记录在 <code>_analysis.skipped</code> 中，
+<code>not_applicable</code> 表示请求合法但没有任何指标可计算（例如对空索引做查询分析）。</p>
+<h3 id="静态分析"><a class="header" href="#静态分析">静态分析</a></h3>
+<p><code>get_stats()</code> 报告 HGraph 索引在不执行搜索时已知的信息。其他索引类型会抛出 <code>ValueError</code>。</p>
+<pre><code class="language-python">stats = index.get_stats()
+print(stats["total_count"], stats["average_degree"])
+</code></pre>
+<h3 id="查询分析"><a class="header" href="#查询分析">查询分析</a></h3>
+<p><code>analyze</code> 在 HGraph 索引上执行搜索，并报告结果与参考近邻的接近程度。其他索引类型会抛出
+<code>ValueError</code>。<code>queries</code> 是二维稠密查询矩阵；<code>k</code> 是每个查询保留的近邻数，<code>parameters</code> 是搜索参数。</p>
+<p>计算召回率需要参考结果，通过下列关键字参数提供。每个参数既可以传内存中的数组（调用期间会被写入
+临时文件），也可以传路径：</p>
+<ul>
+<li><code>groundtruth</code>：<code>(num_queries, &gt;= k)</code> 的整数 id 矩阵（或 <code>(ids, distances)</code> 二元组），或
+<code>.dev.gt</code> 文件的路径。只给 id 矩阵时距离会被写为 0，因此 <code>recall_query</code> 仍然有效，但
+<code>avg_distance_query</code> 没有意义；需要距离时请传 <code>(ids, distances)</code> 二元组。HGraph 的
+分析器会读取该文件，分析开始前按与数组相同的规则检查其文件头与大小：文件缺失或被截断、行数不等于查询数、列数少于 <code>k</code> 时抛出
+<code>ValueError</code>。</li>
+<li><code>base</code>：原始底库数据，<code>float32</code> 矩阵或这类文件的路径。分析器据此计算精确的标准答案。</li>
+<li><code>save_groundtruth</code>：分析器生成的标准答案的写出路径。分析器先写入该路径旁的私有（权限 0700）目录，只有完整的标准答案文件才会替换它；否则已有文件保持不变，报告在 <code>_analysis.skipped.save_groundtruth_path</code> 中给出原因。若该路径已存在但不是普通文件（例如设备节点或 FIFO），抛出 <code>ValueError</code>。若该路径是符号链接，替换的是链接本身，不会写入其指向的文件。该路径所在目录在 <code>analyze</code> 开始时即被打开，调用期间重命名该目录或将其替换为链接都无法改变写出位置。</li>
+</ul>
+<p><code>_analysis.reference</code> 说明召回率参考结果的来源：由用户提供的标准答案或原始底库向量得到时为
+<code>exact</code>，由量化编码推导得到时为 <code>approximate</code>，未计算召回率时为 <code>none</code>。索引无法使用的选项会被
+记录在 <code>_analysis.skipped</code> 中。文件布局与各索引的指标见
+<a href="#索引分析analyzeindexbysearch-与-pyvsag-analyze-index">索引分析</a>。</p>
+<pre><code class="language-python">report = index.analyze(
+    queries, 10, {"hgraph": {"ef_search": 100}}, base=base_vectors,
+)
+print(report["_analysis"]["reference"], report["recall_query"])
+</code></pre>
+<p><code>missed_recall</code> 进一步回答<strong>为什么</strong>这些参照近邻被漏掉，而不仅仅是漏掉了多少。归因仅由 <code>HGraph</code>
+实现，结果放在结果字典根节点的 <code>missed_recall</code> 键下；其它索引会改为把 <code>missed_recall</code> 记录在
+<code>_analysis.skipped</code> 中。</p>
+<ul>
+<li><code>missed_recall=True</code> 以默认值开启归因（最多归因 <code>100</code> 个查询、最多 <code>20</code> 条明细）；默认的
+<code>None</code>（或 <code>False</code>）表示关闭。</li>
+<li>传入字典可限制规模，例如 <code>{"max_queries": 50, "max_details": 10}</code>。只接受 <code>enable</code>、
+<code>max_queries</code> 与 <code>max_details</code> 三个键；出现未知键或计数越界抛出 <code>ValueError</code>，取值类型错误
+抛出 <code>TypeError</code>。</li>
+<li>同时传入 <code>missed_recall</code> 与已经包含 <code>analyze.missed_recall</code> 的 <code>parameters</code> 会抛出
+<code>ValueError</code>。</li>
+</ul>
+<pre><code class="language-python">report = index.analyze(
+    queries, 10, {"hgraph": {"ef_search": 100}},
+    groundtruth=ground_truth,
+    missed_recall={"max_queries": 50, "max_details": 10},
+)
+print(report["missed_recall"]["summary"])
+</code></pre>
+<p>暂不支持过滤条件，请传 <code>filter=None</code>。参数非法（例如 <code>k &lt; 1</code>、数据类型或维度不匹配，或在
+<code>parameters</code> 与关键字参数中同时设置了同一个 <code>analyze</code> 键）时抛出 <code>ValueError</code>，库返回的失败信息
+抛出 <code>RuntimeError</code>。</p>
+<h3 id="重新打开索引文件"><a class="header" href="#重新打开索引文件">重新打开索引文件</a></h3>
+<p><code>Index.from_file</code> 可以在不重复构建参数的情况下加载已保存的 HGraph 索引。加载其他类型的索引会抛出
+<code>RuntimeError</code>，错误信息中指明文件中记录的索引类型：</p>
+<pre><code class="language-python">info = pyvsag.analyze.inspect_file("index.bin")
+print(info["index_name"], info["dim"], info["metric_type"])
+
+loaded = pyvsag.Index.from_file("index.bin")
+assert loaded.get_num_elements() == index.get_num_elements()
+</code></pre>
+<p><code>build_parameter</code>（JSON <code>str</code>、<code>dict</code> 或 <code>Mapping</code>）会覆盖文件中记录的参数，仅当文件记录的元信息
+不足以自行重开索引时才需要提供。此时索引名称、数据类型与维度都取自该参数，因此请在其中写上
+<code>type</code>（或 <code>index_param.type</code>），使加载出的索引被识别为 HGraph，从而可通过诊断接口使用。
+其中指定的文件存储（<code>buffer_io</code>、<code>mmap_io</code>、<code>async_io</code> 或 <code>uring_io</code> 及其文件路径）会被忽略，
+加载的副本保留在内存中，因此重开快照不会写入生产者的底层文件。</p>
 <h2 id="索引操作"><a class="header" href="#索引操作">索引操作</a></h2>
 <div class="table-wrapper">
 <table>
@@ -1063,13 +1337,13 @@ new_index.load("index.bin")
 <tr><th>方法</th><th>返回值</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>build(...)</code></td><td><code>None</code></td><td>稠密 <code>build(vectors, ids, num_elements, dim)</code> 或稀疏 <code>build(index_pointers, indices, values, ids)</code>。</td></tr>
-<tr><td><code>add(...)</code></td><td><code>None</code></td><td>与 <code>build</code> 相同的两种形式。</td></tr>
-<tr><td><code>remove(ids)</code></td><td><code>int</code></td><td>删除一维整数 ID 数组，返回实际删除的数量。没有 ID 被删除和操作失败时都返回 <code>0</code>。</td></tr>
+<tr><td><code>build(...)</code></td><td>失败 ID 的 <code>list[int]</code></td><td>稠密 <code>build(vectors, ids, num_elements, dim)</code> 或稀疏 <code>build(index_pointers, indices, values, ids)</code>。</td></tr>
+<tr><td><code>add(...)</code></td><td>失败 ID 的 <code>list[int]</code></td><td>与 <code>build</code> 相同的两种形式。</td></tr>
+<tr><td><code>remove(ids)</code></td><td><code>int</code></td><td>删除一维整数 ID 数组，返回实际删除的数量。成功但没有删除时返回 <code>0</code>；失败抛出异常。</td></tr>
 <tr><td><code>get_num_elements()</code></td><td><code>int</code></td><td>索引当前元素数量。</td></tr>
 <tr><td><code>get_memory_usage()</code></td><td><code>int</code></td><td>索引占用的内存字节数。</td></tr>
 <tr><td><code>check_id_exist(id)</code></td><td><code>bool</code></td><td>指定 ID 当前是否存在。</td></tr>
-<tr><td><code>get_min_max_id()</code></td><td><code>(min_id, max_id)</code></td><td>操作失败时返回 <code>(-1, -1)</code>。</td></tr>
+<tr><td><code>get_min_max_id()</code></td><td><code>(min_id, max_id)</code></td><td>返回 native 最小/最大 ID；失败抛出异常，不返回伪造哨兵。</td></tr>
 <tr><td><code>calc_distances_by_id(query, ids)</code>（旧别名 <code>cal_distance_by_id</code>）</td><td><code>numpy.ndarray</code></td><td>每个 ID 一个 float32 距离；缺失或已删除的 ID 为 <code>NaN</code>，可用 <code>numpy.isnan</code> 判断。</td></tr>
 </tbody>
 </table>
@@ -1094,24 +1368,21 @@ removed = index.remove(candidate_ids)
 <p><code>calc_distances_by_id</code> 接受一个一维 float32 query（长度等于索引维度）和一个一维 ID 数组。长度不对的 query
 和空 query 会以 <code>RuntimeError</code> 拒绝，不会被当作缺失 ID。其他 NumPy 输入会按需转为连续的 float32 / int64
 数组，正负步长的视图都保持逻辑顺序。它不支持稀疏、多向量或多 query 输入。</p>
-<h2 id="错误处理"><a class="header" href="#错误处理">错误处理</a></h2>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>失败情形</th><th>行为</th></tr>
-</thead>
-<tbody>
-<tr><td><code>pyvsag.Index(...)</code> 无法创建索引</td><td><code>RuntimeError</code>（<code>error type: UNSUPPORTED_INDEX</code>、<code>error type: invalid_parameter</code> 或 <code>error type: unexpectedError</code>）</td></tr>
-<tr><td><code>build</code>、<code>add</code>、<code>save</code>、<code>load</code>、<code>get_num_elements</code>、<code>get_memory_usage</code>、<code>check_id_exist</code>、<code>calc_distances_by_id</code>、<code>*_with_statistics</code></td><td><code>RuntimeError</code>，消息以操作名开头并附带 C++ 错误信息</td></tr>
-<tr><td><code>knn_search</code></td><td>不抛异常：ids 和 distances 都填 <code>-1</code></td></tr>
-<tr><td><code>range_search</code></td><td>不抛异常：返回空数组</td></tr>
-<tr><td><code>remove</code></td><td>不抛异常：返回 <code>0</code></td></tr>
-<tr><td><code>get_min_max_id</code></td><td>不抛异常：返回 <code>(-1, -1)</code></td></tr>
-<tr><td>dtype、形状、布局、字节序或整数范围不对</td><td><code>ValueError</code>；调用参数不对时抛出 <code>TypeError</code></td></tr>
-</tbody>
-</table>
-</div>
-<p>如果搜索失败时必须抛出异常，请使用 <code>*_with_statistics</code> 变体。</p>
+<h2 id="错误处理与迁移"><a class="header" href="#错误处理与迁移">错误处理与迁移</a></h2>
+<ul>
+<li>核心操作失败统一抛出 <code>pyvsag.VsagError</code>（<code>RuntimeError</code> 子类），包含整数 <code>.code</code>、公开方法名 <code>.operation</code> 和核心错误消息；普通搜索与统计版一致，不再吞错。</li>
+<li><code>.code</code> 沿用 C++ 的正错误码，在 Python 边界将 C ABI 的负错误码取反，不改变现有 C ABI。</li>
+<li><code>save</code> / <code>load</code> 的文件打开或最终 stream I/O 失败抛出 <code>OSError</code>；其他 native 错误仍为 <code>VsagError</code>。</li>
+<li>dtype、形状、布局、字节序、可表示范围错误为 <code>ValueError</code>；调用参数类型错误为 <code>TypeError</code>。</li>
+<li>dense KNN 返回实际命中数量的一维数组，不再补齐到 k；稀疏 batch 保留 <code>(num_queries, k)</code> 矩形结果，以 ID <code>-1</code> 和距离 <code>+inf</code> 填充不足部分。</li>
+<li>build/add 返回失败 ID 列表，部分成功仍返回失败项，空列表表示无失败；忽略返回值的原有调用不受影响。remove/minmax 操作失败不再伪装为 0 或 <code>(-1, -1)</code>。</li>
+<li>CSR 整数在转为 uint32 前检查，拒绝负数和越界；float32 转换溢出拒绝为 <code>ValueError</code>，不能静默把有限大数变成 inf。支持的非连续 ID/CSR 数组按逻辑顺序复制，dense 向量的严格 dtype/layout 要求不变。</li>
+</ul>
+<pre><code class="language-python">try:
+    ids, distances = index.knn_search(query, 10, search_params)
+except pyvsag.VsagError as error:
+    print(error.operation, error.code, str(error))
+</code></pre>
 <h2 id="日志-1"><a class="header" href="#日志-1">日志</a></h2>
 <pre><code class="language-python">pyvsag.set_logger_off()     # 关闭库的日志输出
 pyvsag.set_logger_info()    # 仅输出重要信息
@@ -1232,6 +1503,7 @@ WARP 是 <code>brute_force</code> 的多向量变体：同样是全量扫描，�
 <tbody>
 <tr><td><code>adaptive_pruning</code></td><td><code>false</code></td><td>实验性 NSW 底层正向/反向 L2 剪枝；详见 <a href="#实验性自适应剪枝">HGraph</a></td></tr>
 <tr><td><code>max_degree</code></td><td>16~48</td><td>每节点最大出边数</td></tr>
+<tr><td><code>mci_clique_retirement_interval</code></td><td><code>0</code>（关闭）</td><td>非负整数。设为 <code>1</code> 时，每次单条 Add 后检查并整团淘汰冗余团。设为更大的值时，单条 Add 使物理行数达到该间隔的整数倍才全量检查。详见 <a href="#hgraph-mci-挂件">MCI 维护指南</a>。</td></tr>
 <tr><td><code>ef_construction</code></td><td>200~500</td><td>构建阶段候选集大小，越大召回越高、构建越慢</td></tr>
 <tr><td><code>alpha</code></td><td><code>1.0</code></td><td>最终 robust pruning 的系数；PiPNN 要求有限且不小于 <code>1.0</code></td></tr>
 <tr><td><code>base_quantization_type</code></td><td><code>fp32</code> / <code>fp16</code> / <code>bf16</code> / <code>sq8</code> / <code>sq8_local</code> / <code>sq4_local</code> / <code>sq4</code> / <code>pq</code> / <code>rabitq</code> / <code>saq</code> / <code>tq</code></td><td>主存储的量化策略；具体行为及各索引限制见<a href="quantization">量化章节</a></td></tr>
@@ -1279,7 +1551,7 @@ WARP 是 <code>brute_force</code> 的多向量变体：同样是全量扫描，�
 <tr><td><code>pipnn_leaf_neighbor_count</code></td><td><code>5</code></td><td>每个点在每个叶子中贡献的最近候选数，必须为正数；过小叶子至少使用 <code>4</code></td></tr>
 <tr><td><code>pipnn_hash_plane_count</code></td><td><code>12</code></td><td>方向 hash 位数，范围 <code>[1, 15]</code>，且 <code>max_degree &lt;= 2^pipnn_hash_plane_count</code></td></tr>
 <tr><td><code>pipnn_reservoir_size</code></td><td><code>64</code></td><td>最终剪枝前每个点的候选容量，必须为正数；实际容量为 <code>max(value, max_degree)</code> 且不能超过 <code>65535</code></td></tr>
-<tr><td><code>pipnn_build_quantization_type</code></td><td><code>"fp32"</code></td><td>CPU PiPNN 批量构图阶段使用的内部精度：<code>"fp32"</code>（默认无损）或 <code>"sq8_local"</code>（显式开启逐向量非对称 8-bit 量化与 SIMD 加速，要求 <code>dim &lt;= 65535</code>，仅影响初始 <code>Build</code>）</td></tr>
+<tr><td><code>pipnn_build_quantization_type</code></td><td><code>"fp32"</code></td><td>CPU PiPNN 初始 <code>Build</code> 默认使用无损路径。<code>"sq8_local"</code> 按向量做非对称 8-bit 量化。<code>"rabitq"</code> 复用 RaBitQ 8 位标量码构图，最后拆分为过滤码和补码。开启 <code>rabitq_fused_datacell=true</code> 时使用簇内残差码，并校正跨簇 L2 和 IP 距离。可设 <code>rabitq_fused_train_type="e_means"</code> 训练质心。要求 <code>fast_encode_rabitq=true</code>，不支持 PCA 降维、TQ 或存储槽去重。两种量化构图均要求 <code>dim &lt;= 65535</code>，且不能开启 <code>pipnn_incremental_add</code>。</td></tr>
 </tbody>
 </table>
 </div>
@@ -1415,14 +1687,20 @@ WARP 是 <code>brute_force</code> 的多向量变体：同样是全量扫描，�
 <p>构建参数及 <code>n_candidate</code>、<code>filter_callback_limit</code> 等检索参数详见
 <a href="#sindi_v2">SINDI_V2 页面</a>。</p>
 <h2 id="simq多向量检索"><a class="header" href="#simq多向量检索">SIMQ（多向量检索）</a></h2>
-<p>SIMQ 要求顶层 <code>dim &gt; 0</code>、<code>dtype: "float32"</code>、<code>metric_type: "ip"</code>；
-可用 <code>repr: "multi_vector"</code> 显式描述布局。全部 15 个公开构建字段位于 <code>index_param</code>：
+<p>SIMQ 要求顶层 <code>dim &gt; 0</code>、<code>dtype: "float32"</code>（常规模式也支持 <code>"float16"</code>）、<code>metric_type: "ip"</code>；
+可用 <code>repr: "multi_vector"</code> 显式描述布局。全部 20 个公开构建字段位于 <code>index_param</code>：
 <code>base_io_type</code>、<code>base_file_path</code>、<code>base_enable_read_cache</code>、<code>base_cache_total_size</code>、
-<code>quantization_type</code>、<code>build_thread_count</code>、<code>init_cluster_ratio</code>、<code>max_cluster_size</code>、
+<code>quantization_type</code>、<code>rerank_quantization_type</code>、<code>rabitq_bits_per_dim_base</code>、<code>rabitq_bits_per_dim_precise</code>、
+<code>rabitq_bits_per_dim_query</code>、<code>build_thread_count</code>、<code>enable_build_centroid_updates</code>、
+<code>init_cluster_ratio</code>、<code>max_cluster_size</code>、
 <code>split_start_idx</code>、<code>random_seed</code>、<code>coarse_k</code>、<code>rerank_k</code>、<code>split_delay_seconds</code>、
 <code>support_duplicate</code>、<code>deduplicate_storage</code>。</p>
 <p>KNN 和范围搜索均接受 <code>simq.coarse_k</code>、<code>simq.rerank_k</code>（省略或非正值回退构建默认值）
-以及软预算 <code>simq.timeout_ms</code>。根级有限 <code>threshold</code> 仅限制 KNN 最终距离；范围搜索使用
+以及软预算 <code>simq.timeout_ms</code>。拆分精排（<code>rabitq_split</code>）要求 FP32 输入及粗排量化，仅支持静态 Build；
+过滤与补充位宽均为 1–7，且总和不超过 8，查询位宽仅支持 32（默认值）。
+<code>rabitq_split_3_5</code> 为固定 3+5 的旧版别名。<code>simq.rabitq_pruning</code> 仅影响 KNN，默认 <code>true</code>（概率性剪枝），
+设为 <code>false</code> 时完整精排所有保留候选。启用剪枝的分离编码 KNN 可设置 <code>simq.adaptive_rerank: true</code>（默认 <code>false</code>）跳过 <code>rerank_k</code> 截断。
+根级有限 <code>threshold</code> 仅限制 KNN 最终距离；范围搜索使用
 <code>radius</code>。共享的 <code>parallelism</code>、<code>factor</code>、<code>enable_reorder</code> 可在 <code>simq</code> 内解析但不生效，
 不能关闭 MaxSim 精排。默认值、约束、存储/量化限制及输入 dtype 与存储格式的区别，
 详见 <a href="#simq">SIMQ 参数表</a>。</p>
@@ -1513,7 +1791,8 @@ auto result = index-&gt;KnnSearch(
 <tr><td><code>pipnn_reservoir_size</code></td><td>int</td><td><code>64</code></td><td>最终剪枝前每个点保留的候选槽数；实际容量至少为 <code>max_degree</code></td></tr>
 <tr><td><code>pipnn_adaptive_pruning</code></td><td>bool</td><td><code>false</code></td><td>实验性逐点动态 alpha，仅用于 PiPNN 最终剪枝，要求 L2</td></tr>
 <tr><td><code>pipnn_adaptive_pruning_adjust_step</code></td><td>float</td><td><code>0.06</code></td><td>调整步长；启用时要求有限、非负、<code>alpha - 2*step &gt; 0</code>，且 <code>alpha + 3*step</code> 有限</td></tr>
-<tr><td><code>pipnn_build_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>CPU PiPNN 批量构图阶段使用的内部精度：<code>"fp32"</code>（默认无损）或 <code>"sq8_local"</code>（显式开启逐向量非对称 8-bit 量化与多指令集 SIMD 加速，要求 <code>dim &lt;= 65535</code>，仅影响初始 <code>Build</code>）</td></tr>
+<tr><td><code>pipnn_cng_reverse</code></td><td>bool</td><td><code>false</code></td><td>启用 PiPNN 批量构图的平方 L2 Alpha-CNG 剪枝和反向插边。启用后，分叶参数默认取 <code>[10, 3]</code>，构图精度默认取 <code>sq8_local</code>。</td></tr>
+<tr><td><code>pipnn_build_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>CPU PiPNN 初始 <code>Build</code> 默认使用无损路径。<code>"sq8_local"</code> 按向量做非对称 8-bit 量化。<code>"rabitq"</code> 复用 RaBitQ 8 位标量码构图，最后拆分为过滤码和补码。开启 <code>rabitq_fused_datacell=true</code> 时使用簇内残差码，并校正跨簇 L2 和 IP 距离。可设 <code>rabitq_fused_train_type="e_means"</code> 训练质心。要求 <code>fast_encode_rabitq=true</code>，不支持 PCA 降维、TQ 或存储槽去重。两种量化构图均要求 <code>dim &lt;= 65535</code>，且不能开启 <code>pipnn_incremental_add</code>。 与 Alpha-CNG 搭配时，RaBitQ 用于生成候选，两轮剪枝均在输入向量上计算平方 L2 距离。</td></tr>
 <tr><td><code>use_reverse_edges</code></td><td>bool</td><td><code>false</code></td><td>跟踪入边，实现 O(1) 反向邻居查找；边存储约翻倍，且 <code>graph_storage_type: "compressed"</code> 不支持</td></tr>
 <tr><td><code>label_remap_type</code></td><td>string</td><td><code>"pg"</code></td><td>label 到内部 ID 的 map 实现：<code>"pg"</code> 或 <code>"robin"</code>；恢复或组合兼容索引时应保持一致</td></tr>
 <tr><td><code>use_reorder</code></td><td>bool</td><td><code>false</code></td><td>是否额外保留一份高精度副本用于精排</td></tr>
@@ -1527,7 +1806,8 @@ auto result = index-&gt;KnnSearch(
 <tr><td><code>saq_segment_count</code></td><td>int</td><td><code>0</code></td><td>SAQ 分段数；<code>0</code> 表示动态选择边界</td></tr>
 <tr><td><code>saq_random_rotation</code></td><td>bool</td><td><code>true</code></td><td>在每个 SAQ 分段内使用独立正交旋转</td></tr>
 <tr><td><code>rabitq_fused_datacell</code></td><td>bool</td><td><code>false</code></td><td>将底层 HGraph 节点与 RaBitQ split 编码融合到一条内存记录中；要求 L2/IP、flat 内存图、x 在 <code>[1, 4]</code> 的 RaBitQ x+y split 编码，并满足 <a href="#rabitq-xy-split">RaBitQ x+y split</a> 中的其他约束</td></tr>
-<tr><td><code>rabitq_fused_layout</code></td><td>string</td><td><code>inline</code></td><td>启用 fused RaBitQ 后，选择 <code>external_supplement</code> 可将 64 槽底层图和 filter 留在内存，把 supplement 独立存储并用于 KNN 批量精排。</td></tr>
+<tr><td><code>rabitq_fused_train_type</code></td><td>string</td><td><code>"kmeans"</code></td><td>设为 <code>"e_means"</code> 时，使用三轮 E-means 训练 16 个质心。要求 <code>rabitq_fused_datacell=true</code>。</td></tr>
+<tr><td><code>rabitq_fused_layout</code></td><td>string</td><td><code>inline</code></td><td>启用 fused RaBitQ 后，选择 <code>external_supplement</code> 可将底层图（每个节点最多 <code>max_degree</code> 个邻居）和 filter 留在内存，把 supplement 独立存储并用于 KNN 批量精排。</td></tr>
 <tr><td><code>train_sample_count</code></td><td>int</td><td><code>65536</code></td><td>量化器训练的最大采样向量数；显式配置时最小为 <code>512</code></td></tr>
 <tr><td><code>build_thread_count</code></td><td>int</td><td><code>100</code></td><td>构建阶段并发线程数。设为 <code>1</code> 时，<code>Add</code> 和 NSW 图的 <code>Build</code> 逐条插入向量，即使索引持有 <code>Resource</code> 提供的线程池</td></tr>
 <tr><td><code>support_duplicate</code></td><td>bool</td><td><code>false</code></td><td>合并重复向量的图节点，并保留各自的标签</td></tr>
@@ -1624,6 +1904,24 @@ PiPNN，并通过查询验证每一份生成的图。</p>
 <p>默认精确模式下，底层码、精排码或原始向量存储只要在内存中保留了输入的 FP32 坐标，且未开启向量去重，HGraph 和 PiPNN 就共用这份向量，快照也只写一份。余弦距离要求 FP32 存储保留原坐标及其范数。没有合适的存储时，PiPNN 单独保存 FP32 行。加载旧版精确快照时，HGraph 分块核对历史坐标，完全一致才共用存储。Tune 移除共享存储时，PiPNN 会保留历史坐标供后续 Add 使用。</p>
 <p>在 Build 前或加载已有的精确增量快照时设置 <code>pipnn_add_use_codes: true</code>。切换后保留原图，释放 PiPNN 为历史点保存的 FP32 行，后续 Add 使用量化码估距。转换后的快照需使用编码模式重载。首次 Build 使用输入 FP32，并保存叶内 top-k 和哈希投影。Add 的新距离计算（含叶分裂和 RobustPrune）使用已存储的编码，split RaBitQ 同时使用两段码。3-bit RaBitQ 加独立 SQ8 精排且 <code>build_by_base=false</code> 时，增量构图使用 SQ8 码。设置 <code>store_raw_vector: false</code> 可同时省去独立的原始向量存储。普通 RaBitQ 无精排时，开启 <code>store_raw_vector: true</code>并保持 <code>build_by_base=false</code>可让 PiPNN 复用这份 FP32 存储计算距离，无需再保存一份历史原始向量。普通 RaBitQ 缺少对称距离源时不支持此模式。</p>
 <p>HGraph 的底图使用 PiPNN，上层使用 HGraph 的路由插入逻辑。开启 L2 向量去重时，增量 PiPNN 要求 <code>duplicate_distance_threshold: 0</code>，按 FP32 行的字节内容跨批分组。设置 <code>deduplicate_storage: true</code> 后，同组向量共用一个物理码槽。增量模式暂不支持 fused RaBitQ 存储。</p>
+<h3 id="pipnn-的-alpha-cng-剪枝和反向插边"><a class="header" href="#pipnn-的-alpha-cng-剪枝和反向插边">PiPNN 的 Alpha-CNG 剪枝和反向插边</a></h3>
+<p>对 L2 HGraph，在 <code>index_param</code> 中使用以下配置，以 SQ8 Local 生成候选，以 FP32 存储向量并检索。</p>
+<pre><code class="language-json">{
+  "graph_type": "pipnn",
+  "base_quantization_type": "fp32",
+  "use_reorder": false,
+  "max_degree": 70,
+  "pipnn_cng_reverse": true,
+  "pipnn_build_quantization_type": "sq8_local",
+  "pipnn_fanout": [10, 3],
+  "pipnn_leaf_neighbor_count": 5,
+  "pipnn_hash_plane_count": 12
+}
+</code></pre>
+<p>每个点在根层加入最近的 10 个分区，下一层在每个仍需拆分的分区中最多加入 3 个子分区。每片叶内进行双向 5-NN 选边，再通过 12 位方向哈希筛选候选。可显式指定分叶参数和构图精度来覆盖预设值。</p>
+<p>两轮剪枝都从输入向量重新计算平方 L2，初始 α 为 0.9，τ 为 0.02。正向剪枝以 0.05 为步长增大 α，目标邻居数为 35 和最大度中的较小值。反向插边遇到满度行时，以 0.1 为步长重新剪枝，目标为 <code>max_degree</code>。两轮使用相同的平方 L2 判定。满度行重剪枝后只写回选中的邻居，空出的槽位可用于后续反向边。</p>
+<p>只有正向图中的边会产生反向插边请求。构图器按目标点分组，每组由一个线程按源点局部 ID 顺序处理。给定同一份正向图，线程调度不会影响反向插边的结果。构图缓存保存候选池，复用时重新执行两轮剪枝。</p>
+<p>该模式使用独立的 α 调整规则，需关闭 <code>pipnn_adaptive_pruning</code> 和 <code>pipnn_incremental_add</code>。</p>
 <h3 id="实验性-pipnn-动态-alpha"><a class="header" href="#实验性-pipnn-动态-alpha">实验性 PiPNN 动态 alpha</a></h3>
 <p>在 <code>index_param</code> 中设置 <code>pipnn_adaptive_pruning: true</code>，将 <a href="https://github.com/antgroup/vsag/pull/2933">PR #2933</a> 的逐点计数反馈规则用于 PiPNN 最终 reservoir 剪枝。此实验功能默认关闭，仅支持 L2 和初始批量 <code>Build</code>；分区、leaf 内候选、relative hash、reservoir 内容、后续增量 <code>Add</code> 及 ODescent 路由层构建保持原有行为。</p>
 <p>设目标度数为 K，首轮按配置的 alpha 扫描原有有序 reservoir，得到接受集合 A 和已扫描的拒绝集合 B；未扫描尾部不计入 B。步长非零时，若 <code>0 &lt; |A| &lt; K</code>，保留 A，根据 <code>K/|A| &lt;= 1.5</code>、<code>(1.5, 3]</code>、<code>&gt; 3</code> 分别将 alpha 增加 1、2、3 个步长，重扫 B。若 <code>|A| = K</code>，根据 <code>|B|/K &lt; 2.5</code>、<code>[2.5, 5)</code>、<code>&gt;= 5</code> 分别将 alpha 减少 2、1、0 个步长，清空 A 并重扫完整原候选列表（包括首轮未扫描尾部）。收紧后若不足 K，保留当前接受项，按原 alpha 重扫收紧阶段新产生的拒绝集合。不会无条件补入被拒绝的邻居。</p>
@@ -1759,17 +2057,18 @@ base-&gt;NumElements(num_vectors)-&gt;Dim(dim)-&gt;Ids(ids)
 <tr><td><code>skip_ratio</code></td><td>float</td><td><code>0.2</code></td><td>过滤场景下的性能调优参数。控制跳过无效点的比例，取值范围 <code>[0.0, 1.0]</code>。<code>skip_ratio=0.2</code> 表示跳过 20% 的无效点，只检查 80% 的无效点。值越大性能越好但召回率可能越低。仅在带 filter 的搜索中生效。详见下文<a href="#过滤跳过策略skip_ratio-与-skip_strategy">过滤跳过策略</a>。</td></tr>
 <tr><td><code>skip_strategy</code></td><td>string</td><td><code>"deterministic_accumulative"</code></td><td>过滤跳过的策略。可选值：<code>"random"</code>（随机跳过）或 <code>"deterministic_accumulative"</code>（确定性累积跳过）。详见下文<a href="#过滤跳过策略skip_ratio-与-skip_strategy">过滤跳过策略</a>。</td></tr>
 <tr><td><code>early_stop</code></td><td>object</td><td>不设置（关闭）</td><td>基于距离比的早停：<code>{"type": "distance", "alpha": &lt;float&gt;}</code>。<code>alpha</code> 不小于 1，可省略，省略时按 <code>k</code> 取值。详见<a href="#基于距离比的早停">基于距离比的早停</a>。</td></tr>
-<tr><td><code>brute_force_threshold</code></td><td>float</td><td><code>0.0</code></td><td>选择率感知的暴搜回退开关。当取值 <code>&gt; 0</code> 且当前 filter 的 <code>ValidRatio()</code> 小于等于 <code>brute_force_threshold</code> 时，搜索会<strong>完全跳过图遍历</strong>，直接在通过过滤的 id 上用最佳精度的 flatten 编码做一次暴力扫描（细节见下一节）。取值范围 <code>[0.0, 1.0]</code>；默认 <code>0.0</code> 表示关闭，保持原有行为。</td></tr>
+<tr><td><code>brute_force_threshold</code></td><td>float</td><td>普通 HGraph：<code>0.0</code>；无 MCI 路由的 inline fused KNN：<code>0.02</code></td><td>选择率感知的暴搜回退开关。当过滤通过率小于等于阈值时，跳过图遍历，直接扫描合格 ID。准备过过滤集合的路径使用实际通过率，其余路径使用 <code>ValidRatio()</code> 提示（详见下一节）。取值范围 <code>[0.0, 1.0]</code>；显式设置 <code>0.0</code> 可关闭自动扫描。</td></tr>
 <tr><td><code>rabitq_one_bit_search</code></td><td>bool</td><td><code>false</code></td><td>启用 RaBitQ filter/lower-bound 路径；对 x+y split 索引会使用全部 x 个 filter bits，详见 <a href="#rabitq-xy-split">RaBitQ x+y Split</a>。</td></tr>
 <tr><td><code>rabitq_rerank_candidates</code></td><td>integer</td><td>未设置</td><td>外置 supplement 完整评分数的可选硬上限，至少为 k。默认根据候选下界和当前第 k 名的完整距离决定何时停止精排。</td></tr>
 <tr><td><code>rabitq_error_rate</code></td><td>float</td><td>索引默认值</td><td>本次搜索使用的正数 lower-bound 误差倍率；调整它不需要重建 split 索引。</td></tr>
 <tr><td><code>enable_reorder</code></td><td>bool</td><td><code>true</code></td><td>是否用精排编码对粗排候选做重打分。设为 <code>false</code> 跳过精排，直接返回近似结果。需在 <code>index_param</code> 中设置 <code>use_reorder: true</code> 以存储精排所需的精确编码。</td></tr>
 <tr><td><code>factor</code></td><td>float</td><td><code>0.0</code></td><td>精排候选倍率。候选池初值为 <code>max(ef_search, topk)</code>；当 <code>&gt; 1.0</code> 时上限为 <code>min(max(ef_search, topk), floor(topk * factor))</code>，因此最终可能<strong>低于</strong> <code>ef_search</code>。默认 <code>0.0</code> 保持 <code>ef_search</code> 候选池。启用共轭图时最终候选池不低于其 look-at-<code>k</code> 下限。无法精排时不生效。</td></tr>
 <tr><td><code>parallelism</code></td><td>int</td><td><code>1</code></td><td>单次 HGraph 搜索的并行 worker 数。<code>&lt;= 0</code> 的值在解析时重置为 <code>1</code>；并行执行需要已配置的执行器，否则搜索回退为顺序执行。</td></tr>
-<tr><td><code>timeout_ms</code></td><td>int</td><td>不限</td><td>每次查询的墙上时间超时（毫秒）。计时器在路由完成后启动；超时后搜索返回当前前沿。仅尽最大努力——不会中断正在执行的距离计算批次。</td></tr>
+<tr><td><code>timeout_ms</code></td><td>int</td><td>不限</td><td>每次查询的墙上时间超时（毫秒）。普通图查询在路由完成后启动计时；准备过滤集合的查询还将准备和路由计入预算（见下文）。超时后返回已完成的结果。仅尽最大努力——不会中断正在执行的距离计算批次。</td></tr>
 <tr><td><code>use_extra_info_filter</code></td><td>bool</td><td><code>false</code></td><td>从 extra-info 构造查询 filter，而非基于普通 label 成员关系。需在构建时配置对应 extra-info 列。</td></tr>
 <tr><td><code>use_conjugate_graph_search</code></td><td>bool</td><td><code>true</code></td><td>搜索增强阶段。当构建时 <code>use_conjugate_graph: true</code> 时，通过共轭图扩展结果以提升召回；设为 <code>false</code> 跳过。仅在已构建共轭图时生效。如果 <code>external_supplement</code> 索引已建共轭图，查询时须设置 <code>use_conjugate_graph_search=false</code>，以保证完整码读取次数在精排预算内。</td></tr>
 <tr><td><code>use_mci</code></td><td>bool</td><td><code>true</code></td><td>遍历时使用已构建的 MCI 路由阶段。索引需启用 MCI，否则该开关无副作用</td></tr>
+<tr><td><code>use_pathseer</code></td><td>bool</td><td><code>false</code></td><td>为普通 HGraph 底层图的带过滤 KNN 搜索启用 <a href="#pathseer">PathSeer</a>。</td></tr>
 <tr><td><code>use_hybrid_traversal</code></td><td>bool</td><td><code>false</code></td><td>将 MCI 路由与图遍历混合执行，而不是二选一</td></tr>
 <tr><td><code>search_no_lock</code></td><td>bool</td><td><code>false</code></td><td>跳过检索侧加锁。要求 <code>parallelism</code> 为 <code>1</code>，并由调用方保证查询期间不会并发修改或销毁索引。使用 <code>external_supplement</code> 时还须先调用 <code>SetImmutable()</code>。</td></tr>
 <tr><td><code>mci_packed_filter</code></td><td>bool</td><td><code>true</code></td><td>以打包的候选块为单位评估 MCI 过滤</td></tr>
@@ -1791,6 +2090,12 @@ KNN 候选会被丢弃。它在解析 <code>hgraph</code> 对象之前由 <code>
 <pre><code class="language-cpp">auto result = index-&gt;KnnSearch(
     query, topk, R"({"hgraph": {"ef_search": 200}})").value();
 </code></pre>
+<h3 id="fused-rabitq-与-mci-按通过率路由"><a class="header" href="#fused-rabitq-与-mci-按通过率路由">fused RaBitQ 与 MCI 按通过率路由</a></h3>
+<p>构建 inline fused 索引时设置 <code>use_mci: true</code>，生成 MCI 伴随索引。对于能提供合格 ID 列表或支持的位图种子来源的 ID 过滤，非迭代 KNN 使用以下路由规则：<code>p &lt; hgraph_valid_ratio_threshold</code> 选中 MCI，否则继续走 fused HGraph/扫描路径。<code>p</code> 为过滤器的 <code>ValidRatio()</code>，阈值默认 <code>0.05</code>。选中 MCI 的查询不再抽样过滤器，也不套用 fused 默认的 2% 自动扫描阈值；MCI 拒绝的查询仍保留 fused 默认的选择率准备和 2% 扫描回退。MCI 使用当前最佳精度编码搜索伴随索引，不调用专用 fused 遍历循环。</p>
+<pre><code class="language-json">{"hgraph":{"ef_search":100,"use_mci":true,"hgraph_valid_ratio_threshold":0.05,"rabitq_one_bit_search":true}}
+</code></pre>
+<p>在 AVX-512 上，fused 3+5 的 MCI 搜索通过 <code>rabitq_one_bit_search: true</code> 和 <code>mci_batch_distance: true</code> 启用 Batch4 3-bit 粗筛。使用针对全码距离的保守下界决定哪些候选需要计算剩余 5-bit，重排复用已经计算的 3-bit 内积。结果边界使用用户请求的 <code>topk</code>；团扩展仍以完整距离维护 <code>ef_search</code> 大小的前沿，只有无法改善前沿和结果集的候选才跳过重排。候选数不超过 <code>topk</code> 时，直接使用全码 Batch4。三个投影和下界标量复用已有 affine 元数据，记录大小不变，也不增加完整码缓存。codec 版本 2 保存这些字段；加载版本 1 时重建一次，加载版本 2 不再重写记录。</p>
+<p>显式设置正数 <code>brute_force_threshold</code> 时，扫描仍优先；显式设为零时，关闭扫描并保留 MCI/HGraph 分流。MCI 伴随索引或种子来源不可用，以及带属性或 SearchRequest 位图条件的查询，继续使用原有 fused HGraph/扫描路由。<code>use_hybrid_traversal</code> 是独立的联合遍历模式，本次不改变其行为。通过统计字段 <code>mci_hybrid_route</code>（<code>mci</code>、<code>hgraph</code>、<code>brute_force</code>）确认实际路径。</p>
 <h3 id="基于距离比的早停"><a class="header" href="#基于距离比的早停">基于距离比的早停</a></h3>
 <p>要让绝大多数查询都达到召回目标，固定的 <code>ef_search</code> 需要按其中较难的查询来设置。可选的 <code>early_stop</code> 配置让查询在剩余候选明显比已有结果远时提前结束，不必等到固定宽度的搜索自行终止。</p>
 <h4 id="开启方式"><a class="header" href="#开启方式">开启方式</a></h4>
@@ -1833,22 +2138,32 @@ KNN 候选会被丢弃。它在解析 <code>hgraph</code> 对象之前由 <code>
 <p>图搜索在大多数候选都能通过过滤时是最优策略——图遍历能很快进入查询邻域。但是当
 过滤越来越严格（只有极少数向量能通过）时，beam 需要扩展非常多的节点才能凑够
 <code>ef_search</code> 个<strong>通过过滤的</strong>候选，此时召回率会下降，延迟反而上升。在某个临界点，
-对通过过滤的 id 做一次完整暴扫既更快又精确。</p>
+直接扫描通过过滤的 ID 可以省去大部分图遍历。</p>
 <p><code>brute_force_threshold</code> 允许 HGraph 在每次查询时自动按 filter 选择率做这个切换：</p>
 <pre><code class="language-cpp">// 当 filter 仅保留 ≤ 1% 的 id 时，自动改走暴力扫描。
 auto params = R"({"hgraph": {"ef_search": 200, "brute_force_threshold": 0.01}})";
 auto result = index-&gt;KnnSearch(query, topk, params, my_filter).value();
 </code></pre>
+<p><code>external_supplement</code> 布局的过滤 KNN 在内存图上遍历，只为通过过滤的精排候选读取 supplement。扫描阈值不会改变这条路径，该布局要求关闭 MCI。</p>
+<p>inline fused RaBitQ 的非迭代 KNN 查询在查询未选中 MCI 时默认启用 <code>0.02</code> 阈值；显式设置
+<code>brute_force_threshold: 0</code> 可关闭。ID 过滤、属性表达式、位图以及删除标记按 AND
+共同判定。属性过滤要求构建时设置 <code>use_attribute_filter: true</code>。</p>
+<p>fused 对普通回调先抽样估计通过率，再对可能适合扫描的谓词枚举实际合格 ID；只有实际通过率
+不大于阈值时才选择扫描。<code>ValidRatio()</code> 提示不准确不会造成漏判过滤条件。属性表达式每个
+请求执行一次，批量查询复用准备结果。属性结果仅在命中数不超过扫描预算时枚举 ID，再检查 ID、位图及删除条件；高通过率或显式禁用扫描的查询保留紧凑过滤器。回调枚举一旦超过阈值就停止，不分配 N 字节位图，稀疏 ID 列表直接移动而不复制。扫描直接访问合格 ID，跳过图路由和后续重排。
+属性表达式和 SearchRequest 位图条件使用 HGraph 图搜索或扫描路径；MCI 快路径仅处理原有 ID 过滤条件。
+扫描使用最终量化编码或原始向量，仍保留对应编码的量化误差。扫描在距离计算批次之间检查 <code>timeout_ms</code>；超时后返回已完成批次的结果，并设置 <code>is_timeout=true</code>，不会中断正在计算的批次。 准备阶段在抽样和枚举谓词时定期检查截止时间。首条查询的预算包含共享过滤准备和路由，后续批量查询各自重新开始计时。若搜索开始前已超时，则不计算距离，并报告 <code>mci_hybrid_route="timeout"</code>；批量结果保留 <code>-1</code>/无穷大填充值，<code>batch_routes.timeout</code> 统计尚未执行搜索路径就超时的行。即使乱序发布使索引水位越过未完成的 Add 槽位，扫描也会排除这些尚未写完编码的记录。</p>
+<p>普通 HGraph 最多暂存 1,024 个命中 ID（4 KiB）；超过后仍按实际通过率路由，但改为边检查谓词边按 64 条一批评分，不保留完整命中集合。显式阈值 <code>1.0</code> 直接流式扫描，不准备 ID 列表。fused 保持原有扫描预算。</p>
 <p>工作原理（实现位于 <code>src/algorithm/hgraph/hgraph_search.cpp</code>）：</p>
 <ul>
-<li>暴搜回退仅在<strong>同时</strong>满足以下条件时触发：
+<li>普通 HGraph 的显式回退需要启用阈值并提供过滤条件；准备过滤集合后按实际通过率判断。未准备集合的路径仍使用以下提示值条件：
 <ul>
 <li><code>brute_force_threshold &gt; 0.0</code>，<strong>并且</strong></li>
 <li>提供了 filter，<strong>并且</strong></li>
 <li><code>filter-&gt;ValidRatio() &lt;= brute_force_threshold</code>。</li>
 </ul>
 </li>
-<li><code>Filter::ValidRatio()</code> 的准确性会直接影响是否切换 —— 这是用户提供的提示值。
+<li>对没有准备合格集合的路径，用户提供的 <code>Filter::ValidRatio()</code> 提示决定是否切换。
 详见 <a href="#带过滤的搜索">带过滤的搜索</a> 中关于该方法的约定。</li>
 <li>暴搜会遍历所有通过过滤的内部 id，并按 64 一批用当前最精确的 flatten 存储
 计算距离（顺序：若启用了 <code>store_raw_vector</code> 则用原始向量；否则若
@@ -1861,16 +2176,36 @@ auto result = index-&gt;KnnSearch(query, topk, params, my_filter).value();
 </ul>
 <p>取值建议：</p>
 <ul>
-<li>不带过滤或过滤通过率较高的场景，保持默认 <code>0.0</code>。</li>
+<li>普通 HGraph 保持默认 <code>0.0</code>；inline fused KNN 在查询未选中 MCI 时默认使用 <code>0.02</code>。</li>
 <li>高选择性过滤（如 <code>ValidRatio</code> ≤ 0.05）下，<code>0.01–0.05</code> 是合理起点。再往上调
 实际上等于「只要带 filter 就走暴搜」。</li>
-<li>暴搜的代价大致是 <code>O(N × dim)</code>，<code>N</code> 是索引内总向量数（与选择率无关，因为
-每个 id 都要走一次 <code>CheckValid</code>）。当原本需要把 <code>ef_search</code> 调到很大才能
-维持召回时，暴搜带来的收益最明显。</li>
+<li>回调过滤先抽样最多 256 条记录，必要时再遍历 N 条索引记录；属性结果只在扫描预算内枚举 ID，高通过率图搜索保留紧凑过滤器。扫描阶段只计算通过全部条件的 M 条向量的距离；批量查询复用准备结果。</li>
 </ul>
 <p>可运行示例：
 <a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/322_feature_hgraph_brute_force_threshold.cpp"><code>322_feature_hgraph_brute_force_threshold.cpp</code></a>。</p>
+<h3 id="pathseer"><a class="header" href="#pathseer">PathSeer</a></h3>
+<p>设置 <code>use_pathseer</code> 为 <code>true</code> 即可在已有 HGraph 索引上使用 <a href="https://weaviate.io/blog/pathseer-filtered-vector-search">Weaviate 版 PathSeer 遍历策略</a>。暴搜和 MCI 路由优先。要单独测试 PathSeer，可为带过滤的 KNN 查询设置以下搜索参数。</p>
+<pre><code class="language-json">{
+  "hgraph": {
+    "ef_search": 200,
+    "parallelism": 1,
+    "use_pathseer": true,
+    "use_mci": false,
+    "brute_force_threshold": 0.0
+  }
+}
+</code></pre>
+<p>普通单线程遍历启用 PathSeer 后，<code>skip_ratio</code> 和 <code>skip_strategy</code> 不再生效。无过滤查询、范围搜索、自定义距离、多线程遍历、fused 搜索、混合遍历以及启用了 <code>support_duplicate</code> 的索引保持原有行为。</p>
+<ul>
+<li>合格候选数小于搜索宽度 <code>ef</code> 时，每轮额外检查二跳邻居，检查条目数上限为底层图的最大度数。只有通过过滤的二跳邻居才参与距离计算。</li>
+<li>结果堆达到剪枝门槛后，若当前节点和一跳邻居均未通过过滤，则跳过这条边。跳过这条边时不会将该邻居标记为已访问，若后续从合格节点再次遇到它，仍可计算其距离。若已知合格节点的精确数量，门槛为 <code>min(ef, 合格节点数)</code>，否则为 <code>ef</code>。常规距离收敛判断使用同一门槛。</li>
+</ul>
+<p>过滤通过率极低时，搜索仍可能遍历大量节点。建议在实际负载上与 MCI 或暴搜对比召回率和延迟。</p>
 <h3 id="过滤跳过策略skip_ratio-与-skip_strategy"><a class="header" href="#过滤跳过策略skip_ratio-与-skip_strategy">过滤跳过策略（skip_ratio 与 skip_strategy）</a></h3>
+<p>fused KNN 同样使用这两个参数，但将被跳过的桥接节点放入延后队列。启用重排时，被拒绝桥接节点按距离下界参与遍历，避免粗估距离较差时被提前剪枝。主队列耗尽后，
+仍会恢复检查这些节点，并按合格候选边界决定是否展开。被过滤节点不占合格候选名额；
+即使已有 topk 条结果，也不会直接丢弃尚未检查的桥接节点。</p>
+<p>以下概率性行为针对普通 HGraph 搜索循环。</p>
 <p>当搜索带有 filter 时，HGraph 在图遍历过程中需要频繁调用 Filter::CheckValid() 来验证每个候选点是否有效。这个检查可能很耗时（特别是复杂过滤逻辑）。skip_ratio 和 skip_strategy 提供了一种概率性优化：通过跳过部分 filter 检查来加速搜索，但可能降低召回率。</p>
 <h4 id="工作原理-1"><a class="header" href="#工作原理-1">工作原理</a></h4>
 <p>这是一个概率性优化策略：我们事先不知道哪些点是有效的，因此按概率决定是否访问每个点。</p>
@@ -2086,14 +2421,14 @@ $$</p>
 后续持续增长”的集合：早期查询保持精确并避免构图开销，规模变大后获得 HGraph 的近似检索
 延迟与量化能力。</p>
 <ul>
-<li>源码：<code>src/algorithm/lazy_hgraph.{h,cpp}</code></li>
+<li>源码：<code>src/algorithm/lazy_hgraph/</code> 与 <code>src/algorithm/lazy_index/</code></li>
 <li>示例：
 <a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/111_index_lazy_hgraph.cpp"><code>examples/cpp/111_index_lazy_hgraph.cpp</code></a></li>
 </ul>
 <h2 id="工作方式"><a class="header" href="#工作方式">工作方式</a></h2>
 <ol>
-<li><strong>Flat 阶段。</strong> 达到阈值前，数据存放在内部 BruteForce 索引中，使用 FP32 向量，
-搜索结果是精确的。</li>
+<li><strong>Flat 阶段。</strong> 达到阈值前，数据存放在内部 BruteForce 索引中，采用输入浮点精度，
+执行穷举搜索。</li>
 <li><strong>转换。</strong> 当 <code>Build</code> 收到不少于 <code>transition_threshold</code> 条向量，或 <code>Add</code> 让 flat
 阶段增长到该规模时，LazyHGraph 会用 flat 数据构建内部 HGraph。</li>
 <li><strong>Graph 阶段。</strong> 转换完成后，新增数据与查询都交给内部 HGraph 处理。搜索参数仍使用
@@ -2141,8 +2476,8 @@ auto result = index-&gt;KnnSearch(
 </tbody>
 </table>
 </div>
-<p>LazyHGraph 只支持顶层 <code>dtype: "float32"</code>。flat 阶段固定使用 FP32 BruteForce
-存储，不接受单独的 flat 量化参数。</p>
+<p>LazyHGraph 支持稠密 <code>float32</code>、<code>fp16</code>、<code>bf16</code> 输入。flat 阶段的 BruteForce
+存储根据输入 dtype 选择，不接受单独的 flat 量化参数。</p>
 <h2 id="搜索参数"><a class="header" href="#搜索参数">搜索参数</a></h2>
 <p>搜索参数与 HGraph 一样，使用 <code>hgraph</code> 子对象：</p>
 <pre><code class="language-json">{"hgraph": {"ef_search": 100}}
@@ -2169,11 +2504,11 @@ auto result = index-&gt;KnnSearch(
 </ul>
 <h2 id="何时使用-lazyhgraph"><a class="header" href="#何时使用-lazyhgraph">何时使用 LazyHGraph</a></h2>
 <ul>
-<li>稠密 FP32 集合初始较小，并会持续增长。</li>
+<li>稠密浮点集合初始较小，并会持续增长。</li>
 <li>集合较小时希望获得精确结果。</li>
 <li>希望同一个索引在规模变大后自动切换到 HGraph。</li>
 </ul>
-<p>如果数据在构建时已经很大、需要非 FP32 输入类型，或希望从第一条插入开始就使用图索引行为，
+<p>如果数据在构建时已经很大，或希望从第一条插入开始就使用图索引行为，
 请直接使用 <a href="#hgraph-1">HGraph</a>。</p>
 <h2 id="相关文档-1"><a class="header" href="#相关文档-1">相关文档</a></h2>
 <ul>
@@ -2268,7 +2603,7 @@ auto result = index-&gt;KnnSearch(
 <tr><td><code>rabitq_use_fht</code></td><td>bool</td><td><code>false</code></td><td><code>rabitq</code> 二值化前是否启用 FHT 旋转</td></tr>
 <tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td>多 bit <code>rabitq</code> 是否使用 CAQ 快速构建；设为 <code>false</code> 时使用精确编码</td></tr>
 <tr><td><code>fast_encode_rabitq_rounds</code></td><td>int</td><td><code>6</code></td><td>CAQ 微调轮数，允许范围 <code>[1, 32]</code></td></tr>
-<tr><td><code>use_residual</code></td><td>bool</td><td><code>false</code></td><td>是否相对所属 IVF bucket centroid 编码残差 <code>x-c</code>。</td></tr>
+<tr><td><code>use_residual</code></td><td>bool</td><td><code>false</code></td><td>是否相对所属 IVF bucket centroid 编码残差 <code>x-c</code>。 普通 RaBitQ 启用残差时必须保留原始维度，请省略 <code>rabitq_pca_dim</code> 或关闭降维。</td></tr>
 <tr><td><code>saq_avg_bits</code></td><td>float</td><td><code>4.0</code></td><td>SAQ 每维平均记录位预算，范围 <code>[1, 8]</code></td></tr>
 <tr><td><code>saq_segment_count</code></td><td>int</td><td><code>0</code></td><td>SAQ 分段数；<code>0</code> 表示动态选择边界</td></tr>
 <tr><td><code>saq_random_rotation</code></td><td>bool</td><td><code>true</code></td><td>在每个 SAQ 分段内使用独立正交旋转</td></tr>
@@ -2461,6 +2796,7 @@ supplement contribution 合并，不重新读取或 unpack x-bit planes，也不
 <li><a href="#序列化格式">序列化格式</a></li>
 </ul>
 <h3 id="可选-worker-诊断c"><a class="header" href="#可选-worker-诊断c">可选 worker 诊断（C++）</a></h3>
+<p>当 IVF 单 query KNN 同时使用自定义距离回调、已启用的属性索引及属性过滤、已启用的非空外部过滤器时，未配置超时的请求先对属性匹配候选打分，再按全局分数排序，以有界并行排名窗口执行外部过滤。这可以减少昂贵过滤器的调用次数，但需要 O(N) 临时候选缓存，通过局部建堆和按需归并完成排序，最坏时间复杂度为 O(N log N)，其中 N 是去重前通过属性过滤并完成评分的条目数。排名窗口限制的是额外的并行过滤调用，而非候选缓存；外部过滤拒绝较多时，为保证精确 TopK，可能需要访问全部排名。配置超时的请求保留流式执行，以保持部分结果语义。其他搜索路径不变。</p>
 <p>对于带外部 <code>distance_batch_func_</code> 的 IVF 单 query KNN，可附加 <code>SearchProfile</code>，
 定位请求并行度已开启但 CPU 利用不足的问题。<strong>默认关闭</strong>；不改变检索结果及
 attribute、距离回调、通用 Filter 的执行顺序。</p>
@@ -2480,6 +2816,9 @@ request.profile_ = nullptr;  // 关闭采集，而不只是停止打印。
 </thead>
 <tbody>
 <tr><td><code>total_wall_ms</code>、<code>scan_wall_ms</code></td><td>IVF 请求及并行扫描 elapsed 时间，扫描包含提交任务和等待；不含格式化和打印。</td></tr>
+<tr><td><code>score_wall_ms</code>、<code>filter_wall_ms</code></td><td>仅全局排序路径：并行属性扫描、评分及局部建堆耗时；各批并行过滤（含排名窗口等待和按序提交）的累计耗时。两者均包含任务提交和等待结束，不累加各线程耗时。</td></tr>
+<tr><td><code>merge_wall_ms</code>、<code>sort_wall_ms</code></td><td>以各局部堆顶初始化归并队列的耗时；各批按需选取及去重的累计耗时。这两段与上述两段互不重叠，均计入 <code>scan_wall_ms</code>，后者还包括准备和清理开销。</td></tr>
+<tr><td><code>dedup_wall_ms</code>、<code>sort_candidates</code></td><td>兼容计时字段恒为 0：去重已计入 <code>sort_wall_ms</code>，不再单独计时。候选数统计阈值过滤后、去重前的全部条目，即使只选取了前缀。</td></tr>
 <tr><td><code>worker_cpu_ms</code>、<code>scan_avg_cores</code></td><td>worker 线程 CPU 增量总和及其除以扫描 wall 时间的平均核数；不含回调派生线程的 CPU。</td></tr>
 <tr><td><code>start_ms</code>、<code>end_ms</code>、<code>wall_ms</code>、<code>cpu_ms</code></td><td>相对扫描起点的执行区间、区间长度和线程 CPU。wall/CPU 差距本身不能区分阻塞、抢占或配额。</td></tr>
 <tr><td><code>buckets</code>、<code>candidates</code>、<code>batches</code></td><td>处理的有效桶数、提交距离回调的条目数、回调批次数；副本可能重复标签，抛异常的批次也计已提交条目。</td></tr>
@@ -2776,6 +3115,8 @@ SPLADE。</li>
 召回通常优于任意两路组合。</li>
 <li>在索引层面，SINDI 也可以承载 BM25 风格打分：查询侧用逆文档频率作为词项权重，
 文档侧用词频等特征计算出的词项权重作为向量值即可。</li>
+<li>SINDI 不存储 <a href="#extra-info附加信息">extra info</a>：以 <code>extra_info_size &gt; 0</code>
+创建时返回 <code>INVALID_ARGUMENT</code>。稀疏向量需要附带 extra info 时请使用 SINDI_V2。</li>
 </ul>
 <h2 id="常用配置"><a class="header" href="#常用配置">常用配置</a></h2>
 <ol>
@@ -2820,6 +3161,11 @@ SPLADE。</li>
 granted=1和<code>sindi_resources_ready=false</code>。降级结果以显式P1为对照，不保证与已准备
 资源后的并行候选计划相同。串行请求无需准备；VSAG不读取VecBase在线配置。</p>
 <p>每个独立 SearchResource 在构造期间同步创建自己的 worker 组。存在多个索引组的宿主应显式设置 <code>max_background_workers</code>，并按需复用共享 SearchResource；VSAG 不跨独立资源组实施进程级线程总预算。</p>
+<h3 id="阻塞读取资源隔离"><a class="header" href="#阻塞读取资源隔离">阻塞读取资源隔离</a></h3>
+<p>宿主可通过 <code>SearchResource(common, cpu_options, execution_options)</code> 为支持并行文件读取的检索配置独立 IO helper 池。<code>execution_options</code> 类型为 <code>SearchExecutionOptions</code>；其 <code>io</code> 为可选 <code>SearchIOResourceOptions</code>，存在且不设置 <code>workers</code> 时按 <code>min(32, max(4, 2 * visible_cpu_slots))</code> 创建；CPU 槽位结合 affinity 与 cgroup 配额识别。显式值范围为 0–512，0 表示仅由调用线程读取，不借用 CPU 池。该池只分离读取 helper，不并行化读后距离计算；内存读取和单批路径保持原读取方式。</p>
+<p>原两参数构造入口保留共享 CPU/读取池行为。每个独立 SearchResource 创建自己的池；宿主应通过共享构造器复用资源。线程在加载期创建，构造失败不发布半初始化资源；线程数及共享范围不会随请求的并行度改变。新配置入口要求匹配版本的头文件与运行库。</p>
+<p>SINDI v2 的 <code>profile_search</code> 增加 <code>sindi_v2_rerank_io_isolated</code>、<code>sindi_v2_rerank_io_workers</code>、<code>sindi_v2_rerank_io_denied_helpers</code>、<code>sindi_v2_rerank_io_queue_sum_us/max_us</code> 和 <code>sindi_v2_rerank_read_max_us</code>。queue 是后台提交至实际进入 worker 的时间，read 是读取回调墙钟时间；原 <code>rerank_read_wait_us</code> 是调用线程等待 future 的时间，三者不可互相替代。读取槽位包含 caller，IO workers 仅指后台线程。<code>io_busy_snapshot</code>、<code>io_running_snapshot</code> 及累计 <code>io_denied_total</code>、<code>io_failures_total</code> 是共享资源的诊断快照，不能跨查询求和当作进程计数；并发采样不保证各字段同一时刻。</p>
+<p><code>SearchExecutionOptions::helper_policy</code> 可选 <code>SearchHelperPolicy::ONCE</code>（默认，一次准入）或 <code>ELASTIC</code>（任务归还许可、运行中回补及竞争让出）。<code>io</code> 缺省时读取共享CPU helper；<code>io.emplace()</code> 启用自动大小的独立IO池。两者正交，可在同一库中比较四种组合。构造时校验枚举及IO范围，已共享的资源不可在请求中改变策略。ELASTIC适用于使用共享稀疏执行器的SINDI/SINDI v2，不承诺OS同时执行n线程或严格管理服务全部CPU。</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="sindi_v2"><a class="header" href="#sindi_v2">SINDI_V2</a></h1>
 <p>SINDI_V2 是 VSAG 的 term-first 稀疏向量索引。它与
@@ -2943,6 +3289,12 @@ SINDI_V2 仍保留 term-first posting 布局。发布时间过滤支持 mutable�
 </thead>
 <tbody>
 <tr><td><code>n_candidate</code></td><td>int</td><td><code>0</code></td><td>粗排候选数量；<code>0</code> 使用根据 <code>topk</code> 推导的索引默认值。</td></tr>
+<tr><td><code>window_parallelism</code></td><td>integer</td><td><code>1</code></td><td>请求执行槽位数，包含调用线程，范围 <code>[1,16]</code>；符合条件的immutable内存KNN在分区内完成累分、过滤和候选维护。</td></tr>
+<tr><td><code>parallel_n_candidate_ratio</code></td><td>number</td><td><code>2</code></td><td>总局部容量倍率R，有限且&gt;=1；归并精排候选仍不超过N。</td></tr>
+<tr><td><code>parallel_rerank_reads</code></td><td>bool</td><td><code>false</code></td><td>在现有槽位上限内并行多个AsyncIO/libaio精排读取批次。</td></tr>
+<tr><td><code>profile_search</code></td><td>bool</td><td><code>false</code></td><td>采集阶段墙钟、window 工作量、批次摘要及精排逻辑读取量。</td></tr>
+<tr><td><code>diagnose_search</code></td><td>bool</td><td><code>false</code></td><td>采集有界候选堆和最终结果摘要，用于受控一致性对比；摘要相同不能代替逐项比较。</td></tr>
+<tr><td><code>profile_cpu</code></td><td>bool</td><td><code>false</code></td><td>采集调用线程及后台worker CPU时间；时钟不可用时明确标识。</td></tr>
 <tr><td><code>filter_callback_limit</code></td><td>uint64</td><td><code>0</code></td><td>单次带过滤检索最多调用用户 <code>Filter::CheckValid</code> 回调的次数；<code>0</code> 表示不限制。达到正数上限时，在正常处理最后一次回调结果后停止候选及后续 window 扫描，并返回此前已经通过过滤的候选，因此结果可能不完整。该限制适用于常规 KNN 和范围检索 API。</td></tr>
 <tr><td><code>query_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td>跳过最低权重查询 term 的比例，范围为 <code>[0.0, 1.0)</code>。</td></tr>
 <tr><td><code>term_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td>每条 term list 中跳过最低存储权重的比例，范围为 <code>[0.0, 1.0)</code>。</td></tr>
@@ -2954,6 +3306,51 @@ SINDI_V2 仍保留 term-first posting 布局。发布时间过滤支持 mutable�
 <p>SINDI V2 会根据构建阶段的 <code>doc_prune_ratio</code> 与检索阶段的 <code>query_prune_ratio</code>
 自动选择堆插入策略。按当前 <code>0.1</code> 阈值，当两个比例都 <code>&lt;= 0.1</code> 时，使用基于距离数组的
 入堆路径；只要任一比例大于 <code>0.1</code>，就使用基于 term-list 的入堆路径。</p>
+<h3 id="分区并行-knn"><a class="header" href="#分区并行-knn">分区并行 KNN</a></h3>
+<p>创建/加载索引前通过Engine注入共享SearchResource，请求示例：
+<code>{"sindi_v2":{"window_parallelism":4,"parallel_n_candidate_ratio":2}}</code>。
+P1、无资源、mutable/文件posting、范围和reasoning保持串行；符合条件但实际仅获准1槽时仍保留分区计划与deadline。</p>
+<p>原有<code>SearchResource</code>构造器保留一次性申请及CPU/读取共用辅助线程的行为。
+如需公平回补与独立的阻塞IO线程池，可在创建共享资源时显式选择：</p>
+<pre><code class="language-cpp">vsag::SearchExecutionOptions execution;
+execution.helper_policy = vsag::SearchHelperPolicy::ELASTIC;
+execution.io = vsag::SearchIOResourceOptions{};
+vsag::SearchResource search_resource(common_resources, {}, execution);
+</code></pre>
+<p>CPU辅助线程默认是可见CPU预算减去调用线程。独立IO辅助线程默认采用
+<code>min(32, max(4, 2 * visible CPU slots))</code>；显式数量超过512会被拒绝，
+设为0则由调用线程读取且不借用CPU辅助线程。省略<code>execution.io</code>保留共享CPU/读取线程。
+Engine借用该资源期间，调用方必须保持它存活。ELASTIC会在资源归还时为待执行工作回补，
+不为每个请求预留或保证固定槽位；计算和读取独立申请，实际并行度可能不同。</p>
+<p>每分区持有局部候选堆，少量持久槽位完成累分、独立Filter和候选维护，调用线程归并最多N个候选，
+保持原精排的候选、距离计算及入堆顺序。显式设置parallel_rerank_reads=true且AsyncIO具备libaio时，超过一个批次的全局合并读取范围
+可按相同请求槽位上限重新申请共享资源，并行读取；单批次保持完整，不按候选拆散读取计划。
+读取任务全部drain后才计算距离或传播异常；内存、mmap及其他精排后端保持原路径。
+读取准入与分区准入分开，实际槽位数可能不同；并行读取会占用共享worker槽位，也可能增加在途IO buffer内存。
+非空并行Filter必须实现ConcurrentFilterProvider，串行回退租借1个evaluator，不能用全局锁伪装独立Filter。</p>
+<p>精排并行读取默认关闭，仅作用于符合条件的分区检索；P1和串行回退保持原路径。
+设置parallel_rerank_reads=true可与原P4读取路径对照，不改变P/R/N及分区配额；
+非法类型即使在串行回退时也会被校验。</p>
+<p>C=ceil(R*N)，W为路由window数，K_plan通常为K、带distance threshold时为N。
+规划G=min(16,W,floor(C/K_plan))，配额之和为C；16是上限，并不保证恰好16区。
+分区数与请求、瞬时获准槽位数独立，槽位准入不改变G与配额。
+局部截断、剪枝及同分边界可能造成结果差异；串行近似结果不是真值。P1不启用分区与倍率。</p>
+<p>并行deadline覆盖锁等待、准备、执行、归并、精排和输出；取消是协作式，异常前先drain。
+回调预算在一次VSAG调用的所有分区间共享；额度耗尽可返回部分候选。
+并行deadline超时在回收任务后以<code>ErrorType::INTERNAL_ERROR</code>返回错误，不返回结果Dataset。
+原串行超时路径仍可返回部分结果并在检索统计中设置<code>is_timeout=true</code>；启用window并行会改变这一超时返回契约。</p>
+<p>每个执行槽位的距离缓存只初始化一次。不可变索引的稀疏窗口随后仅清理实际扫描的posting位置，
+包括正负残值；密集窗口保留连续整块清零，无匹配posting的窗口不增加缓存写入。</p>
+<p>profile_search记录分区墙钟、累计累分/消费/清零/Filter、join等待、归并及精排读算。
+累计工作时间与墙钟重叠，不能相加。profile_cpu记录caller及后台worker CPU。
+diagnose_search只摘要有界候选与结果，不再哈希全window距离数组。默认均关闭。
+execution_complete表示扫描完整性，原complete只描述距离计数覆盖。</p>
+<p>精排读取统计区分调用线程墙钟<code>sindi_v2_rerank_read_us</code>与重叠的任务累计读取时间<code>sindi_v2_rerank_read_sum_us</code>，
+并提供读取槽位、计划任务数、准入与等待时间；不能把这些指标相加。
+启用<code>profile_search</code>时，<code>ReadSparseRanges</code>的非空直接回退（例如范围数不超过100、IO线程数为0或libaio不可用）
+不向执行器提交任务，但会记录一个逻辑读取任务（<code>sindi_v2_rerank_read_tasks=1</code>），
+并将同步读取耗时计入<code>sindi_v2_rerank_read_sum_us</code>。因此不能从任务数推断是否提交了后台任务。
+空读取不增加任务或读取耗时；读取墙钟、范围数与字节数记录实际读取。</p>
 <h2 id="如何选择-sindi-与-sindi_v2"><a class="header" href="#如何选择-sindi-与-sindi_v2">如何选择 SINDI 与 SINDI_V2</a></h2>
 <p>完整稀疏索引常驻内存、且 window-first 序列化合适时选择 SINDI。需要按 term
 组织持久化 posting，或希望搜索时只从外部存储读取查询 term list 时选择 SINDI_V2。</p>
@@ -2974,7 +3371,7 @@ SINDI_V2 仍保留 term-first posting 布局。发布时间过滤支持 mutable�
 <ol>
 <li><strong>图驱动 token 分区。</strong> token 编码存入临时池，抽样真实 token 建立初始 HGraph（默认用 PiPNN 批量构建）；其余 token 通过图搜索分配到分区，过大分区动态切分。这不是迭代 k-means。</li>
 <li><strong>代表图粗排。</strong> 每个分区选择真实成员 token 作为代表，用量化 HGraph 为各查询 token 路由，展开分区文档列表并聚合粗排分数。</li>
-<li><strong>MaxSim 精排。</strong> 读取前 <code>rerank_k</code> 个候选文档的存储编码并解码，在存储表示上计算 MaxSim。使用有损量化时，这不等于对原始 FP32 输入的精确打分。</li>
+<li><strong>MaxSim 精排。</strong> 默认读取前 <code>rerank_k</code> 个候选文档的存储编码并解码，在存储表示上计算 MaxSim。使用有损量化时，这不等于对原始 FP32 输入的精确打分。</li>
 </ol>
 <p>嵌套 HGraph 默认使用 <code>graph_type="pipnn"</code> 进行一次性批量构建，构建速度优于 NSW 但需要稠密浮点输入。</p>
 <p>每篇可达的代表图范围内的文档在一次查询中只进入粗排候选集一次，即使累计粗排分数为零，或不同查询 token 的分数贡献相互抵消。在极小型数据集或特定量化下，PiPNN 的聚类中心数可能少于文档数 —— 缺失聚类的文档仍保证结果唯一有效，但单次查询的候选数可能较少。</p>
@@ -3075,7 +3472,7 @@ query-&gt;Float16MultiVectors(&amp;half_query);
 </table>
 </div>
 <h3 id="index_param-下的字段"><a class="header" href="#index_param-下的字段"><code>index_param</code> 下的字段</a></h3>
-<p>下表列出全部 16 个 SIMQ 公开构建字段；<code>index_param</code> 下的其他键会被拒绝。</p>
+<p>下表列出全部 20 个 SIMQ 公开构建字段；<code>index_param</code> 下的其他键会被拒绝。</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -3087,6 +3484,10 @@ query-&gt;Float16MultiVectors(&amp;half_query);
 <tr><td><code>base_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>为 <code>async_io</code>、<code>uring_io</code>、<code>buffer_io</code>、<code>reader_io</code> 启用可选 LRU 页缓存。<code>memory_io</code>、<code>block_memory_io</code>、<code>mmap_io</code> 使用 <code>NoCache</code>，忽略此开关。</td></tr>
 <tr><td><code>base_cache_total_size</code></td><td>unsigned int</td><td><code>268435456</code>（256 MiB）</td><td>缓存字节预算，必须为非负整数；容量按 128 KiB 页向下取整，小于一页（含 <code>0</code>）时即使开启也不缓存。作用于文档编码 IO 实例，不是代表图缓存。</td></tr>
 <tr><td><code>quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>工厂支持的文档/图存储类型：<code>fp32</code>、<code>fp16</code>、<code>bf16</code>、<code>sq8_uniform</code>、<code>int8</code>；注意下方 <code>int8</code> 限制，与输入 <code>dtype</code> 独立。</td></tr>
+<tr><td><code>rerank_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>默认保留 <code>quantization_type</code> 选择的原有存储格式。<code>rabitq_split</code> 要求 FP32 输入和 FP32 粗排量化，以可配置的 RaBitQ 分离编码存储文档 token；<code>rabitq_split_3_5</code> 是旧的固定 3+5 模式；仅支持静态 Build。</td></tr>
+<tr><td><code>rabitq_bits_per_dim_base</code></td><td>integer</td><td>—</td><td><code>rabitq_split</code> 必填；常驻过滤位宽（1–7）。</td></tr>
+<tr><td><code>rabitq_bits_per_dim_precise</code></td><td>integer</td><td>—</td><td><code>rabitq_split</code> 必填；补充位宽（1–7），与过滤位宽之和不得超过 8。</td></tr>
+<tr><td><code>rabitq_bits_per_dim_query</code></td><td>integer</td><td><code>32</code></td><td><code>rabitq_split</code> 可选；仅支持 32。</td></tr>
 <tr><td><code>build_thread_count</code></td><td>unsigned int</td><td><code>1</code></td><td>共享解析器接受非负整数，SIMQ 无额外正数检查；建议使用 <code>&gt;= 1</code>。控制构建图、代表图与聚类工作，不是每次查询的并行度开关；聚类至少使用一个 worker。</td></tr>
 <tr><td><code>enable_build_centroid_updates</code></td><td>bool</td><td><code>false</code></td><td>在初次 Build 时支持并行插入 token，随插入更新簇中心，最终用簇均值构建代表图。默认使用固定种子中心聚类，为每个簇选择一个代表 token。</td></tr>
 <tr><td><code>init_cluster_ratio</code></td><td>float</td><td><code>0.2</code></td><td>范围 <code>(0, 1]</code>；初始种子 token 的采样比例。较小值通常产生更少、更大的分区。</td></tr>
@@ -3114,7 +3515,7 @@ FP32 工作流优先选择 <code>fp32</code>、<code>fp16</code>、<code>bf16</c
 <code>max_cluster_size = 2 × split_start_idx</code> 为起点，再通过检索参数调优。</p>
 </blockquote>
 <h2 id="检索参数-4"><a class="header" href="#检索参数-4">检索参数</a></h2>
-<p><code>simq</code> 子对象中的以下字段同时作用于 <code>KnnSearch</code> 与 <code>RangeSearch</code>：</p>
+<p>在 <code>simq</code> 子对象中设置以下搜索参数：</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -3123,10 +3524,16 @@ FP32 工作流优先选择 <code>fp32</code>、<code>fp16</code>、<code>bf16</c
 <tbody>
 <tr><td><code>coarse_k</code></td><td>int</td><td><code>-1</code> → 构建值</td><td>正数覆盖构建值；省略或 <code>&lt;= 0</code> 时回退到构建值。每个查询 token 探测更多簇会扩大候选范围，通常也增加延迟。</td></tr>
 <tr><td><code>rerank_k</code></td><td>int</td><td><code>-1</code> → 构建值</td><td>正数覆盖构建值；省略或 <code>&lt;= 0</code> 时回退到构建值。更多候选会增加 MaxSim IO/计算，与请求的 <code>topk</code>/范围输出数独立。</td></tr>
+<tr><td><code>adaptive_rerank</code></td><td>bool</td><td><code>false</code></td><td>开启后忽略构建和查询时的 <code>rerank_k</code> 上限，对粗排召回的全部候选执行剪枝。可能提高召回率，但增加 CPU 和内存开销。仅支持开启 <code>rabitq_pruning</code> 的分离编码 KNN，其他组合会报错。</td></tr>
+<tr><td><code>rabitq_pruning</code></td><td>bool</td><td><code>true</code></td><td>仅影响分离编码模式下的 KNN；利用概率下界减少补充编码读取，可能改变 top-k。<code>false</code> 对所有保留候选使用完整 8 位存储编码精排；范围搜索忽略此开关。</td></tr>
 <tr><td><code>timeout_ms</code></td><td>int</td><td>省略（无截止时间）</td><td>毫秒计的软耗时预算。字段存在即启用计时；解析器无正数检查，因此 <code>&lt;= 0</code> 表示预算立即耗尽，不是“关闭超时”。可能返回部分或空结果。</td></tr>
 </tbody>
 </table>
 </div>
+<p>SIMQ 在空索引（KNN 或范围搜索）或 <code>k = 0</code>（KNN）提前返回前解析并校验搜索参数。
+因此，<code>adaptive_rerank</code> 不是布尔值等参数错误可能导致返回 <code>INVALID_ARGUMENT</code>，而非空结果。</p>
+<p>分离编码 KNN 开启剪枝后，若计算距离下界时超时，搜索将返回<strong>空结果</strong>（<code>is_timeout = true</code>），因为下界不能作为精排分数。
+开启 <code>adaptive_rerank</code> 后需扫描全部粗排候选，在相同 <code>timeout_ms</code> 预算下更容易超时。</p>
 <p>计时在粗排前开始，但不会中断代表图搜索或正在进行的 IO/MaxSim 工作。
 粗排后、精排工作单元之间（KNN 每批最多 32 篇文档，范围搜索每次一篇）以及返回前检查预算。
 粗排阶段超时会清空粗排候选。这不是严格的墙钟延迟上界；请检查返回统计中的 <code>is_timeout</code> 标志。</p>
@@ -3177,11 +3584,11 @@ auto values = result-&gt;GetStatistics(
 <tr><th>Key</th><th>含义</th></tr>
 </thead>
 <tbody>
-<tr><td><code>dist_cmp</code></td><td>精排阶段执行的精确 MaxSim 距离计算次数</td></tr>
+<tr><td><code>dist_cmp</code></td><td>精排阶段完整存储编码的 MaxSim 距离计算次数（不含分离编码下界计算）</td></tr>
 <tr><td><code>simq_coarse_dist_cmp</code></td><td>代表图搜索执行的距离计算次数</td></tr>
 <tr><td><code>simq_coarse_probe_count</code></td><td>所有 query token 探测的代表簇数量</td></tr>
 <tr><td><code>simq_coarse_candidate_count</code></td><td>粗排产生且尚未应用 <code>rerank_k</code> 的唯一文档候选数</td></tr>
-<tr><td><code>simq_rerank_candidate_count</code></td><td>应用 <code>rerank_k</code> 后保留的候选数</td></tr>
+<tr><td><code>simq_rerank_candidate_count</code></td><td>剪枝前保留的候选数（自适应模式不受 <code>rerank_k</code> 限制）</td></tr>
 <tr><td><code>simq_filtered_candidate_count</code></td><td>被调用方 filter 排除的精排候选数</td></tr>
 <tr><td><code>simq_result_count</code></td><td>精排并应用 range/top-k 限制后最终返回的结果数</td></tr>
 <tr><td><code>simq_limited_size_applied</code></td><td><code>RangeSearch</code> 是否因 <code>limited_size</code> 截断结果</td></tr>
@@ -3231,8 +3638,10 @@ auto values = result-&gt;GetStatistics(
 <p>Dataset 输入类型与存储量化独立。SIMQ 在分区构建前编码 token，通过量化器原生 code-to-code 距离维护分区；构建图与代表图均使用量化 base 存储，不配置 FP32 精排副本。图插入/查询接口和均值累加仍使用有界 FP32 临时解码，不是完全免解码构建。</p>
 <p>构建不再创建全量 FP32 token 打平副本，而使用临时编码池、token 地址元数据及每个最多 4096 个 token 的训练/暂存缓冲。编码池在 Build 返回前与文档编码存储重复存在；用户持有的输入及 O(tokens) 元数据仍占内存。Build 将最多 4096 个 token 的确定性样本传给文档量化器的 Train 方法（数据更多时有放回抽样）；是否学习数据相关状态取决于量化器。后续 Add 复用文档模型，不重新训练。两个 HGraph 各自拥有量化模型，不混用不同模型的编码字节。</p>
 <p>可以使用 <code>Build(首批)</code> 后分批 <code>Add(后续批次)</code>，首批应覆盖后续数据分布。量化和增量构建不保证与全量 FP32 构建产生相同分区或召回，请使用真实负载评估。SIMQ 的 metric 仅支持内积。FP16 输入不需要全量展开为 FP32，但单个 token 或查询仍可能在计算时转为 FP32。</p>
+<h3 id="静态分离编码精排"><a class="header" href="#静态分离编码精排">静态分离编码精排</a></h3>
+<p>在 <code>index_param</code> 中设置 <code>rerank_quantization_type: "rabitq_split"</code>、<code>rabitq_bits_per_dim_base: 3</code>、<code>rabitq_bits_per_dim_precise: 5</code>，要求 <code>dtype: "float32"</code>、<code>metric_type: "ip"</code> 和 <code>quantization_type: "fp32"</code>。支持 <code>memory_io</code>、<code>block_memory_io</code>、<code>buffer_io</code>、<code>async_io</code>。过滤记录常驻内存，补充记录使用指定后端；可选择 1+7、2+6、3+5、4+4 等组合，权衡内存占用和补充记录 I/O。旧模式 <code>rabitq_split_3_5</code> 不接受位宽参数，仍兼容 3+5 版本 3 索引；加载时位宽必须一致。粗排图仍为 FP32。文档与查询 token 必须为有限值，且 L2 范数平方不得超过 <code>FLT_MAX / 2^24</code>；该保守限制为质心中心化后的 FP32 中间计算预留余量。该模式有损，下界为概率下界，不保证确定性 top-k；关闭剪枝仍按量化表示打分，而非原始输入。Build 前后及 Deserialize 后均不支持 <code>Add</code>。</p>
 <h3 id="序列化兼容性"><a class="header" href="#序列化兼容性">序列化兼容性</a></h3>
-<p>新版本可加载历史无版本标记的 SIMQ 索引，构造时维度与文档量化格式必须一致。历史代表图保持 FP32，保留加载前搜索行为；加载时以有界向量缓冲重建文档模型下的代表编码，并通过 O(tokens) 遍历更新距离。后续增量分区轨迹不保证与旧实现一致。重新保存会记录实际代表图量化格式和新元数据。新写入采用 SIMQ 格式版本 1，不支持的版本及维度/量化不匹配会被拒绝；不保证旧程序读取新文件。</p>
+<p>新版本可加载历史无版本标记的 SIMQ 索引，构造时维度与文档量化格式必须一致。历史代表图保持 FP32，保留加载前搜索行为；加载时以有界向量缓冲重建文档模型下的代表编码，并通过 O(tokens) 遍历更新距离。后续增量分区轨迹不保证与旧实现一致。重新保存会记录实际代表图量化格式和新元数据。普通索引在 SetImmutable 前写入 SIMQ 格式版本 1，分离编码索引在 SetImmutable 前写入版本 3。SetImmutable 后两种存储均使用精简版本 4，显式记录存储布局、保留查询统计信息，并省略仅用于构建维护的向量。匹配参数时仍可读取版本 0–3；分离编码加载时要求匹配精排量化格式；不支持的版本及维度/量化不匹配会被拒绝；不保证旧程序读取新文件。</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="pyramid-1"><a class="header" href="#pyramid-1">Pyramid</a></h1>
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="figures/indexes/pyramid-overview.svg" alt="Pyramid：以路径字符串为键的“每节点一个邻近子图”树形结构；向量可以属于多条路径，搜索沿指定路径前缀执行"><span class="img-wrapper"><img src="figures/indexes/pyramid-overview.svg" alt="Pyramid：以路径字符串为键的“每节点一个邻近子图”树形结构；向量可以属于多条路径，搜索沿指定路径前缀执行"></span></label></p>
@@ -3358,13 +3767,13 @@ auto result = index-&gt;KnnSearch(
 <tr><td><code>pipnn_reservoir_size</code></td><td>int</td><td><code>64</code></td><td>最终剪枝前每个点保留的候选槽数；实际容量至少为 <code>max_degree</code></td></tr>
 <tr><td><code>pipnn_adaptive_pruning</code></td><td>bool</td><td><code>false</code></td><td>在 L2 批量构图时使用与 HGraph 共享的 PiPNN 动态 alpha 选择器</td></tr>
 <tr><td><code>pipnn_adaptive_pruning_adjust_step</code></td><td>float</td><td><code>0.06</code></td><td>PiPNN 选择器的 alpha 调整步长</td></tr>
-<tr><td><code>pipnn_build_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>CPU PiPNN 批量构图阶段使用的内部精度：<code>"fp32"</code>（默认无损）或 <code>"sq8_local"</code>（显式开启逐向量非对称 8-bit 量化与 SIMD 加速，要求 <code>dim &lt;= 65535</code>）</td></tr>
+<tr><td><code>pipnn_build_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>CPU PiPNN 初始 <code>Build</code> 默认使用无损路径。<code>"sq8_local"</code> 按向量做非对称 8-bit 量化。<code>"rabitq"</code> 复用 RaBitQ 8 位标量码构图，最后拆分为过滤码和补码。开启 <code>rabitq_fused_datacell=true</code> 时使用簇内残差码，并校正跨簇 L2 和 IP 距离。可设 <code>rabitq_fused_train_type="e_means"</code> 训练质心。要求 <code>fast_encode_rabitq=true</code>，不支持 PCA 降维、TQ 或存储槽去重。两种量化构图均要求 <code>dim &lt;= 65535</code>，且不能开启 <code>pipnn_incremental_add</code>。</td></tr>
 <tr><td><code>no_build_levels</code></td><td>int[]</td><td><code>[]</code></td><td>跳过构图的层级（从根节点开始的 0-based 下标）</td></tr>
 <tr><td><code>use_reorder</code></td><td>bool</td><td><code>false</code></td><td>是否保留高精度副本用于精排</td></tr>
 <tr><td><code>precise_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>精排使用的量化类型。与 <code>rabitq_bits_per_dim_precise</code> 配合设为 <code>"rabitq"</code> 时，可启用从 base storage 重排的 RaBitQ x+y split。</td></tr>
 <tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td><code>1</code></td><td>RaBitQ 底库存储码的每维位数。在 x+y split 模式下表示 <code>x</code>，即图遍历使用的 filter bits；范围为 <code>[1, 8]</code>。</td></tr>
 <tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>未设置</td><td>RaBitQ split 的 <code>y</code> bits。和 <code>base_quantization_type: "rabitq"</code>、<code>precise_quantization_type: "rabitq"</code> 一起设置时，Pyramid 使用 split storage；<code>rabitq_bits_per_dim_base</code> 仍表示 <code>x</code>，且 <code>x + y &lt;= 8</code>。</td></tr>
-<tr><td><code>rabitq_fused_datacell</code></td><td>bool</td><td><code>false</code></td><td>将根图的 64 个邻居槽、label、cluster ID 和 RaBitQ 短码放入同一条记录。需要 L2 或 IP、内存短码、<code>max_degree=64</code>、RaBitQ split 和精排。</td></tr>
+<tr><td><code>rabitq_fused_datacell</code></td><td>bool</td><td><code>false</code></td><td>将根图的 <code>max_degree</code> 个邻居槽、label、cluster ID 和 RaBitQ 短码放入同一条记录。需要 L2 或 IP、内存短码、RaBitQ split 和精排。</td></tr>
 <tr><td><code>rabitq_fused_train_type</code></td><td>string</td><td><code>"kmeans"</code></td><td>默认以 K-means++ 初始化并训练 16 个 RaBitQ 簇中心。设为 <code>"e_means"</code> 时使用 E-means，在训练样本上运行三轮。此选项仅作用于新训练的 fused 模型。</td></tr>
 <tr><td><code>rabitq_fused_layout</code></td><td>string</td><td>启用时为 <code>"external_supplement"</code></td><td>每个内部 ID 对应一份独立的 supplement 记录，可放内存或磁盘。全库根图 KNN 复用 fused 扫描和下界精排。路径子图保留自己的邻接表并共享向量码。多命名层级按名称字典序选择第一个根图保存融合记录。</td></tr>
 <tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td>对 RaBitQ 底层或精排存储使用多 bit 快速编码器；设为 <code>false</code> 使用精确编码器</td></tr>
@@ -3444,7 +3853,7 @@ auto result = index-&gt;KnnSearch(
 内部 FP32 副本。需要访问原始向量或完整 Analyzer 指标时，可在构建时将
 <code>store_raw_vector</code> 设置为 <code>true</code>。</p>
 <h3 id="pyramid-fused-split"><a class="header" href="#pyramid-fused-split">Pyramid fused split</a></h3>
-<p>在 3+5 布局中，根图的每条内存记录保存 64 个邻居槽、外部标签、簇 ID 和 3-bit 过滤码。独立的 5-bit 补码可放在内存或磁盘。Pyramid 的融合布局仅支持 <code>external_supplement</code>，要求 L2 或内积、flat 根图、<code>max_degree=64</code>、开启精排，以及常驻内存的 RaBitQ 过滤码。使用原生 RaBitQ，关闭 PCA 和变换链。过滤码可选 1 到 4 位，补码至少 1 位，两者合计最多 8 位。HGraph 还支持 inline 布局。</p>
+<p>在 3+5 布局中，根图的每条内存记录保存 <code>max_degree</code> 个邻居槽、外部标签、簇 ID 和 3-bit 过滤码。独立的 5-bit 补码可放在内存或磁盘。Pyramid 的融合布局仅支持 <code>external_supplement</code>，要求 L2 或内积、flat 根图、开启精排，以及常驻内存的 RaBitQ 过滤码。度数按根图及构图算法支持的范围设置，加载快照时使用构建时的度数。使用原生 RaBitQ，关闭 PCA 和变换链。过滤码可选 1 到 4 位，补码至少 1 位，两者合计最多 8 位。HGraph 还支持 inline 布局。</p>
 <p>将以下配置传给 <code>CreateIndex("pyramid", …)</code>。PiPNN 构建底图，保留默认的 <code>pipnn_incremental_add=false</code> 时，ODescent 构建多层根图的上层导航图。量化器默认用 K-means 训练 16 个簇中心。如需使用 E-means，在构建前设置 <code>rabitq_fused_train_type="e_means"</code>。</p>
 <pre><code class="language-json">{
   "dtype": "float32",
@@ -3711,7 +4120,7 @@ new_index-&gt;Deserialize(binary_set);
 构图的分区。</li>
 </ul>
 <p>如果不需要按路径限定查询范围，<a href="#hgraph-1">HGraph</a> 更简洁，性能通常也更高。</p>
-<p>可以通过<a href="#索引分析analyzeindexbysearch-与-analyze_index">索引分析</a>检查 Pyramid 的树结构、子索引质量、
+<p>可以通过<a href="#索引分析analyzeindexbysearch-与-pyvsag-analyze-index">索引分析</a>检查 Pyramid 的树结构、子索引质量、
 <code>GetStats()</code> 输出的 base 采样召回率和重复比例。每个 hierarchy 的 <code>root_graphs</code> 会报告
 <code>root_graph_type</code>、<code>bottom_graph_storage_type</code>、<code>bottom_graph_node_count</code>、
 <code>bottom_graph_size</code>、<code>route_graph_count</code>、<code>route_node_counts</code> 和 <code>route_graph_size</code>。
@@ -3719,8 +4128,9 @@ new_index-&gt;Deserialize(binary_set);
 query 召回率、距离、耗时，以及开启 reorder 时的量化指标。query 数据集必须包含与
 <code>KnnSearch</code> 相同的默认或命名 hierarchy 路径。对于批量数据集，外层路径集合的每一行对应
 一条 query：旧重载每行提供一个路径字符串（并用 <code>|</code> 表示并集），结构化重载则可为每行提供
-一条或多条原子路径，并允许路径中包含字面量 <code>|</code>。<code>analyze_index</code> 工具当前无法从
-dense query 文件加载 hierarchy 路径，因此按路径执行动态分析时请使用 C++ 接口。</p>
+一条或多条原子路径，并允许路径中包含字面量 <code>|</code>。<code>analyze_index</code> 工具（已废弃；pip CLI <code>pyvsag-analyze-index</code> 仅支持 HGraph 索引，因此在移除之前
+其它索引类型仍可使用该工具）当前无法从 dense query 文件加载 hierarchy 路径，因此按路径执行
+动态分析时请使用 C++ 接口。</p>
 <h2 id="标记删除-1"><a class="header" href="#标记删除-1">标记删除</a></h2>
 <p>Pyramid 支持 <code>RemoveMode::MARK_REMOVE</code>。调用 <code>Remove(ids)</code>（默认模式）会为给定的 id
 打上删除标记：它们会从后续检索结果中排除，<code>GetNumElements()</code> 相应减少，
@@ -4362,6 +4772,7 @@ Glove、句向量）上召回损失通常低于 1%。</li>
 一份实现，仅以位宽参数化，位于
 <code>src/quantization/scalar_quantization/scalar_quantizer.cpp</code> 与
 <code>scalar_quantizer_parameter.h</code>。</p>
+<p>两种位宽都选择训练范围内最近的重建值。正好位于两个重建值中间时取较大的码值，例如缩放后的 7.5 编码为 8。</p>
 <p>如果想要 SIMD 更友好、使用<strong>全局</strong> <code>[min, max]</code> 的变种，见
 <a href="#标量量化-uniformscalar-quantization-uniformsq4--sq8-uniform">Uniform 标量量化</a>。</p>
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="figures/quantization/sq-axis.svg" alt="标量量化：按逐维 [min, max] 范围将坐标映射到 2^b 个 bin 之一"><span class="img-wrapper"><img src="figures/quantization/sq-axis.svg" alt="标量量化：按逐维 [min, max] 范围将坐标映射到 2^b 个 bin 之一"></span></label></p>
@@ -4482,6 +4893,7 @@ Glove、句向量）上召回损失通常低于 1%。</li>
 器，但它们学习的是<strong>全局唯一</strong>的 <code>[min, max]</code> 范围，对所有维度都使用同一
 份缩放参数。这一权衡——逐维自适应能力略弱，但解码路径更简单——换来了
 显著更快的 SIMD 距离计算（<code>l2</code> 与 <code>ip</code>），并保持更紧凑的码布局。</p>
+<p>库向量和查询向量的每个坐标都取训练网格上最近的码值，恰好位于中点时取较大的码值。</p>
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="figures/quantization/sq-uniform-vs-perdim.svg" alt="Uniform（全局范围）与逐维标量量化对比"><span class="img-wrapper"><img src="figures/quantization/sq-uniform-vs-perdim.svg" alt="Uniform（全局范围）与逐维标量量化对比"></span></label></p>
 <blockquote>
 <p>实现：<code>src/quantization/scalar_quantization/sq8_uniform_quantizer.cpp</code>、
@@ -5027,7 +5439,7 @@ standard RaBitQ 路径，
 <h3 id="pyramid-融合布局"><a class="header" href="#pyramid-融合布局">Pyramid 融合布局</a></h3>
 <p>Pyramid 将过滤码和根图邻接表放在内存中，补码单独存储。3+5 构建配置、根图检索参数及从同一快照分别加载内存和磁盘补码的示例见 <a href="#pyramid-fused-split">Pyramid fused split</a>。</p>
 <h3 id="hgraph-外置-supplement-的融合布局"><a class="header" href="#hgraph-外置-supplement-的融合布局">HGraph 外置 supplement 的融合布局</a></h3>
-<p>建库时设置 <code>rabitq_fused_datacell=true</code>、<code>rabitq_fused_layout="external_supplement"</code>、<code>use_reorder=true</code> 和 <code>max_degree=64</code>。底层热记录按 64 字节对齐，依次存邻居数、64 个邻居 ID、cluster ID、外部 label、filter 和元数据。supplement 与其元数据组成独立定长记录，复用同一内部 ID。放盘时设置 <code>base_io_type="block_memory_io"</code>、<code>base_supplement_io_type="async_io"</code> 和专用 <code>base_supplement_file_path</code>。无 libaio 时使用缓冲文件 IO。</p>
+<p>建库时设置 <code>rabitq_fused_datacell=true</code>、<code>rabitq_fused_layout="external_supplement"</code> 和 <code>use_reorder=true</code>。<code>max_degree</code> 沿用 HGraph 的度数范围。底层热记录按 64 字节对齐，依次存邻居数、最多 <code>max_degree</code> 个邻居 ID、cluster ID、外部 label、filter 和元数据。supplement 与其元数据组成独立定长记录，复用同一内部 ID。放盘时设置 <code>base_io_type="block_memory_io"</code>、<code>base_supplement_io_type="async_io"</code> 和专用 <code>base_supplement_file_path</code>。无 libaio 时使用缓冲文件 IO。</p>
 <p>向量 KNN 按 filter 估算距离遍历图，并额外保留下界优于遍历候选堆阈值的节点。候选按 ID 去重、按下界升序排列。先对前 k 个候选算完整距离，此后按批读取 supplement；当下一个下界无法改善当前第 k 名的完整距离时停止。遇到无效下界时回退为完整评分。1 位精排会重算高位内积，多位精排可复用有效的高位内积。默认不设固定精排数上限。可显式设置 <code>hgraph.rabitq_rerank_candidates</code> 限制每次查询的完整评分数，取值至少为 k，回退时同样生效。该布局要求启用精排，自动启用 filter 扫描，使用 fused 专用遍历循环。Range、iterator 和自定义距离搜索暂不支持。如果 <code>external_supplement</code> 索引已建共轭图，查询时须设置 <code>use_conjugate_graph_search=false</code>，以保证完整码读取次数在精排预算内。</p>
 <p>单次查询使用一个线程展开图，即使设置 <code>parallelism&gt;1</code> 也是如此。磁盘后端可以在一个批次中发起多个候选读取。启用标签过滤时同样走图扫描。该布局使用 <code>search_no_lock=true</code> 前须调用 <code>SetImmutable()</code> 并设置 <code>parallelism=1</code>。可变索引会拒绝无锁搜索，以免一次查询读到来自两次更新的 filter 和 supplement。</p>
 <h3 id="hgraph-融合内存布局"><a class="header" href="#hgraph-融合内存布局">HGraph 融合内存布局</a></h3>
@@ -5067,7 +5479,8 @@ label、filter code 和 supplement，record stride 仍向上对齐到 64-byte。
 <li><code>1 &lt;= x &lt;= 4</code>、<code>y &gt;= 1</code> 且 <code>x + y &lt;= 8</code>。</li>
 <li>metric 必须是 L2 或内积。</li>
 <li>内联布局的 graph、filter code 和 supplement code 全部使用内存 IO。</li>
-<li>必须关闭 MCI、<code>deduplicate_storage</code>、remove metadata、reverse edges 和 force remove。</li>
+<li>必须关闭 <code>deduplicate_storage</code>、remove metadata、reverse edges 和 force remove。</li>
+<li>内联 fused 布局设置 <code>use_mci: true</code> 可启用 MCI 伴随索引，路由规则见 <a href="#fused-rabitq-与-mci-按通过率路由">fused 与 MCI 按通过率路由</a>。</li>
 <li>fused 不支持 PCA；请省略 <code>rabitq_pca_dim</code> 或将其设为 <code>0</code>。</li>
 <li>不支持旧版 v0.14 序列化格式。</li>
 <li>fused slab 使用独立 wire version；当前格式会明确拒绝曾包含 node version 和
@@ -6087,8 +6500,9 @@ mutation 后的搜索正确性。</li>
 <li>为能帮助运维理解索引的静态结构数据实现 <code>GetStats()</code>。</li>
 <li>只有在需要基于 query 分析时，才实现 <code>AnalyzeIndexBySearch(const SearchRequest&amp;)</code>。</li>
 <li>当 search-time 指标有价值时，通过 <code>Dataset::Statistics()</code> 附带结果统计。</li>
-<li>保持工具输出兼容 <code>tools/analyze_index</code> 和
-<code>docs/docs/zh/src/resources/analyze_index.md</code>。</li>
+<li>保持 <code>GetStats()</code> / <code>AnalyzeIndexBySearch()</code> 的 JSON 输出兼容
+<code>docs/docs/zh/src/resources/analyze_index.md</code>。pip 安装的 <code>pyvsag-analyze-index</code> 仅支持 HGraph
+索引，新索引类型需要先在该工具（以及 <code>pyvsag.analyze</code>）中加入支持，才能依赖它。</li>
 </ul>
 </li>
 <li>
@@ -6548,6 +6962,21 @@ gh workflow run release.yml --ref main -f operation=dev -f source_sha=&lt;sha&gt
     --extra-index-url https://pypi.org/simple/ pyvsag==&lt;version&gt;
 </code></pre>
 <p>工作流运行摘要会给出与本次发布索引对应的完整安装命令。</p>
+<h3 id="每周自动开发版发布"><a class="header" href="#每周自动开发版发布">每周自动开发版发布</a></h3>
+<p><code>release.yml</code> 还会按计划在每周一 02:00 UTC（北京时间 10:00）自动运行，把当前 <code>main</code> 的最新提交
+发布为开发版，版本号规则、wheel 校验和发布后验证都与手动 <code>operation=dev</code> 运行一致。该计划任务
+只在 <code>antgroup/vsag</code> 仓库中运行。</p>
+<p>当 <code>main</code> 的最新提交已带标签，或其版本号已存在于索引上（即自上次开发版发布以来 <code>main</code> 上没有新
+提交）时，本次运行会被跳过，并以 “Dev release skipped” 摘要报告为成功。</p>
+<p>审批方式与手动运行不同：手动 dev 运行在 <code>release</code> 环境中等待审批，而计划运行通过 <code>dev-release</code>
+环境发布——该环境没有必需审批人，且只允许 <code>main</code> 分支。只有 dev 发布任务可以使用 <code>dev-release</code>，
+并且它会拒绝上传任何版本号不是开发版（<code>X.Y.0.devN</code>）的内容，因此该环境无法发布稳定版。</p>
+<p>维护者需要做一次性初始化配置：创建 <code>dev-release</code> 环境（部署分支仅限 <code>main</code>，不设必需审批人），
+并在 PyPI 上为 <code>pyvsag</code> 项目新增第二个 Trusted Publisher，仓库填 <code>antgroup/vsag</code>、工作流填
+<code>release.yml</code>、环境填 <code>dev-release</code>。缺少这一步时，计划任务的上传会在 Trusted Publishing 阶段
+失败。</p>
+<p>计划本身无法单独暂停，除非停用整个工作流；如需临时阻止，可由 Admin 给 <code>dev-release</code> 增加必需
+审批人，此后运行会像手动运行一样等待审批。</p>
 <p>dev 运行首先执行候选校验（角色、<code>main</code> 可达性，以及该版本尚未出现在索引上），随后构建三个
 wheel（Linux x86_64、Linux aarch64、macOS arm64），逐个校验（版本元数据，以及原生库中与提交匹配
 的 <code>git describe</code> 标记）并安装测试；接着 <code>dev-publish</code> 任务在 <code>release</code> 环境中等待审批，通过
@@ -6961,6 +7390,582 @@ PiPNN 使用一类转换，Q=10、N=256。Daily 保留全部十类转换，Q=100
 <p>【开发功能或者修复错误】要开发未实现的功能或者修复错误，请遵循 <a href="#贡献流程">贡献流程</a> 。如果你需要关于这个问题的更多背景信息，可以在该问题上发表评论并 @VSAG开发组。</p>
 </li>
 </ol>
+<p>创建 Issue 或 PR 时，建议用 <a href="https://github.com/antgroup/vsag/blob/main/CONTRIBUTING.md#vsag-bot-slash-commands">VSAG Bot 命令</a> 设置能确认的标签。Issue 创建后在评论里发命令；PR 作者可以直接在正文中各写一行 <code>/kind</code> 和 <code>/version</code>。不确定版本时留给维护者分诊。</p>
+<p>如需<a href="https://github.com/antgroup/vsag/blob/main/CONTRIBUTING.md#ignoring-a-review-finding">忽略一条审查意见</a>，请直接在 Bot 的行内评论下回复 <code>/ignore &lt;理由&gt;</code>，不要发在 PR 主讨论区。PR 作者或白名单维护者可以忽略 P1/P2，只有白名单维护者可以忽略 P0。Bot 会自动解决该讨论，并更新同一条汇总评论，链接见 <code>@vsag-bot Review</code> 栏的 <code>Ignored: N (Ref)</code>。当前提交的审查完整且不再有阻塞项时，Bot 可提交 <strong>APPROVED</strong>，满足 PR CI 对它的审批要求。回复 <code>/unignore</code> 或重新打开讨论即可撤回。</p>
+<p>对于合入 <code>main</code> 分支的 PR，白名单维护者可通过 <code>/approve</code> 和 <code>/approve cancel</code> 管理<a href="https://github.com/antgroup/vsag/blob/main/CONTRIBUTING.md#maintainer-approval-and-automatic-squash-merge">维护者授权与自动 Squash Merge</a>。有效的 <code>/approve</code> 授权可跨新提交保持；白名单维护者本人提交的非 Draft PR 默认具备隐式授权，在双 Bot 审查（<code>@vsag-bot</code> 和 <code>@vsag-lgtm</code>）、必需分支检查（<code>DCO</code>、<code>Mergify Merge Protections</code>、<code>PR CI Gate</code>）和 <code>@vsag-bot</code> Risk Check 通过后，由 <code>@vsag-bot</code> 直接自动 Squash Merge。如暂不希望自动合入，请保持 PR 为 <strong>Draft</strong> 状态或添加 <code>kind/hold</code> 标签。存在未撤回 <code>/ignore</code> 意见的 PR 不会自动合入，将暂停等待维护者人工确认后合并。</p>
+<h3 id="交互式-pr-流转示意图"><a class="header" href="#交互式-pr-流转示意图">交互式 PR 流转示意图</a></h3>
+<p>点击下方场景，可查看合入 <code>main</code> 的 PR 在双 Bot 审查、行内 <code>/ignore</code>、维护者 <code>/approve</code>、<code>PR CI Gate</code>、Risk Check 与自动 Squash Merge 之间的完整流转：</p>
+<style>
+.vsag-wf {
+  --wf-bg: var(--bg, #ffffff);
+  --wf-card: var(--sidebar-bg, #f6f8fa);
+  --wf-fg: var(--fg, #1f2328);
+  --wf-muted: #57606a;
+  --wf-border: var(--table-border-color, #d0d7de);
+  --wf-primary: var(--links, #2563eb);
+  --wf-ok: #1a7f37;
+  --wf-warn: #bf8700;
+  margin: 1rem 0 1.5rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--wf-border);
+  border-radius: 10px;
+  background: var(--wf-bg);
+  color: var(--wf-fg);
+}
+html.coal .vsag-wf, html.navy .vsag-wf, html.ayu .vsag-wf {
+  --wf-muted: #9aa5b1;
+  --wf-ok: #3fb950;
+  --wf-warn: #d29922;
+}
+.vsag-wf-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-bottom: 0.6rem;
+  border-bottom: 1px solid var(--wf-border);
+  font-size: 13px;
+}
+.vsag-wf-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.vsag-wf-btn {
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--wf-border);
+  border-radius: 6px;
+  background: var(--wf-card);
+  color: var(--wf-fg);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+.vsag-wf-btn[aria-pressed="true"] {
+  background: var(--wf-primary);
+  border-color: var(--wf-primary);
+  color: #ffffff;
+}
+.vsag-wf-canvas {
+  width: 100%;
+  overflow-x: auto;
+  padding: 0.5rem 0;
+}
+.vsag-wf-svg {
+  width: 100%;
+  min-width: 680px;
+  height: auto;
+  display: block;
+  user-select: none;
+}
+.vsag-wf-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--wf-border);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.vsag-wf-pill {
+  display: inline-block;
+  padding: 0.1rem 0.45rem;
+  margin-right: 0.35rem;
+  border: 1px solid var(--wf-border);
+  border-radius: 5px;
+  background: var(--wf-card);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+.vsag-wf-dots {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.vsag-wf-dot {
+  width: 10px;
+  height: 10px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--wf-border);
+  background: var(--wf-card);
+  cursor: pointer;
+}
+.vsag-wf-dot[aria-current="step"] {
+  background: var(--wf-primary);
+  border-color: var(--wf-primary);
+}
+@keyframes vsagWfDash {
+  to { stroke-dashoffset: -24; }
+}
+@keyframes vsagWfPulse {
+  0%, 100% { opacity: 0.95; }
+  50% { opacity: 0.4; }
+}
+.vsag-wf-edge-active {
+  stroke-dasharray: 6 6;
+  animation: vsagWfDash 0.8s linear infinite;
+}
+.vsag-wf-node-run {
+  animation: vsagWfPulse 1.2s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vsag-wf-edge-active, .vsag-wf-node-run { animation: none; }
+}
+</style>
+<div class="vsag-wf" id="vsag-pr-workflow-zh">
+  
+<div class="vsag-wf-bar">
+    
+<div class="vsag-wf-group" role="group" aria-label="PR 流转场景">
+      <button type="button" class="vsag-wf-btn" data-scenario="happy" aria-pressed="true">正常自动合入</button>
+      <button type="button" class="vsag-wf-btn" data-scenario="ignore" aria-pressed="false">行内 /ignore 暂停</button>
+      <button type="button" class="vsag-wf-btn" data-scenario="hold" aria-pressed="false">kind/hold 暂缓</button>
+      <button type="button" class="vsag-wf-btn" data-scenario="push" aria-pressed="false">新 Push 重置与保持</button>
+    </div>
+
+    
+<div class="vsag-wf-group">
+      <button type="button" class="vsag-wf-btn" data-role="toggle">暂停</button>
+      <button type="button" class="vsag-wf-btn" data-role="next">下一步</button>
+    </div>
+
+  </div>
+
+  
+<div class="vsag-wf-canvas">
+    <svg class="vsag-wf-svg" viewbox="0 0 840 278" role="img" aria-label="VSAG PR 进度与自动合入流程图">
+      <defs>
+        <marker id="wf-zh-arr-idle" viewbox="0 0 10 10" refx="8" refy="5" markerwidth="6" markerheight="6" orient="auto-start-reverse"><path d="M 1 1 L 9 5 L 1 9 z" fill="var(--wf-muted)" /></marker>
+        <marker id="wf-zh-arr-ok" viewbox="0 0 10 10" refx="8" refy="5" markerwidth="6" markerheight="6" orient="auto-start-reverse"><path d="M 1 1 L 9 5 L 1 9 z" fill="var(--wf-ok)" /></marker>
+        <marker id="wf-zh-arr-run" viewbox="0 0 10 10" refx="8" refy="5" markerwidth="6" markerheight="6" orient="auto-start-reverse"><path d="M 1 1 L 9 5 L 1 9 z" fill="var(--wf-primary)" /></marker>
+        <marker id="wf-zh-arr-warn" viewbox="0 0 10 10" refx="8" refy="5" markerwidth="6" markerheight="6" orient="auto-start-reverse"><path d="M 1 1 L 9 5 L 1 9 z" fill="var(--wf-warn)" /></marker>
+      </defs>
+      <text x="96" y="16" text-anchor="middle" font-size="12" fill="var(--wf-muted)">Stage 1 · 双 Bot 审查</text>
+      <text x="294" y="16" text-anchor="middle" font-size="12" fill="var(--wf-muted)">Stage 1/3b · PR CI 门控</text>
+      <text x="498" y="16" text-anchor="middle" font-size="12" fill="var(--wf-muted)">Stage 4 · Risk Check</text>
+      <text x="728" y="16" text-anchor="middle" font-size="12" fill="var(--wf-muted)">Stage 5 · 自动合入 / 兜底</text>
+      <g fill="none" stroke-width="2.2">
+        <path data-edge="bot1-ci" d="M 182 62 C 204 62, 200 98, 220 98" stroke="var(--wf-border)" marker-end="url(#wf-zh-arr-idle)" />
+        <path data-edge="bot2-ci" d="M 182 134 C 204 134, 200 98, 220 98" stroke="var(--wf-border)" marker-end="url(#wf-zh-arr-idle)" />
+        <path data-edge="ci-risk" d="M 368 98 C 394 98, 400 126, 420 126" stroke="var(--wf-border)" marker-end="url(#wf-zh-arr-idle)" />
+        <path data-edge="auth-risk" d="M 368 218 C 402 218, 396 148, 420 148" stroke="var(--wf-border)" marker-end="url(#wf-zh-arr-idle)" />
+        <path data-edge="risk-merge" d="M 576 124 C 604 124, 606 82, 626 82" stroke="var(--wf-border)" marker-end="url(#wf-zh-arr-idle)" />
+        <path data-edge="risk-human" d="M 576 152 C 604 152, 606 196, 626 196" stroke="var(--wf-border)" marker-end="url(#wf-zh-arr-idle)" />
+      </g>
+      <circle data-dot="0" r="4.5" fill="var(--wf-primary)" opacity="0"></circle>
+      <circle data-dot="1" r="4.5" fill="var(--wf-primary)" opacity="0"></circle>
+      <g data-node="bot1" transform="translate(10, 30)">
+        <rect width="172" height="64" rx="10" fill="var(--wf-card)" stroke="var(--wf-border)" stroke-width="1.8" />
+        <text x="12" y="23" font-size="12" font-weight="600" fill="var(--wf-fg)" data-field="t">☑️ @vsag-bot Review</text>
+        <text x="12" y="41" font-size="12" fill="var(--wf-muted)" data-field="sub">展示模型 · 当前 SHA</text>
+        <text x="12" y="56" font-size="12" fill="var(--wf-muted)" data-field="ex">支持行内 /ignore</text>
+      </g>
+      <g data-node="bot2" transform="translate(10, 104)">
+        <rect width="172" height="60" rx="10" fill="var(--wf-card)" stroke="var(--wf-border)" stroke-width="1.8" />
+        <text x="12" y="23" font-size="12" font-weight="600" fill="var(--wf-fg)" data-field="t">☑️ @vsag-lgtm Review</text>
+        <text x="12" y="43" font-size="12" fill="var(--wf-muted)" data-field="sub">展示模型 · 当前 SHA</text>
+      </g>
+      <g data-node="ci" transform="translate(220, 62)">
+        <rect width="148" height="72" rx="10" fill="var(--wf-card)" stroke="var(--wf-border)" stroke-width="1.8" />
+        <text x="12" y="24" font-size="12" font-weight="600" fill="var(--wf-fg)" data-field="t">☑️ PR CI Gate</text>
+        <text x="12" y="43" font-size="12" fill="var(--wf-muted)" data-field="sub">等待双 Bot 放行</text>
+        <text x="12" y="60" font-size="12" fill="var(--wf-muted)" data-field="ex">PASS / SKIP / TOTAL</text>
+      </g>
+      <g data-node="auth" transform="translate(10, 184)">
+        <rect width="358" height="66" rx="10" fill="var(--wf-card)" stroke="var(--wf-border)" stroke-width="1.8" />
+        <text x="12" y="23" font-size="12" font-weight="600" fill="var(--wf-fg)" data-field="t">☑️ Stage 2 · Maintainer Approval</text>
+        <text x="12" y="42" font-size="12" fill="var(--wf-muted)" data-field="sub">/approve 跨 Commit 保持 · 维护者 PR 隐式授权</text>
+        <text x="12" y="58" font-size="12" fill="var(--wf-muted)" data-field="ex">可随时 /approve cancel 撤回</text>
+      </g>
+      <g data-node="risk" transform="translate(420, 96)">
+        <rect width="156" height="82" rx="10" fill="var(--wf-card)" stroke="var(--wf-border)" stroke-width="1.8" />
+        <text x="12" y="24" font-size="12" font-weight="600" fill="var(--wf-fg)" data-field="t">☑️ Risk Check</text>
+        <text x="12" y="43" font-size="12" fill="var(--wf-muted)" data-field="sub">就绪与风险终审</text>
+        <text x="12" y="60" font-size="12" fill="var(--wf-muted)" data-field="ex">审查与 CI 后触发</text>
+        <text x="12" y="75" font-size="12" fill="var(--wf-muted)" data-field="tag">Ready-to-Merge 门</text>
+      </g>
+      <g data-node="merge" transform="translate(626, 42)">
+        <rect width="204" height="80" rx="10" fill="var(--wf-card)" stroke="var(--wf-border)" stroke-width="1.8" />
+        <text x="12" y="24" font-size="12" font-weight="600" fill="var(--wf-fg)" data-field="t">☑️ Auto Squash Merge</text>
+        <text x="12" y="43" font-size="12" fill="var(--wf-muted)" data-field="sub">@vsag-bot (PR bypass)</text>
+        <text x="12" y="60" font-size="12" fill="var(--wf-muted)" data-field="ex">合入前 live 复核 + 回写</text>
+      </g>
+      <g data-node="human" transform="translate(626, 156)">
+        <rect width="204" height="80" rx="10" fill="var(--wf-card)" stroke="var(--wf-border)" stroke-width="1.8" />
+        <text x="12" y="24" font-size="12" font-weight="600" fill="var(--wf-fg)" data-field="t">☑️ 暂停 · 等待人工</text>
+        <text x="12" y="43" font-size="12" fill="var(--wf-muted)" data-field="sub">Draft / kind/hold</text>
+        <text x="12" y="60" font-size="12" fill="var(--wf-muted)" data-field="ex">有 /ignore 或风险检出</text>
+      </g>
+    </svg>
+  </div>
+
+  
+<div class="vsag-wf-foot">
+    
+<div><span class="vsag-wf-pill" data-role="badge">Step 1/4</span><span class="vsag-wf-pill" data-role="sha">SHA: a1b2c3d</span><span data-role="desc"></span></div>
+
+    
+<div class="vsag-wf-dots" data-role="dots"></div>
+
+  </div>
+
+</div>
+
+<script>
+(function () {
+  var root = document.getElementById('vsag-pr-workflow-zh');
+  if (!root) return;
+  var SCENARIOS = {
+    happy: [
+      {
+        sha: 'a1b2c3d',
+        desc: 'PR 打开：顶部初始化进度表；双 Bot 审查当前 SHA，维护者可提前 /approve（维护者自提非 Draft PR 隐式授权）。',
+        nodes: {
+          bot1: { s: 'run', t: '⏳ @vsag-bot Review', sub: '审查 a1b2c3d 中...', ex: '进度表记录模型名' },
+          bot2: { s: 'run', t: '⏳ @vsag-lgtm Review', sub: '审查 a1b2c3d 中...' },
+          ci:   { s: 'idle', t: '☑️ PR CI Gate', sub: '等待双 Bot 放行', ex: 'PASS / SKIP / TOTAL' },
+          auth: { s: 'ok', t: '✅ Stage 2 · Maintainer Approval', sub: '@maintainer 已授权（跨 SHA）', ex: '与 CI 准入解耦' },
+          risk: { s: 'idle', t: '☑️ Risk Check', sub: '等待 Review + CI', ex: 'Ready-to-Merge 门', tag: '等待中' },
+          merge:{ s: 'idle', t: '☑️ Auto Squash Merge', sub: '@vsag-bot (PR bypass)', ex: '合入前 live 复核' },
+          human:{ s: 'idle', t: '☑️ 暂停 · 等待人工', sub: 'Draft / kind/hold', ex: '有 /ignore 或风险检出' }
+        },
+        edges: { 'bot1-ci': 'idle', 'bot2-ci': 'idle', 'ci-risk': 'idle', 'auth-risk': 'ok', 'risk-merge': 'idle', 'risk-human': 'idle' },
+        anim: []
+      },
+      {
+        sha: 'a1b2c3d',
+        desc: 'Stage 1 放行：双 Bot 在当前 SHA 均 APPROVED，自动触发 PR CI 并采集真实用例计数。',
+        nodes: {
+          bot1: { s: 'ok', t: '✅ @vsag-bot Review', sub: 'APPROVED · 0 findings', ex: '当前 SHA 已核验' },
+          bot2: { s: 'ok', t: '✅ @vsag-lgtm Review', sub: 'APPROVED · 当前 SHA' },
+          ci:   { s: 'run', t: '⏳ PR CI Gate', sub: 'Team/Community 运行中', ex: '采集真实计数...' },
+          auth: { s: 'ok', t: '✅ Stage 2 · Maintainer Approval', sub: '授权有效', ex: '并行就绪' },
+          risk: { s: 'idle', t: '☑️ Risk Check', sub: '等待 CI 绿灯', ex: 'Ready-to-Merge 门', tag: '等待中' },
+          merge:{ s: 'idle', t: '☑️ Auto Squash Merge', sub: '等待 Risk Check', ex: '合入前 live 复核' },
+          human:{ s: 'idle', t: '☑️ 暂停 · 等待人工', sub: 'Draft / kind/hold', ex: '有 /ignore 或风险检出' }
+        },
+        edges: { 'bot1-ci': 'ok', 'bot2-ci': 'ok', 'ci-risk': 'run', 'auth-risk': 'ok', 'risk-merge': 'idle', 'risk-human': 'idle' },
+        anim: ['bot1-ci', 'bot2-ci']
+      },
+      {
+        sha: 'a1b2c3d',
+        desc: 'Stage 3b + Stage 4：PR CI 通过并展示 PASS / SKIP / TOTAL；三路齐备，触发 Risk Check。',
+        nodes: {
+          bot1: { s: 'ok', t: '✅ @vsag-bot Review', sub: 'APPROVED · 0 findings', ex: '当前 SHA 已核验' },
+          bot2: { s: 'ok', t: '✅ @vsag-lgtm Review', sub: 'APPROVED · 当前 SHA' },
+          ci:   { s: 'ok', t: '✅ PR CI Gate', sub: 'PASS: 4057 / SKIP: 41', ex: 'TOTAL: 4098' },
+          auth: { s: 'ok', t: '✅ Stage 2 · Maintainer Approval', sub: '授权有效', ex: '并行就绪' },
+          risk: { s: 'run', t: '⏳ Risk Check', sub: '评估 a1b2c3d 中...', ex: '就绪与风险检查', tag: '运行中' },
+          merge:{ s: 'idle', t: '☑️ Auto Squash Merge', sub: '待命', ex: '合入前 live 复核' },
+          human:{ s: 'idle', t: '☑️ 暂停 · 等待人工', sub: 'Draft / kind/hold', ex: '有 /ignore 或风险检出' }
+        },
+        edges: { 'bot1-ci': 'ok', 'bot2-ci': 'ok', 'ci-risk': 'ok', 'auth-risk': 'ok', 'risk-merge': 'run', 'risk-human': 'idle' },
+        anim: ['ci-risk', 'auth-risk']
+      },
+      {
+        sha: 'a1b2c3d',
+        desc: 'Stage 5 完成：Risk Check 通过且无 hold / active /ignore，@vsag-bot 实时复核后自动 Squash Merge。',
+        nodes: {
+          bot1: { s: 'ok', t: '✅ @vsag-bot Review', sub: 'APPROVED · 0 findings', ex: '当前 SHA 已核验' },
+          bot2: { s: 'ok', t: '✅ @vsag-lgtm Review', sub: 'APPROVED · 当前 SHA' },
+          ci:   { s: 'ok', t: '✅ PR CI Gate', sub: 'PASS: 4057 / SKIP: 41', ex: 'TOTAL: 4098' },
+          auth: { s: 'ok', t: '✅ Stage 2 · Maintainer Approval', sub: '授权有效', ex: '已审计' },
+          risk: { s: 'ok', t: '✅ Risk Check', sub: '无风险检出', ex: '允许自动合入', tag: '已通过' },
+          merge:{ s: 'ok', t: '✅ Auto Squash Merge', sub: '已合入 main', ex: '进度表与审计已回写' },
+          human:{ s: 'idle', t: '☑️ 暂停 · 等待人工', sub: '未触发', ex: '自动闭环完成' }
+        },
+        edges: { 'bot1-ci': 'ok', 'bot2-ci': 'ok', 'ci-risk': 'ok', 'auth-risk': 'ok', 'risk-merge': 'ok', 'risk-human': 'idle' },
+        anim: ['risk-merge']
+      }
+    ],
+    ignore: [
+      {
+        sha: '6db1515',
+        desc: '遇到过防审查：@vsag-bot 提出 1 条 P1 行内意见，阻塞 PR CI 准入。',
+        nodes: {
+          bot1: { s: 'warn', t: '⚠️ @vsag-bot Review', sub: '1 条阻塞 P1 意见', ex: 'CI 准入阻塞' },
+          bot2: { s: 'ok', t: '✅ @vsag-lgtm Review', sub: 'APPROVED · 当前 SHA' },
+          ci:   { s: 'idle', t: '☑️ PR CI Gate', sub: '等待 @vsag-bot', ex: '未准入' },
+          auth: { s: 'ok', t: '✅ Stage 2 · Maintainer Approval', sub: '授权有效', ex: '已就绪' },
+          risk: { s: 'idle', t: '☑️ Risk Check', sub: '等待 Review + CI', ex: '未触发', tag: '等待中' },
+          merge:{ s: 'idle', t: '☑️ Auto Squash Merge', sub: '有 /ignore 禁自动合', ex: '安全护栏' },
+          human:{ s: 'idle', t: '☑️ 暂停 · 等待人工', sub: 'Draft / kind/hold', ex: '有 /ignore 或风险检出' }
+        },
+        edges: { 'bot1-ci': 'warn', 'bot2-ci': 'ok', 'ci-risk': 'idle', 'auth-risk': 'ok', 'risk-merge': 'idle', 'risk-human': 'idle' },
+        anim: []
+      },
+      {
+        sha: '6db1515',
+        desc: '行内回复 /ignore <理由>：Bot 自动解决讨论、更新唯一汇总评论、显示 Ignored: 1 (Ref) 并提交 APPROVED 放行 CI。',
+        nodes: {
+          bot1: { s: 'ok', t: '✅ @vsag-bot Review', sub: 'APPROVED 放行 CI', ex: 'Ignored: 1 (Ref)' },
+          bot2: { s: 'ok', t: '✅ @vsag-lgtm Review', sub: 'APPROVED · 当前 SHA' },
+          ci:   { s: 'run', t: '⏳ PR CI Gate', sub: '已准入运行中', ex: '由 /ignore 解锁' },
+          auth: { s: 'ok', t: '✅ Stage 2 · Maintainer Approval', sub: '授权有效', ex: '已就绪' },
+          risk: { s: 'idle', t: '☑️ Risk Check', sub: '等待 CI 绿灯', ex: '已关联汇总评论', tag: '等待中' },
+          merge:{ s: 'idle', t: '☑️ Auto Squash Merge', sub: '禁用（Ignored > 0）', ex: '需人工确认合入' },
+          human:{ s: 'idle', t: '☑️ 暂停 · 等待人工', sub: 'CI 后将暂停', ex: '查看 Ignored (Ref)' }
+        },
+        edges: { 'bot1-ci': 'ok', 'bot2-ci': 'ok', 'ci-risk': 'run', 'auth-risk': 'ok', 'risk-merge': 'idle', 'risk-human': 'idle' },
+        anim: ['bot1-ci']
+      },
+      {
+        sha: '6db1515',
+        desc: '安全暂停：CI 全部通过，但存在未撤回的 /ignore 意见，Stage 5 暂停自动合入，等待维护者查看 Ref 汇总后手动合并。',
+        nodes: {
+          bot1: { s: 'ok', t: '✅ @vsag-bot Review', sub: 'APPROVED 放行 CI', ex: 'Ignored: 1 (Ref)' },
+          bot2: { s: 'ok', t: '✅ @vsag-lgtm Review', sub: 'APPROVED · 当前 SHA' },
+          ci:   { s: 'ok', t: '✅ PR CI Gate', sub: 'PASS: 4057 / SKIP: 41', ex: 'TOTAL: 4098' },
+          auth: { s: 'ok', t: '✅ Stage 2 · Maintainer Approval', sub: '授权有效', ex: '已审计' },
+          risk: { s: 'warn', t: '⚠️ Risk Check', sub: 'Active Ignored: 1', ex: '不自动合入', tag: '转人工确认' },
+          merge:{ s: 'idle', t: '☑️ Auto Squash Merge', sub: '已跳过（Ignored > 0）', ex: '禁止自动执行' },
+          human:{ s: 'warn', t: '⚠️ 暂停 · 等待人工', sub: '查看 Ignored (Ref)', ex: '维护者手动合入兜底' }
+        },
+        edges: { 'bot1-ci': 'ok', 'bot2-ci': 'ok', 'ci-risk': 'ok', 'auth-risk': 'ok', 'risk-merge': 'idle', 'risk-human': 'warn' },
+        anim: ['risk-human']
+      }
+    ],
+    hold: [
+      {
+        sha: '8c4d901',
+        desc: '维护者 PR 挂了 kind/hold（或保持 Draft）：即使双 Bot 和 CI 全绿且具备隐式授权，Stage 5 也会暂停合入。',
+        nodes: {
+          bot1: { s: 'ok', t: '✅ @vsag-bot Review', sub: 'APPROVED · 0 findings', ex: '当前 SHA 已核验' },
+          bot2: { s: 'ok', t: '✅ @vsag-lgtm Review', sub: 'APPROVED · 当前 SHA' },
+          ci:   { s: 'ok', t: '✅ PR CI Gate', sub: 'PASS: 3630 / SKIP: 34', ex: 'TOTAL: 3664' },
+          auth: { s: 'ok', t: '✅ Stage 2 · Maintainer Approval', sub: '隐式授权（维护者 PR）', ex: '已贴 kind/hold' },
+          risk: { s: 'ok', t: '✅ Risk Check', sub: '无风险检出', ex: '受 hold 控制暂停', tag: '已挂起' },
+          merge:{ s: 'idle', t: '☑️ Auto Squash Merge', sub: '已暂停（kind/hold）', ex: '等待摘除标签' },
+          human:{ s: 'warn', t: '⚠️ 暂停 · 等待人工', sub: '标签: kind/hold', ex: '或 Draft 状态' }
+        },
+        edges: { 'bot1-ci': 'ok', 'bot2-ci': 'ok', 'ci-risk': 'ok', 'auth-risk': 'ok', 'risk-merge': 'idle', 'risk-human': 'warn' },
+        anim: ['risk-human']
+      },
+      {
+        sha: '8c4d901',
+        desc: '摘除 kind/hold 标签（或取消 Draft）：@vsag-bot 自动重新评估并直接完成 Squash Merge。',
+        nodes: {
+          bot1: { s: 'ok', t: '✅ @vsag-bot Review', sub: 'APPROVED · 0 findings', ex: '当前 SHA 已核验' },
+          bot2: { s: 'ok', t: '✅ @vsag-lgtm Review', sub: 'APPROVED · 当前 SHA' },
+          ci:   { s: 'ok', t: '✅ PR CI Gate', sub: 'PASS: 3630 / SKIP: 34', ex: 'TOTAL: 3664' },
+          auth: { s: 'ok', t: '✅ Stage 2 · Maintainer Approval', sub: '隐式授权（维护者 PR）', ex: 'kind/hold 已摘除' },
+          risk: { s: 'ok', t: '✅ Risk Check', sub: '无风险检出', ex: '允许自动合入', tag: '就绪' },
+          merge:{ s: 'ok', t: '✅ Auto Squash Merge', sub: '已合入 main', ex: '实时复核通过' },
+          human:{ s: 'idle', t: '☑️ 暂停 · 等待人工', sub: 'hold 已解除', ex: '交回自动合入' }
+        },
+        edges: { 'bot1-ci': 'ok', 'bot2-ci': 'ok', 'ci-risk': 'ok', 'auth-risk': 'ok', 'risk-merge': 'ok', 'risk-human': 'idle' },
+        anim: ['risk-merge']
+      }
+    ],
+    push: [
+      {
+        sha: '959d1b0',
+        desc: '旧 SHA 959d1b0 上已完成维护者 /approve 与 CI；作者随后推送新提交 905c802。',
+        nodes: {
+          bot1: { s: 'ok', t: '✅ @vsag-bot Review', sub: '旧 SHA 959d1b0', ex: '即将失效' },
+          bot2: { s: 'ok', t: '✅ @vsag-lgtm Review', sub: '旧 SHA 959d1b0' },
+          ci:   { s: 'ok', t: '✅ PR CI Gate', sub: '旧 SHA 959d1b0', ex: '即将失效' },
+          auth: { s: 'ok', t: '✅ Stage 2 · Maintainer Approval', sub: '@maintainer 已授权', ex: '将跨 Commit 保持！' },
+          risk: { s: 'ok', t: '✅ Risk Check', sub: '旧 SHA 959d1b0', ex: '即将重置', tag: '已过期' },
+          merge:{ s: 'idle', t: '☑️ Auto Squash Merge', sub: 'SHA 不匹配禁合入', ex: '防止过期合入' },
+          human:{ s: 'idle', t: '☑️ 暂停 · 等待人工', sub: 'Draft / kind/hold', ex: '有 /ignore 或风险检出' }
+        },
+        edges: { 'bot1-ci': 'ok', 'bot2-ci': 'ok', 'ci-risk': 'ok', 'auth-risk': 'ok', 'risk-merge': 'idle', 'risk-human': 'idle' },
+        anim: []
+      },
+      {
+        sha: '905c802',
+        desc: '推送 905c802 后：Review、CI、Risk Check 全部重置绝不复用旧结果，但维护者 /approve 保持有效，无需重复人工介入。',
+        nodes: {
+          bot1: { s: 'run', t: '⏳ @vsag-bot Review', sub: '重审 905c802 中...', ex: '不复用旧结果' },
+          bot2: { s: 'run', t: '⏳ @vsag-lgtm Review', sub: '重审 905c802 中...' },
+          ci:   { s: 'idle', t: '☑️ PR CI Gate', sub: '已重置 · 等新 SHA', ex: '等待双 Bot 审批' },
+          auth: { s: 'ok', t: '✅ Stage 2 · Maintainer Approval', sub: '跨 Push 持续有效', ex: '无需重复打扰维护者' },
+          risk: { s: 'idle', t: '☑️ Risk Check', sub: '已失效并重置', ex: '等待 905c802', tag: '已重置' },
+          merge:{ s: 'idle', t: '☑️ Auto Squash Merge', sub: '待命', ex: '必须匹配 905c802' },
+          human:{ s: 'idle', t: '☑️ 暂停 · 等待人工', sub: '可随时撤回授权', ex: '/approve cancel' }
+        },
+        edges: { 'bot1-ci': 'run', 'bot2-ci': 'run', 'ci-risk': 'idle', 'auth-risk': 'ok', 'risk-merge': 'idle', 'risk-human': 'idle' },
+        anim: ['auth-risk']
+      },
+      {
+        sha: '905c802',
+        desc: '新提交 905c802 通过双 Bot 审查与 CI 后，直接衔接已保持的维护者授权完成自动 Squash Merge。',
+        nodes: {
+          bot1: { s: 'ok', t: '✅ @vsag-bot Review', sub: 'APPROVED · 905c802', ex: '当前 SHA 已核验' },
+          bot2: { s: 'ok', t: '✅ @vsag-lgtm Review', sub: 'APPROVED · 905c802' },
+          ci:   { s: 'ok', t: '✅ PR CI Gate', sub: 'PASS: 3630 / SKIP: 34', ex: 'TOTAL: 3664' },
+          auth: { s: 'ok', t: '✅ Stage 2 · Maintainer Approval', sub: '授权持续有效', ex: '一次授权直达合入' },
+          risk: { s: 'ok', t: '✅ Risk Check', sub: '无风险 · 905c802', ex: '新 SHA 验证通过', tag: '已通过' },
+          merge:{ s: 'ok', t: '✅ Auto Squash Merge', sub: '已合入 905c802', ex: '零重复人工干预' },
+          human:{ s: 'idle', t: '☑️ 暂停 · 等待人工', sub: '未触发', ex: '自动闭环完成' }
+        },
+        edges: { 'bot1-ci': 'ok', 'bot2-ci': 'ok', 'ci-risk': 'ok', 'auth-risk': 'ok', 'risk-merge': 'ok', 'risk-human': 'idle' },
+        anim: ['risk-merge']
+      }
+    ]
+  };
+  var COLORS = {
+    idle: { s: 'var(--wf-border)', m: 'url(#wf-zh-arr-idle)' },
+    run:  { s: 'var(--wf-primary)', m: 'url(#wf-zh-arr-run)' },
+    ok:   { s: 'var(--wf-ok)', m: 'url(#wf-zh-arr-ok)' },
+    warn: { s: 'var(--wf-warn)', m: 'url(#wf-zh-arr-warn)' }
+  };
+  var reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var scenario = 'happy';
+  var idx = 0;
+  var playing = !reducedMotion;
+  var timer = null;
+  var rafId = null;
+  var animStart = performance.now();
+  var toggleBtn = root.querySelector('[data-role="toggle"]');
+  var nextBtn = root.querySelector('[data-role="next"]');
+  var badgeEl = root.querySelector('[data-role="badge"]');
+  var shaEl = root.querySelector('[data-role="sha"]');
+  var descEl = root.querySelector('[data-role="desc"]');
+  var dotsEl = root.querySelector('[data-role="dots"]');
+  toggleBtn.textContent = playing ? '暂停' : '播放';
+
+  function hideDots() {
+    for (var d = 0; d < 2; d++) {
+      var dot = root.querySelector('[data-dot="' + d + '"]');
+      if (dot) dot.setAttribute('opacity', '0');
+    }
+  }
+
+  function render() {
+    var steps = SCENARIOS[scenario];
+    var st = steps[idx];
+    badgeEl.textContent = 'Step ' + (idx + 1) + '/' + steps.length;
+    shaEl.textContent = 'SHA: ' + st.sha;
+    descEl.textContent = st.desc;
+    dotsEl.innerHTML = '';
+    for (var i = 0; i < steps.length; i++) {
+      (function (k) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'vsag-wf-dot';
+        b.title = 'Step ' + (k + 1);
+        if (k === idx) b.setAttribute('aria-current', 'step');
+        b.addEventListener('click', function () { idx = k; render(); resetTimer(); });
+        dotsEl.appendChild(b);
+      })(i);
+    }
+    Object.keys(st.nodes).forEach(function (key) {
+      var cfg = st.nodes[key];
+      var g = root.querySelector('[data-node="' + key + '"]');
+      if (!g) return;
+      var rect = g.querySelector('rect');
+      var c = COLORS[cfg.s] || COLORS.idle;
+      rect.setAttribute('stroke', c.s);
+      rect.setAttribute('stroke-width', cfg.s === 'idle' ? '1.6' : '2.4');
+      rect.classList.toggle('vsag-wf-node-run', cfg.s === 'run');
+      ['t', 'sub', 'ex', 'tag'].forEach(function (f) {
+        var el = g.querySelector('[data-field="' + f + '"]');
+        if (el && cfg[f] !== undefined) el.textContent = cfg[f];
+      });
+    });
+    Object.keys(st.edges).forEach(function (eid) {
+      var state = st.edges[eid];
+      var p = root.querySelector('[data-edge="' + eid + '"]');
+      if (!p) return;
+      var c = COLORS[state] || COLORS.idle;
+      p.setAttribute('stroke', c.s);
+      p.setAttribute('marker-end', c.m);
+      p.classList.toggle('vsag-wf-edge-active', state === 'run' || st.anim.indexOf(eid) !== -1);
+    });
+    animStart = performance.now();
+  }
+
+  function tick(now) {
+    if (!playing || reducedMotion) {
+      rafId = null;
+      hideDots();
+      return;
+    }
+    var st = SCENARIOS[scenario][idx];
+    var ratio = ((now - animStart) % 1400) / 1400;
+    for (var d = 0; d < 2; d++) {
+      var dot = root.querySelector('[data-dot="' + d + '"]');
+      var eid = st.anim[d];
+      if (!eid) {
+        dot.setAttribute('opacity', '0');
+        continue;
+      }
+      var path = root.querySelector('[data-edge="' + eid + '"]');
+      if (!path || typeof path.getTotalLength !== 'function') {
+        dot.setAttribute('opacity', '0');
+        continue;
+      }
+      var pt = path.getPointAtLength(path.getTotalLength() * ratio);
+      var edgeState = st.edges[eid] || 'run';
+      dot.setAttribute('cx', pt.x);
+      dot.setAttribute('cy', pt.y);
+      dot.setAttribute('fill', (COLORS[edgeState] || COLORS.run).s);
+      dot.setAttribute('opacity', '1');
+    }
+    rafId = window.requestAnimationFrame(tick);
+  }
+
+  function syncAnimation() {
+    if (playing && !reducedMotion && rafId === null) {
+      rafId = window.requestAnimationFrame(tick);
+    } else if (!playing || reducedMotion) {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      hideDots();
+    }
+  }
+
+  function resetTimer() {
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+    if (playing) {
+      timer = setInterval(function () {
+        idx = (idx + 1) % SCENARIOS[scenario].length;
+        render();
+      }, 3400);
+    }
+    syncAnimation();
+  }
+
+  root.querySelectorAll('[data-scenario]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      scenario = btn.getAttribute('data-scenario');
+      idx = 0;
+      root.querySelectorAll('[data-scenario]').forEach(function (b) {
+        b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+      });
+      render();
+      resetTimer();
+    });
+  });
+
+  toggleBtn.addEventListener('click', function () {
+    playing = !playing;
+    toggleBtn.textContent = playing ? '暂停' : '播放';
+    resetTimer();
+  });
+
+  nextBtn.addEventListener('click', function () {
+    idx = (idx + 1) % SCENARIOS[scenario].length;
+    render();
+    resetTimer();
+  });
+
+  render();
+  resetTimer();
+})();
+</script>
 <h2 id="我该如何贡献"><a class="header" href="#我该如何贡献">我该如何贡献</a></h2>
 <h3 id="贡献代码"><a class="header" href="#贡献代码">贡献代码</a></h3>
 <p>如果你有任何改进 VSAG 项目的地方，请创建你的 pull request！记得在你的 pull request 中引用相关 issue，如果有的话。</p>
@@ -7114,7 +8119,7 @@ if (!results.has_value()) {
 <tr><td><code>use_reorder</code></td><td>bool</td><td>是否启用了重排序</td></tr>
 <tr><td><code>filter_active</code></td><td>bool</td><td>是否启用了过滤器</td></tr>
 <tr><td><code>termination_reason</code></td><td>string</td><td>none, lower_bound_reached, hops_limit_reached, timeout, distance_early_stop</td></tr>
-<tr><td><code>total_hops</code></td><td>int</td><td>总搜索跳数</td></tr>
+<tr><td><code>total_hops</code></td><td>int</td><td>底层图的搜索跳数（不含上层路由下降）</td></tr>
 <tr><td><code>total_distance_computations</code></td><td>int</td><td>总距离计算次数</td></tr>
 <tr><td><code>available_diagnoses</code></td><td>[string]</td><td>引擎可产生的所有诊断类型</td></tr>
 <tr><td><code>available_events</code></td><td>[string]</td><td>本次搜索中索引支持的事件</td></tr>
@@ -7430,7 +8435,7 @@ Source ID 使用缓存邻居 warm-start；未匹配记录作为 cache miss 走�
 <p>当前快照是上一快照的子集时，命中率也可能达到 100%；该比率衡量当前输入的复用情况，
 不表示上一快照中的所有记录都被保留。</p>
 <p>如果上一次构建没有使用导入缓存，统计会输出 <code>skipped_reason</code>。其他 HGraph
-指标见<a href="#索引分析analyzeindexbysearch-与-analyze_index">索引分析</a>。</p>
+指标见<a href="#索引分析analyzeindexbysearch-与-pyvsag-analyze-index">索引分析</a>。</p>
 <h2 id="限制与运维建议"><a class="header" href="#限制与运维建议">限制与运维建议</a></h2>
 <ul>
 <li>必须先 Import 再 <code>Build()</code>；缓存辅助构建要求索引为空。</li>
@@ -7473,6 +8478,7 @@ Pyramid 的 <code>build_cache_hit_memberships</code> 按子图分别计数，同
 <code>pipnn_build.certificate_rows</code>。Pyramid 的这两个字段按子图计数。
 临时诊断对象 <code>pipnn_build.phase_seconds</code> 记录准备、缓存匹配、分区、叶内计算及合并、
 图写入和缓存生成的耗时，不包含索引训练、路由层和流 I/O。</p>
+<p>HGraph 开启 <code>pipnn_cng_reverse</code> 时，<code>cng_forward</code> 记录正向剪枝，<code>cng_reverse</code> 记录反向边分组、插入和满度重剪枝，<code>graph</code> 单独记录最终写图。该模式只复用候选池，<code>reused_graph_rows</code> 为零。</p>
 <p>导入时，最终邻接中的每条边必须存在于对应的候选行，且距离键一致；自环和重复的最终邻接目标也会被拒绝，原缓存不会被无效导入替换。</p>
 <p>FP16/BF16 输入始终冷构建 PiPNN：指纹和 reservoir 仅覆盖 FP32 输入，半精度数据不会导入或导出缓存。</p>
 <div style="break-before: page; page-break-before: always;"></div>
@@ -9578,10 +10584,15 @@ HGraph 会通过精确扫描计算。离线增强可调用 <code>Pretrain(base_i
 转换后 graph 阶段由 HGraph 提供能力。</li>
 <li><strong>BruteForce</strong>：支持 Build/Add 时存入、<code>GetExtraInfoByIds</code>、<code>UpdateExtraInfo</code>、
 <code>use_extra_info_filter</code>，以及在搜索结果中返回 extra info。</li>
-<li><strong>IVF</strong> 和 <strong>SINDI</strong>：支持 Build/Add 时存入 extra info，但不提供获取、更新、
+<li><strong>SINDI_V2</strong>：支持 Build/Add 时存入（随索引序列化）和 <code>GetExtraInfoByIds</code>；不支持更新、
 extra-info 过滤或在搜索结果中返回 extra info。</li>
+<li><strong>IVF</strong>：支持 Build/Add 时存入 extra info，但不提供获取、更新、extra-info 过滤或在搜索结果中
+返回 extra info。</li>
+<li><strong>SINDI</strong>：不支持 extra info；以 <code>extra_info_size &gt; 0</code> 创建时返回 <code>INVALID_ARGUMENT</code>。
+稀疏向量需要 extra info 时请使用 SINDI_V2。</li>
 </ul>
-<p>当 <code>extra_info_size &gt; 0</code> 时，HGraph、LazyHGraph 和 BruteForce 会注册相关能力标志位。
+<p>当 <code>extra_info_size &gt; 0</code> 时，HGraph、LazyHGraph 和 BruteForce 会注册相关能力标志位；
+SINDI_V2 会注册 <code>SUPPORT_GET_EXTRA_INFO_BY_ID</code>。
 运行时可通过 <code>index-&gt;CheckFeature(...)</code> 进行检查。</p>
 <h2 id="启用-extra-info"><a class="header" href="#启用-extra-info">启用 Extra Info</a></h2>
 <p>在创建索引的参数中，添加顶层整型字段 <code>extra_info_size</code>，其值为每条向量预留的字节数。索引一旦
@@ -9905,8 +10916,9 @@ for (int64_t i = 0; i &lt; num_vectors; ++i) {
 时，HGraph 会比较 <code>Filter::ValidRatio()</code> 和阈值，自动选择普通 HGraph 搜索或 MCI
 挂件搜索。</p>
 <h2 id="构建配置-1"><a class="header" href="#构建配置-1">构建配置</a></h2>
-<p>MCI 构建参数直接放在 <code>index_param</code> 下，不再使用嵌套对象。满足以下任一条件即
-启用挂件：<code>use_mci</code> 为 true，或出现任意 MCI 构建参数。<code>mci_knng_source</code> 用于
+<p>MCI 构建参数直接放在 <code>index_param</code> 下。将 <code>use_mci</code> 设为 true 或提供 MCI 构建参数
+即可启用挂件。若唯一的 MCI 选项是 <code>mci_clique_retirement_interval</code>，正值会启用 MCI，
+设为零或省略该字段时使用普通 HGraph。<code>mci_knng_source</code> 用于
 选择构团所需 KNN 图的来源：可以从已经构建好的 HGraph bottom graph 派生，也可以
 单独构建一张 ODescent 图。</p>
 <pre><code class="language-json">{
@@ -9946,7 +10958,7 @@ MCI 会直接基于已存储向量构建专用 KNN 图。若内部配置了外�
 </div>
 <h3 id="增量维护参数"><a class="header" href="#增量维护参数">增量维护参数</a></h3>
 <p>以下参数仍放在 <code>index_param</code> 下，控制 ADD 以及删除后存活点的修复。
-删除修复复用 ADD 的加入已有团和新建团逻辑，不会将已有向量重新插入 HGraph。</p>
+删除修复复用多行 ADD 的加入已有团和新建团逻辑，不会将已有向量重新插入 HGraph。</p>
 <p>这里的度数是覆盖当前点的所有有效团中，其他存活成员的去重并集大小，
 不等于 HGraph 出度，也不等于当前点所属的团数。度数停止目标为：</p>
 <pre><code class="language-cpp">target = N &lt;= 1 ? 0 :
@@ -9976,11 +10988,12 @@ MCI 会直接基于已存储向量构建专用 KNN 图。若内部配置了外�
 <tr><th>参数</th><th>默认值与取值范围</th><th>含义</th></tr>
 </thead>
 <tbody>
+<tr><td><code>mci_clique_retirement_interval</code></td><td>非负整数，默认 <code>0</code>（关闭）。</td><td>单条 Add 成功后，物理行数达到该间隔的整数倍时，检查并淘汰冗余整团。</td></tr>
 <tr><td><code>mci_incremental_join_ratio_threshold</code></td><td>默认 <code>0.6</code>；范围 <code>[0, 1]</code>。</td><td>加入已有团的重叠比例阈值，比例为当前点的 KNN 候选与团有效成员的交集数量，除以该团有效成员数量。例如团有 10 个有效成员，其中 6 个在 KNN 候选中，比例为 <code>0.6</code>：阈值 <code>0.6</code> 时满足条件，<code>0.7</code> 时不满足。还需满足团未满、加入后能增加新邻居等条件；该比例不是与每个成员逐一验证距离约束。降低阈值会放宽加入条件，提高阈值则更严格，可能使更多度数缺口依赖新建团补足。可比较 <code>0.5 / 0.6 / 0.7</code>，同时观察 recall、ADD 耗时和成员关系总量。</td></tr>
 <tr><td><code>mci_incremental_degree_min</code></td><td>默认 <code>50</code>；正整数。</td><td>度数目标公式中的下限，最终仍受 <code>N-1</code> 限制。例如 <code>N=10000、mcs=200</code> 时，默认目标为 <code>50</code>；将本参数改为 <code>70</code>，目标变为 <code>70</code>。但 <code>N≈3m、mcs=200</code> 时，下限为 <code>50</code> 或 <code>70</code>，目标都是 <code>100</code>。低度数点较多时可尝试提高下限，验证 recall 是否改善；降低下限可减少达到目标所需的维护工作，但可能减少搜索连接。调参前应先确认本参数是否实际决定目标。</td></tr>
 <tr><td><code>mci_incremental_degree_n_divisor</code></td><td>默认 <code>10000</code>；正整数。</td><td>控制规模项 <code>N / divisor</code>。例如 <code>N=800000、mcs=200、degree_min=50</code> 时，默认目标为 <code>80</code>；将除数改为 <code>20000</code>，规模项变为 <code>40</code>，最终目标受下限约束，为 <code>50</code>。减小除数会提高规模项，增大除数会降低规模项，适合调整目标随数据规模增长的速度；效果仍受度数下限和 MCS 项限制，被其他项限制时可能没有变化。</td></tr>
 <tr><td><code>mci_incremental_degree_mcs_divisor</code></td><td>默认 <code>2</code>；正整数。</td><td>控制候选规模项 <code>mcs / divisor</code>，与规模项取较小值后，再应用度数下限。例如 <code>N≈3m、mcs=200、degree_min=50</code> 时，除数为 <code>2</code>，目标为 <code>100</code>；改为 <code>4</code>，目标为 <code>50</code>。减小除数可以提高目标，增大除数可以降低目标，但仍受规模项和下限限制。本参数不改变 KNN 候选数量；要改变候选规模，应调整 <code>mci_mcs</code>。</td></tr>
-<tr><td><code>mci_incremental_clique_max</code></td><td>默认 <code>50</code>；整数且不小于 <code>2</code>。</td><td>同时限制增量新建团的大小和向已有团追加成员后的大小。例如设为 <code>50</code> 时，49 人团可以追加到 50 人；已有 50 人团不会再接受新点。因此，全量构建得到的满 50 人团在默认设置下不能直接追加。实际新建团可能小于上限。提高上限可让部分原本已满的团继续追加，并允许更大的新团；降低上限可能需要更多团补足度数。应结合 <code>mci_clique_max</code>、成员关系总量和查询开销一起评估。</td></tr>
+<tr><td><code>mci_incremental_clique_max</code></td><td>默认 <code>50</code>，整数且不小于 <code>2</code>。</td><td>启用整团淘汰后，单条 Add 将此值用作初始构团门槛，扩团后可超过该值。批量 Add、删除修复及默认单条 Add 将它用作新建团和入团后的大小上限。默认上限允许 49 人团增长到 50 人。</td></tr>
 <tr><td><code>mci_delete_clique_size_threshold</code></td><td>默认 <code>30</code>；正整数。</td><td>对本批删除影响到的团，统计整批删除后剩余的有效成员数，严格小于阈值才废弃整个团：默认剩 29 个成员时废弃，剩 30 个时保留。废弃的是团及其成员关系，不是剩余存活向量；也不会扫描废弃无关的小团。这不是构建团大小上限。提高阈值会扩大废弃范围，可能增加修复成本和结构变化；降低阈值会保留更多小团。可围绕 <code>30</code> 按 <code>10</code> 小步增减，对比废弃团数、修复点数、删除耗时和 recall，不假定越大越好。若构建团大小上限低于此阈值，删除触及的这类团都会被废弃，应配套评估。</td></tr>
 <tr><td><code>mci_delete_node_mct_threshold</code></td><td>默认 <code>3</code>；正整数。</td><td>从被废弃团的存活成员中，筛选预计有效覆盖团数严格小于阈值的点作为修复候选。统计时扣除本批即将废弃的团，并对候选点去重。例如默认剩余覆盖团数为 0、1、2 时进入候选，为 3 时不进入；这里统计的是团数，不是邻居度数。提高阈值会扩大候选范围，降低阈值会缩小范围；设为 <code>1</code> 时只选择预计失去全部团覆盖的候选点。可按 <code>3 → 4 → 5 → 6</code> 比较修复成本和查询质量。实际修复前会再次检查覆盖情况，进入候选不代表一定新建团。</td></tr>
 </tbody>
@@ -10098,6 +11111,7 @@ seed 数量提高到 <code>ceil(mci_seed_coverage * 合法点数)</code>；否�
 <p>节点删除标记、团废弃标记独立维护。Flush 清空 delta 并重建两向 CSR；它不会改变向量 inner ID，
 但可能重新编号团。FORCE_REMOVE 会移动向量 inner ID，因此还必须同步重映射 MCI。</p>
 <h3 id="12-add-与删除修复的共用流程"><a class="header" href="#12-add-与删除修复的共用流程">1.2 ADD 与删除修复的共用流程</a></h3>
+<p>以下流程适用于默认单条 Add、多行 Add 和删除修复。启用整团淘汰后，单条 Add 改用下文的局部构团流程。</p>
 <ol>
 <li>ADD 先完成 HGraph 插入，再维护成功插入点的 MCI：块内并行规划，再按 inner ID
 升序单线程合并（每行仍按下面 2–3 步的规则处理）。候选来自 <code>search_mci_knn</code>，内部调用
@@ -10176,6 +11190,7 @@ MCI FORCE_REMOVE 要求 flat 图存储，会自动启用反向边，并拒绝不
 <tr><td><code>mci_clique_max</code></td><td style="text-align: right">50</td><td><code>--mci-clique-max</code>；全量团大小上限</td></tr>
 <tr><td><code>mci_alpha</code></td><td style="text-align: right">1.2</td><td><code>--mci-alpha</code>；构团扩展系数</td></tr>
 <tr><td><code>mci_incremental_join_ratio_threshold</code></td><td style="text-align: right">0.6</td><td><code>--mci-incremental-join-ratio-threshold</code>；范围 [0,1]</td></tr>
+<tr><td><code>mci_clique_retirement_interval</code></td><td style="text-align: right">0</td><td>单条 Add 触发整团淘汰检查的物理行数间隔</td></tr>
 <tr><td><code>mci_incremental_degree_min</code></td><td style="text-align: right">50</td><td>度数目标下限，正整数，随索引参数序列化</td></tr>
 <tr><td><code>mci_incremental_degree_n_divisor</code></td><td style="text-align: right">10000</td><td>度数目标中的存活点数除数，正整数</td></tr>
 <tr><td><code>mci_incremental_degree_mcs_divisor</code></td><td style="text-align: right">2</td><td>度数目标中的 MCS 除数，正整数</td></tr>
@@ -10237,23 +11252,66 @@ check(result);
 <p>Remove 使用外部标签，不接受把内部槽位当成标签；物理删除后不要缓存 inner ID 或团 ID。
 完整的 Dataset 与 Filter 示例见 <code>examples/cpp/324_feature_hgraph_mci_companion.cpp</code>。</p>
 <h2 id="add删除序列化和统计"><a class="header" href="#add删除序列化和统计">Add、删除、序列化和统计</a></h2>
-<p>通过扁平构建参数启用 MCI 后，<code>HGraph::Add()</code> 先完成 HGraph 插入批次，
-再更新成功插入点的 MCI。它会先尝试加入合适的已有团；
+<p><code>HGraph::Add()</code> 先完成 HGraph 插入，再更新成功插入点的 MCI。默认流程先尝试加入合适的已有团，
 如果去重邻居度数仍不足，则继续为新点创建增量团。</p>
-<p>这一批次的 MCI 更新按块处理：块内先在冻结的只读视图上并行规划每一行的候选 KNN、
+<p>并行批量 Add 按块处理 MCI 更新。块内先在冻结的只读视图上并行规划每一行的候选 KNN、
 入团提案和局部构团，再由单线程按 inner ID 升序合并并写回。逐行的覆盖度和度数目标
 不受规划顺序影响；但候选 KNN 来自并发图检索，因此与全量并行构建一样，最终团的
 具体结构可能与线程数、线程调度有关。</p>
-<p>建议先用 <code>Build()</code> 构建初始索引，再通过增量添加路径追加向量。
-空索引上的 <code>Add()</code> 可以触发构建，但不建议用大量小批 Add 替代全量 Build。</p>
-<p>ADD 需要新建团时，与全量 <code>BuildMCICliques</code> 共用局部图构建、极大团枚举和选择核心。
+<p>初始数据已经齐备时，建议先用 <code>Build()</code> 批量构建。流式写入可创建空 HGraph，
+每次向 <code>Add()</code> 传入只含一条向量的 Dataset。</p>
+<p>默认 ADD 流程需要新建团时，与全量 <code>BuildMCICliques</code> 共用局部图构建、极大团枚举和选择核心。
 增量团大小上限参与决定构团门槛，不再以两个成员作为 alpha 扩张的停止标准。
 JOIN 与构团使用上述增量维护参数计算去重邻居度数停止目标；达到目标、候选耗尽或
 构团无进展时停止。高 alpha 回退仍可能生成较小的团。</p>
+<h3 id="单条-add-的整团淘汰"><a class="header" href="#单条-add-的整团淘汰">单条 Add 的整团淘汰</a></h3>
+<p>将 <code>index_param.mci_clique_retirement_interval</code> 设为正整数即可启用此模式。
+单条 Add 先围绕新点构造初始团，再按相同的距离半径在完整局部候选池中扩成局部极大团。
+此时 <code>mci_incremental_clique_max</code> 是初始构团门槛，最终团大小可以超过该值。
+使用 IP 时，若最近候选与种子的相似度为零，严格距离上界取大于 1 的下一个浮点数。
+这样相似度为零的并列候选可以入团，相似度为负的候选仍被排除。</p>
+<p>对于内存中的 FP32 平方 L2 索引，若 <code>ef_construction &gt;= mci_mcs</code>，且未启用重复点跟踪、存储去重和精排，
+单条 Add 可复用 HGraph 裁边前的候选。只插入底层的点从图入口开始搜索。MCI 从已有点中选取最近的有效邻居，
+去重后距离相同的按内部 ID 排序。若合格候选不足 <code>min(mci_mcs, 插入前的物理行数)</code>，MCI 会单独检索邻居。
+两种候选来源都按上述规则扩成局部极大团。</p>
+<p>检查时按创建顺序从旧到新考察有效团，只依据团成员关系，独立于查询过滤条件。
+有效成员数严格大于当前自适应度数目标的团算作大团。例如目标为 50 时，51 人团中的每个点都有
+50 个不同邻居。原先有大团的点至少保留一个大团。原先没有大团的点保留全部原有团入口。
+只有删除后每个成员都满足对应条件，才淘汰整团。</p>
+<p>将间隔设为 <code>1</code>，每次单条 <code>Add()</code> 返回前就会淘汰符合条件的团。MCI 在内存中记录每个点所属的
+有效大团数。度数目标稳定时，只更新受影响成员的计数，并按创建顺序复查新团和受影响的旧团。
+设计数为 <code>L(v)</code>。小团中的每个成员都要满足 <code>L(v) &gt;= 1</code> 才能整团淘汰。大团退役会让每个成员失去一份
+大团覆盖，因此要求每个成员都满足 <code>L(v) &gt;= 2</code>。只有 0 升到 1 或 1 升到 2 会让原本必须保留、成员不变的旧团
+获得退役资格，沿这些点的反向入口即可找到这些团。整团淘汰立即对两个查询方向生效，从点查团会跳过该团，从团查成员会得到空集。
+保留下来的团维持其完整成员和构团时的局部极大性。</p>
+<p>间隔为 <code>1</code> 时，加载快照或自适应度数目标改变后的首次检查会重建常驻计数。
+若已淘汰的团槽位至少有 4,096 个且占全部槽位的一半或以上，
+触发条件的那次 Add 会同步重建两向 CSR，可能出现延迟尖峰。若这次压实分配内存失败，
+该条写入和逻辑退役仍然生效。后续每次增量检查都会重新判断压实条件。
+索引空闲时，已退役的槽位可能一直占用内存。只要仍有待整理的单条写入，
+<code>Serialize()</code> 和 <code>SetImmutable()</code> 在低于阈值时也会整理两向 CSR。</p>
+<p>间隔为 <code>N &gt; 1</code> 时，单条 Add 使物理行数达到 <code>N</code> 的整数倍才会触发全量退役检查。
+MARK_REMOVE 保留物理槽位，连续单条追加仍会到达下一个整数倍。FORCE_REMOVE 会减少物理行数，
+批量写入也可能跨过整数倍，因此混合负载下无法保证每调用 <code>N</code> 次就检查一次。
+多行 Add 或 MARK_REMOVE 触发的压缩会合并待整理的写入，跳过退役检查。
+若还有待整理的单条写入，<code>Serialize()</code> 和 <code>SetImmutable()</code> 会执行全量检查。</p>
+<p>以上两种间隔下，公开接口 <code>Serialize()</code> 和 <code>SetImmutable()</code> 都要先整理待处理的单条写入，才能写出快照或冻结索引。
+若整理时内存不足，接口返回 <code>NO_ENOUGH_MEMORY</code>。索引仍可写入，待处理状态会保留。内存恢复后可重试该操作。</p>
+<p>用实际过滤条件评估查询召回和吞吐。
+若写入期间也提供查询服务，应同时测试写入期间的表现。</p>
+<p>恢复写入时，用相同参数创建 HGraph，调用 <code>Deserialize()</code>，然后追加下一条向量。
+<a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/333_feature_hgraph_mci_clique_retirement.cpp">C++ 示例</a>
+逐条插入 152 个独热向量，每条执行退役，生成快照，恢复后用带过滤的 MCI 查询找到新插入的向量。
+在仓库根目录执行以下命令。</p>
+<pre><code class="language-sh">cmake -S . -B build -DENABLE_EXAMPLES=ON
+cmake --build build --target 333_feature_hgraph_mci_clique_retirement
+./build/examples/cpp/333_feature_hgraph_mci_clique_retirement
+</code></pre>
+<h3 id="删除和压缩"><a class="header" href="#删除和压缩">删除和压缩</a></h3>
 <p><code>MARK_REMOVE</code> 会同步更新 MCI 挂件。删除一个点后，若受影响团剩余的有效成员数
 不小于 <code>mci_delete_clique_size_threshold</code>，该团会被保留；只有更小的团才会被废弃。
 MCI 仅收集这些废弃团中预计有效团数低于 <code>mci_delete_node_mct_threshold</code> 的有效点，
-并通过与 <code>Add()</code> 相同的增量加团/构团流程修复它们，因此新增关系和团仍然复用
+并通过与多行 <code>Add()</code> 相同的增量加团/构团流程修复它们，因此新增关系和团仍然复用
 Add 的 delta 存储。这样无需重建完整的一跳邻居集合。
 <code>MARK_REMOVE</code> 仍是默认模式：只做逻辑删除，不回收向量槽位。</p>
 <p>启用 <code>index_param.support_force_remove: true</code> 后，可调用
@@ -10271,13 +11329,12 @@ MCI 根据同一 ID 映射重建两向 CSR，保留未被指定删除的软删�
 该操作不承诺事务回滚：出错前已经完成的物理删除可能保留，未完成的 MCI 不会发布给
 快速搜索。CSR 替换本身在分配成功后才提交，但操作期间新旧缓冲区会同时占用内存。
 实际 RSS 还受分配器和 IO 分块大小影响，不能保证与索引统计内存同比例下降。</p>
-<p>MCI 按成功增删的向量数量自动压缩，ADD 与 MARK_REMOVE 共用计数，累计到 100 个触发。
-ADD 每处理一个成功新增点检查一次，大批 ADD 内也会分段压缩；MARK_REMOVE 先投影并修复
-完整删除批次，再检查阈值，因此大批删除在批末压缩一次，不拆分删除语义。
-重复或不存在的删除 ID、失败的新增不计数，修复点不视为新增向量。
-FORCE_REMOVE 保留每批末尾的必要压缩并清零计数。压缩成功、全量重建或加载后计数清零，
-该计数仅存在于运行时。未达到阈值时，查询和序列化仍包含 delta。
-不提供公共 Flush 接口，也不为压缩扩展 Index 的虚函数接口。</p>
+<p>淘汰间隔为 <code>0</code> 时，Add 和 MARK_REMOVE 共用计数，累计成功增删 100 个向量后触发压缩。
+设为正值时，单条 Add 按上文的退役策略整理。多行 Add 和 MARK_REMOVE 仍检查共用计数，
+其中包含单条 Add 的新增向量。串行插入逐点检查，并行插入在每块合并后检查，删除在整批修复后检查。
+重复或不存在的删除 ID、失败的插入和修复点均不计数。全量构建、加载快照或完成 FORCE_REMOVE
+会清零计数。Flush 由索引内部执行。</p>
+<p>新团写入 delta 后即可查询。打包过滤按顺序扫描基础行和增量行，待合并的成员关系在压缩前占用内存。</p>
 <p>内部 flush 合并新建 delta 团和
 基础团追加成员，移除废弃团及已删除成员，压紧团 ID 并重建 node → clique 关系。
 flush 会清空 delta，但保留向量 inner ID 和删除标记；重复执行不改变有效成员关系。
@@ -10285,18 +11342,19 @@ flush 会清空 delta，但保留向量 inner ID 和删除标记；重复执行�
 <p>flush 与 Add/Remove 串行执行，构建和发布新 CSR 期间持有团存储独占锁，查询可能等待。
 所有替换缓冲区分配成功后才发布，分配失败不会破坏原有团数据。
 自动维护遇到分配失败会保留 delta，不让已完成的 ADD/MARK_REMOVE 因压缩失败而报错，
-下次成功增删时重试。这不改变 FORCE_REMOVE 原有的错误语义。
+在下一个符合条件的检查点重试。这不改变 FORCE_REMOVE 原有的错误语义。
 临时内存需要同时容纳新旧 CSR；不要跨 flush 保存并复用团 ID。
 加载已验证的紧凑 CSR 时，若没有 delta 成员、空团行或删除/废弃标记，会保留干净状态，
 首次 flush 不再重建 CSR；其他快照仍保守地在 flush 时进行压缩。</p>
-<p>MCI 查询只获取一次共享锁来固定 CSR、delta 和删除标记，直接遍历成员而不复制列表。
-连续 FP32 向量在 Add/Remove 后、flush 前后均可直接计算距离；统计字段
+<p>启用读锁时，MCI 和混合遍历在一次查询中用同一把共享锁固定 CSR、delta 和删除标记，
+确保跨点展开时团 ID 始终有效。MCI 对连续 FP32 向量在 Add/Remove 后、flush 前后
+均可直接计算距离。统计字段
 <code>mci_raw_float_csr</code> 也包含直接遍历 delta 的快速查询。其他向量布局复用相同的遍历和
 候选队列，通过其原有距离接口计算。删除集合在一次 MCI 查询期间固定，先检查用户
 过滤条件，再检查删除集合，避免每访问一个点都获取删除集合锁。</p>
 <p>Add/MARK_REMOVE 期间 MCI 可能暂时不可用，并发查询仍按已有语义回退到 HGraph，
 不保证修改期间的完整召回；图入口点已删除时，回退结果可能为空。
-自动压缩属于增删内部步骤，查询在必要时等待团存储锁。
+单条写入、批量维护或序列化期间都可能触发整理，查询在必要时等待团存储锁。
 回退查询在结果打包前，会根据同一删除集合视图重新检查候选 ID，丢弃遍历过程中
 被删除的旧候选，包括同一 label 已在新槽位重新添加的旧槽位。
 这并不意味着整个并发查询具有事务快照语义。
@@ -10334,7 +11392,7 @@ MCI 挂件会自动恢复。</p>
 <tbody>
 <tr><td><code>stage</code>、<code>active_vectors</code>、<code>index_elements</code></td><td>阶段、存活数量、索引对外元素计数；后者不能代替物理存储统计</td></tr>
 <tr><td><code>ef_search</code>、<code>recall_at_k</code>、<code>qps</code></td><td>搜索宽度、recall、计时吞吐；固定 ef 不等于固定质量</td></tr>
-<tr><td><code>build_seconds</code>、<code>mutation_seconds</code>、<code>flush_seconds</code></td><td>历史构建、增删和显式压缩耗时；当前自动压缩计入增删耗时，不再提供阶段后公共 Flush</td></tr>
+<tr><td><code>build_seconds</code>、<code>mutation_seconds</code>、<code>flush_seconds</code></td><td>历史构建、增删与显式整理耗时。启用定期淘汰后，单条 Add 也会在检查点整理团存储。</td></tr>
 <tr><td><code>index_memory_bytes</code>、<code>vector_memory_bytes</code>、<code>graph_memory_bytes</code>、<code>mci_memory_bytes</code></td><td>索引及分项统计，不是进程 RSS</td></tr>
 <tr><td><code>mci_route_ratio</code>、<code>mci_raw_float_ratio</code></td><td>MCI 路由与直接 FP32 路径命中比例；不能只看配置判断路由</td></tr>
 <tr><td><code>mci_total_cliques</code>、<code>mci_delta_cliques</code>、<code>mci_total_memberships</code></td><td>团数、增量团数、成员关系总数</td></tr>
@@ -10368,7 +11426,7 @@ review 后另补充了反向边恢复及加载后 FORCE_REMOVE 回归。大数�
 <tr><td><code>mci_activation_cap</code></td><td><code>0</code></td><td>每个展开点只考虑其存储顺序中的前若干条团归属，0 表示不限。已经访问过的团仍占用前缀。这会改变搜索图，可能降低召回。</td></tr>
 <tr><td><code>mci_hops_limit</code></td><td><code>4294967295</code></td><td>独立于旧 HGraph <code>hops_limit</code> 的深度限制：种子深度为 1，孩子深度为父节点加 1；达到限制的点已经打分，但不继续展开。</td></tr>
 <tr><td><code>mci_expansion_idle_window</code></td><td><code>0</code></td><td>连续若干父节点没有成功插入新候选时结束，0 为关闭。判断的是候选队列，不只是最终 top-k 结果堆。</td></tr>
-<tr><td><code>search_no_lock</code></td><td><code>false</code></td><td>同步查询期间跳过索引读锁。调用者必须排除一切索引修改和销毁；查询内部 <code>parallelism</code> 必须为 1，可运行多条独立并发查询。共享可变查询池仍保留同步。MCI 无锁路径要求已经压实的静态 CSR，存在待合并 delta／墓碑时拒绝执行。</td></tr>
+<tr><td><code>search_no_lock</code></td><td><code>false</code></td><td>同步查询期间跳过索引读锁。调用者必须排除一切索引修改和销毁；查询内部 <code>parallelism</code> 必须为 1，可运行多条独立并发查询。共享可变查询池仍保留同步。纯 MCI 无锁查询要求已压实的静态 CSR。在相同的调用方保证下，混合遍历也能读取待合并的增量行和墓碑。</td></tr>
 </tbody>
 </table>
 </div>
@@ -10400,8 +11458,8 @@ review 后另补充了反向边恢复及加载后 FORCE_REMOVE 回归。大数�
 但限制的是它原有的存储顺序，而非有意义的激活优先级。建议在开启排序的索引上调节非零上限并重新验证召回。
 这是位置前缀，不是新增团的配额：前缀中的团若都已访问，该父节点就不会展开新团。
 上面的 KNN 边性质描述的是截断后存储图的覆盖，不保证每个父节点能新增多少工作，也不保证召回。
-增量修改和压实保留归属关系，却可能改变优先级；
-需要完整重建才能恢复构建时的贪心顺序，并重新验证召回，不能假设 flush 会恢复排序。</p>
+整团淘汰保留存活入口的相对顺序。增量修改可能改变优先级，要恢复全量构建时的贪心顺序，
+需要重新构建并验证召回。</p>
 <p>例如，采用少量种子的纯 MCI 查询可以配置为：</p>
 <pre><code class="language-json">{
   "hgraph": {
@@ -11062,7 +12120,8 @@ RangeSearch(const DatasetPtr&amp; query, float radius, const std::string&amp; pa
 </table>
 </div>
 <p>见 <code>examples/cpp/308_feature_estimate_memory.cpp</code>、<code>319_feature_get_memory_usage.cpp</code>，以及
-<a href="#索引分析analyzeindexbysearch-与-analyze_index">索引分析工具</a>。</p>
+<a href="#索引分析analyzeindexbysearch-与-pyvsag-analyze-index">索引分析</a>页面。pip CLI <code>pyvsag-analyze-index</code> 仅支持 HGraph 索引；C++ 的
+<code>analyze_index</code> 可执行文件已废弃，在移除之前其它索引类型仍可使用。</p>
 <h2 id="参见-3"><a class="header" href="#参见-3">参见</a></h2>
 <ul>
 <li><a href="#dataset-1">Dataset</a> —— 构造查询/基础输入并读取搜索结果。</li>
@@ -13615,13 +14674,94 @@ data = load_sparse_hdf5("sparse.hdf5")
 <li>关于该格式如何被消费，参见 <a href="#性能评估工具eval_performance">性能评估工具</a>。</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div>
-<h1 id="索引分析analyzeindexbysearch-与-analyze_index"><a class="header" href="#索引分析analyzeindexbysearch-与-analyze_index">索引分析（<code>AnalyzeIndexBySearch</code> 与 <code>analyze_index</code>）</a></h1>
+<h1 id="索引分析analyzeindexbysearch-与-pyvsag-analyze-index"><a class="header" href="#索引分析analyzeindexbysearch-与-pyvsag-analyze-index">索引分析（<code>AnalyzeIndexBySearch</code> 与 <code>pyvsag-analyze-index</code>）</a></h1>
 <p>VSAG 提供了对<strong>已构建或已加载索引</strong>进行内省诊断的能力，可以在不重建索引的情况下排查召回率回归、
-量化质量、图结构健康度以及查询性能问题。该能力通过两种方式对外暴露：</p>
+量化质量、图结构健康度以及查询性能问题。该能力通过以下方式对外暴露：</p>
 <ul>
+<li>pip 安装的命令行工具 <code>pyvsag-analyze-index</code>（<strong>推荐</strong>，仅支持 HGraph 索引，见下文「命令行（pip）」）；</li>
+<li>Python 接口 <code>Index.get_stats()</code> / <code>Index.analyze()</code> 以及报告构建器 <code>pyvsag.analyze</code>
+（见下文「诊断报告」）；</li>
 <li>C++ 接口 <code>Index::AnalyzeIndexBySearch</code>（声明在 <code>include/vsag/index.h</code>）；</li>
-<li>命令行诊断工具 <code>analyze_index</code>，位于 <code>tools/analyze_index/</code>。</li>
+<li><code>tools/analyze_index/</code> 下的 C++ 命令行工具 <code>analyze_index</code>，<strong>已废弃</strong>：对 HGraph 索引请改用
+<code>pyvsag-analyze-index</code>，该工具将在后续版本中移除；在移除之前，其它索引类型仍可使用它。保留
+该节只是为了说明旧参数以及它们与 pip CLI 的对应关系。</li>
 </ul>
+<h2 id="命令行pip"><a class="header" href="#命令行pip">命令行（pip）</a></h2>
+<p>安装 <code>pyvsag</code> wheel 后会提供 <code>pyvsag-analyze-index</code> 命令。它加载序列化索引文件，收集静态分析结果
+（<code>Index.get_stats()</code>），可选地分析查询数据集（<code>Index.analyze()</code>），套用 <code>pyvsag.analyze</code> 的诊断
+规则，并渲染出一份自包含的报告。这是把索引文件变成可评审诊断结论的最快方式，也可以用
+<code>python -m pyvsag.analyze</code> 启动。</p>
+<p>该命令<strong>仅支持 HGraph 索引</strong>。其他类型的索引会在加载前被拒绝：命令向标准错误输出
+<code>pyvsag-analyze-index: only HGraph indexes are supported; ...</code> 并以状态码 <code>1</code> 退出。索引总是加载到内存中，因此若 HGraph 索引将原始向量存放在文件存储中（<code>store_raw_vector</code> 且 <code>raw_vector_io_type</code> 为 <code>buffer_io</code>、<code>mmap_io</code> 等），同时基础编码或重排编码为 FP32，则无法分析：在内存中这些原始向量与 FP32 编码共用存储，与文件布局不一致，加载会报错而不是误读文件。</p>
+<pre><code class="language-bash">pip install pyvsag
+
+# 静态分析：输出已构建索引的结构与健康度，JSON 写到标准输出。
+pyvsag-analyze-index -i index.bin &gt; report.json
+
+# 查询分析：召回率、距离质量与时延。
+pyvsag-analyze-index -i index.bin \
+    --query_path queries.fvecs \
+    --search_parameter '{"hgraph": {"ef_search": 128}}' \
+    --topk 50 --format text
+
+# 复用或生成标准答案，并把报告写入文件。
+pyvsag-analyze-index -i index.bin --query_path queries.bin \
+    --groundtruth_path gt.bin --topk 10 --format markdown --output report.md
+pyvsag-analyze-index -i index.bin --query_path queries.bin \
+    --topk 10 --save_groundtruth_path gt.bin &gt; /dev/null
+
+# 解释参照近邻为什么没被召回（仅 HGraph）。
+pyvsag-analyze-index -i index.bin -qp query.bin \
+    --groundtruth_path gt.bin --missed_recall --missed_recall_max_details 10 \
+    --format markdown
+</code></pre>
+<h3 id="选项"><a class="header" href="#选项">选项</a></h3>
+<p>所有下划线写法同时接受中划线写法（<code>--index_path</code> 与 <code>--index-path</code> 等价）。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>选项</th><th>别名</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--index_path</code></td><td><code>--index-path</code>、<code>-i</code></td><td><strong>必填</strong>。序列化 HGraph 索引文件路径。</td></tr>
+<tr><td><code>--build_parameter</code></td><td><code>--build-parameter</code>、<code>-bp</code></td><td>构建参数 JSON。仅当文件尾部的元信息不足以自行重开索引时才需要。其中指定的文件存储会被忽略，索引加载到内存中。</td></tr>
+<tr><td><code>--query_path</code></td><td><code>--query-path</code>、<code>-qp</code></td><td>查询数据集路径。不提供时只做静态分析。</td></tr>
+<tr><td><code>--query_data_type</code></td><td><code>--query-data-type</code></td><td><code>auto</code>（默认）、<code>dense</code>、<code>npy</code>、<code>fvecs</code>、<code>bvecs</code> 或 <code>ivecs</code>。<code>auto</code> 自动识别格式，<code>dense</code> 为 VSAG 的 <code>(uint32 rows, uint32 dim, values...)</code> 布局。<code>bvecs</code>/<code>ivecs</code> 的整数在所有值都能精确表示时转换为索引 dtype（<code>float32</code> 要求绝对值不超过 2^24，<code>float16</code> 不超过 2^11，<code>bfloat16</code> 不超过 2^8，<code>int8</code> 要求在 [-128, 127] 内）。</td></tr>
+<tr><td><code>--base_path</code></td><td><code>--base-path</code></td><td>查询分析的底库数据集：作为计算精确标准答案的参照向量。必须与 <code>--query_path</code> 一起使用；不提供查询时该选项被忽略，并在标准错误上给出警告。</td></tr>
+<tr><td><code>--groundtruth_path</code></td><td><code>--groundtruth-path</code></td><td>已有的标准答案文件（<code>uint32 rows, uint32 k, int32 ids, float32 distances</code>）。对 HGraph，无论是否使用 <code>--max_queries</code>，分析前都会检查该文件：文件缺失或被截断、行数不足、列数少于 <code>--topk</code> 时以状态码 <code>1</code> 退出。</td></tr>
+<tr><td><code>--save_groundtruth_path</code></td><td><code>--save-groundtruth-path</code></td><td>将分析器生成的标准答案写出到该路径。只有完整的标准答案才会替换该文件；若分析器未写出，已有文件保持不变，报告仍输出到标准输出，命令以状态码 <code>1</code> 退出。已存在的目标必须是普通文件；若为符号链接，替换的是链接本身，不会写入其指向的文件。其所在目录在校验参数时即被打开，因此加载索引期间重命名该目录或将其替换为链接都无法改变写出位置；此时不保存标准答案，命令以状态码 <code>1</code> 退出。不能与 <code>--groundtruth_path</code> 同时使用。</td></tr>
+<tr><td><code>--search_parameter</code></td><td><code>--search-parameter</code>、<code>-sp</code></td><td>搜索参数 JSON，例如 <code>{"hgraph": {"ef_search": 128}}</code>。必须与 <code>--query_path</code> 一起使用；省略时使用绑定层针对该索引类型的默认值。其中的 <code>analyze</code> 对象不能设置 <code>base_path</code>、<code>groundtruth_path</code> 或 <code>save_groundtruth_path</code>，请改用对应的专用选项，这些选项会校验相应文件。</td></tr>
+<tr><td><code>--topk</code></td><td><code>--top-k</code>、<code>-k</code></td><td>每个查询保留的近邻数（默认 <code>100</code>，与 C++ 工具一致）。</td></tr>
+<tr><td><code>--max_queries</code></td><td><code>--max-queries</code></td><td>只分析前 N 个查询。</td></tr>
+<tr><td><code>--missed_recall</code></td><td><code>--missed-recall</code></td><td>对未被召回的参照近邻做归因，并在报告中增加<strong>未召回</strong>（Missed recall）一节。需要与 <code>--query_path</code> 一起使用，详见下文「未召回归因」。</td></tr>
+<tr><td><code>--missed_recall_max_queries</code></td><td><code>--missed-recall-max-queries</code></td><td>在被分析的查询中最多归因 N 个（正整数，默认 <code>100</code>）。需要 <code>--missed_recall</code>。</td></tr>
+<tr><td><code>--missed_recall_max_details</code></td><td><code>--missed-recall-max-details</code></td><td>报告中最多保留 M 条未召回明细（非负整数，默认 <code>20</code>）。需要 <code>--missed_recall</code>。</td></tr>
+<tr><td><code>--format</code></td><td></td><td><code>text</code>、<code>json</code>、<code>markdown</code> 或 <code>html</code>（默认 <code>json</code>）。</td></tr>
+<tr><td><code>--output</code></td><td><code>-o</code></td><td>将渲染后的报告写入文件而不是标准输出。不能与 <code>--save_groundtruth_path</code> 或任何输入文件指向同一文件（包括通过符号链接或硬链接）；<code>--save_groundtruth_path</code> 同样如此。写出报告前会对已打开的文件再次检查，因此分析期间被替换的链接、或大小写不敏感文件系统上同一文件的两个名字，会以状态码 <code>1</code> 退出，而不会覆盖输入文件或已保存的标准答案。分析期间被重命名到输出文件名上的输入文件同样会被识别（检查时同时比对参数校验时记录的输入文件和当前的输入文件）；保存的标准答案也不会覆盖被重命名到其文件名上的输入文件。</td></tr>
+<tr><td><code>--quiet</code></td><td><code>-q</code></td><td>关闭 VSAG 原生日志。</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>--groundtruth_path</code>、<code>--save_groundtruth_path</code>、<code>--search_parameter</code> 与 <code>--max_queries</code>
+必须与 <code>--query_path</code> 一起使用。<code>--base_path</code> 同样需要 <code>--query_path</code>：不提供查询时该选项
+被忽略，并在标准错误上给出警告，因为它只服务于查询分析。
+<code>--missed_recall</code> 需要与 <code>--query_path</code> 一起使用，两个 <code>--missed_recall_max_*</code> 选项则需要与
+<code>--missed_recall</code> 一起使用。注意 <code>--max_queries</code> 限制的是总共分析多少个查询，而
+<code>--missed_recall_max_queries</code> 限制的是这些被分析的查询中有多少个会做归因。</p>
+<p>稠密查询数据集统一按 float32 解码，再转换成索引的原生表示，因此 <code>-qp</code> 同样适用于 <code>float16</code>
+与 <code>bfloat16</code> 索引。</p>
+<h3 id="输出"><a class="header" href="#输出">输出</a></h3>
+<p>报告格式有 <code>text</code>、<code>json</code>、<code>markdown</code> 与 <code>html</code>，默认 <code>json</code>，也是工具链应当消费的格式。JSON
+报告包含 <code>index</code> 信息块、归一化后的 <code>analysis_meta</code> 摘要、<code>reference</code> 块、规则产生的 <code>findings</code>、
+原始 <code>stats</code>，查询分析时还包含原始 <code>analysis</code> 块（其中有 <code>recall_query</code>、<code>time_cost_query</code> 等
+字段）。</p>
+<p>渲染后的报告是写入标准输出的<strong>唯一</strong>内容。VSAG 原生日志（包括启动横幅）都走标准错误，因此
+<code>pyvsag-analyze-index -i index.bin | jq .</code> 是安全的；<code>--output</code> 会把报告写入文件，标准输出保持为空。
+加载、读取或分析失败时，向标准错误输出 <code>pyvsag-analyze-index: &lt;message&gt;</code> 并返回 1，不打印
+traceback；参数错误返回 2。</p>
+<h3 id="截断查询"><a class="header" href="#截断查询">截断查询</a></h3>
+<p><code>--max_queries N</code> 只分析前 <code>N</code> 个查询。<code>--groundtruth_path</code> 提供的标准答案会自动裁剪到相同的 <code>N</code>
+行，因此在查询数据集大于抽样规模时召回率仍然有效。</p>
 <h2 id="analyzeindexbysearch-接口"><a class="header" href="#analyzeindexbysearch-接口"><code>AnalyzeIndexBySearch</code> 接口</a></h2>
 <pre><code class="language-cpp">// include/vsag/index.h
 virtual std::string
@@ -13630,8 +14770,12 @@ AnalyzeIndexBySearch(const SearchRequest&amp; request);
 <ul>
 <li><strong>输入</strong>：<code>SearchRequest</code>（查询数据集 + <code>topk</code> + 搜索参数 JSON）。</li>
 <li><strong>输出</strong>：JSON 字符串，包含基于查询的动态指标。</li>
-<li><strong>支持的索引类型</strong>：工厂注册的全部索引，即 <code>HGraph</code>、<code>IVF</code>、<code>Pyramid</code>、<code>SINDI</code>、
-<code>SINDI_V2</code>、<code>SIMQ</code>、<code>BruteForce</code>、<code>WARP</code> 与 <code>LazyHGraph</code>。</li>
+<li><strong>支持的索引类型</strong>：工厂注册的全部索引（例如 <code>HGraph</code>、<code>Pyramid</code>、<code>SINDI</code>、<code>SIMQ</code>、<code>IVF</code>、
+<code>BruteForce</code>、<code>WARP</code>、<code>SINDI_V2</code>、<code>LazyHGraph</code>），它们都设置了
+<code>IndexFeature::SUPPORT_GET_STATS</code> 与 <code>IndexFeature::SUPPORT_ANALYZE_INDEX_BY_SEARCH</code>。
+<code>HGraph</code>、<code>Pyramid</code>、<code>SINDI</code> 与 <code>SIMQ</code> 提供专用 analyzer，输出索引专属指标；<code>IVF</code> 自带查询分析
+（量化指标）；其余索引使用通用 analyzer，只输出计数、<code>GetStats()</code> 结构字段、搜索耗时，并把无法
+计算的指标与 <code>analyze</code> 选项记录到 <code>_analysis.skipped</code>。</li>
 </ul>
 <p>该接口与 <code>Index::GetStats()</code> 互为补充：后者无需查询数据，只输出索引的静态结构指标。
 对于基于图的索引，度分布、入口点质量、子索引召回率以及低召回热点节点等图健康度信息，
@@ -13641,9 +14785,10 @@ AnalyzeIndexBySearch(const SearchRequest&amp; request);
 <pre><code class="language-json">{
   "_analysis": {
     "schema_version": 1,
-    "index_type": "brute_force",
+    "index_type": "hgraph",
     "analysis_type": "search",
     "status": "partial",
+    "reference": "exact",
     "sample_count": 10,
     "topk": 10,
     "consistency": "weak_snapshot",
@@ -13656,11 +14801,40 @@ AnalyzeIndexBySearch(const SearchRequest&amp; request);
 （例如对空索引执行搜索分析）时为 <code>not_applicable</code>。非法参数和执行失败仍然抛出异常。
 专用 Analyzer 可以把不可用的根级指标表示为包含字符串 <code>skipped_reason</code> 的对象；公共元数据层
 会将该原因同步到 <code>_analysis.skipped.&lt;metric&gt;</code>。基线 Analyzer 则直接写入相同的公共表示
-<code>_analysis.skipped</code>。使用方应以 <code>_analysis.skipped</code> 为准，而将 <code>skipped_reason</code> 视为索引专属的
-兼容性细节。</p>
-<p><code>BruteForce</code> 与 <code>WARP</code> 提供精确搜索基线计数及耗时；<code>SINDI_V2</code> 与 <code>SIMQ</code> 提供基线计数和
-查询耗时，并将尚无真值的专属质量指标标记为 skipped。<code>LazyHGraph</code> 委托当前 BruteForce 或
-HGraph 后端，并追加 <code>phase</code> 与 <code>transition_threshold</code>；其 <code>index_type</code> 始终为 <code>lazy_hgraph</code>。</p>
+<code>_analysis.skipped</code>。索引对不可用的指标与不可用的 <code>analyze</code> 选项都会直接写入 <code>_analysis.skipped</code>。
+使用方应以 <code>_analysis.skipped</code> 为准，而将 <code>skipped_reason</code> 视为索引专属的兼容性细节。</p>
+<p><code>_analysis.reference</code> 说明召回率参照集的来源（见下文）。<code>HGraph</code> 与 <code>SINDI</code> 以用户提供、自动生成
+或索引内存储的向量为参照计算召回率，<code>Pyramid</code> 以可解码 code 计算路径范围内的真值，<code>SIMQ</code> 只输出
+静态聚类统计、不计算召回率。通用 analyzer 与 <code>SIMQ</code> 的查询分析同样不计算召回率，输出耗时
+（<code>time_cost_query</code>、<code>result_count</code>）并把 <code>reference</code> 置为 <code>none</code>。</p>
+<h3 id="召回率参照集_analysisreference"><a class="header" href="#召回率参照集_analysisreference">召回率参照集（<code>_analysis.reference</code>）</a></h3>
+<p>每个包含 <code>_analysis</code> 的输出都带有 <code>_analysis.reference</code>，说明召回率参照集的来源：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>取值</th><th>含义</th></tr>
+</thead>
+<tbody>
+<tr><td><code>exact</code></td><td>召回率以真实最近邻为参照：用户提供的真值集、用户提供的原始 base 向量，或索引中无损存储的向量（原始 fp32 / 精排 code）</td></tr>
+<tr><td><code>approximate</code></td><td>召回率以索引中量化 code 还原出的近邻为参照，因此结果可能偏乐观</td></tr>
+<tr><td><code>none</code></td><td>未计算召回率，因此没有参照集</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>索引</th><th><code>reference</code></th></tr>
+</thead>
+<tbody>
+<tr><td><code>HGraph</code></td><td>提供 <code>analyze.groundtruth_path</code>、提供 <code>analyze.base_path</code>，或索引保留了原始 fp32 code 时为 <code>exact</code>；真值来自量化 code 时为 <code>approximate</code>；空索引或没有任何参照近邻通过 filter 时为 <code>none</code></td></tr>
+<tr><td><code>Pyramid</code></td><td>可解码 code 为原始 fp32 时为 <code>exact</code>，否则为 <code>approximate</code>；未实际计算召回时为 <code>none</code>：缺少采样或搜索参数、没有足够大的叶子图可评估（<code>GetStats</code>），或所有 query 在其路径范围内都没有参照近邻</td></tr>
+<tr><td><code>SINDI</code></td><td>提供 <code>analyze.groundtruth_path</code>、提供 <code>analyze.base_path</code>，或由 fp32 rerank 向量生成真值集时为 <code>exact</code>；由有损（<code>fp16</code>/<code>dmq8</code>）rerank 向量生成时为 <code>approximate</code>；无法生成 sparse 真值集时为 <code>none</code>。<code>GetStats()</code> 按同样规则标注 <code>recall_base</code> 的参照集</td></tr>
+<tr><td><code>SIMQ</code></td><td>恒为 <code>none</code>，因为 SIMQ 不计算召回率；单条查询的查询分析仍输出耗时</td></tr>
+<tr><td><code>IVF</code> 与其他索引</td><td>恒为 <code>none</code>，因为其分析不计算召回率</td></tr>
+</tbody>
+</table>
+</div>
 <p>Analysis 是同步、面向离线诊断的操作，可能扫描大量索引数据，专用 Analyzer 还可能计算精确
 真值。Analysis 不修改搜索或序列化配置，可与只读 Search 并发执行。除非索引提供更强的加锁
 快照，否则 <code>_analysis.consistency</code> 为 <code>weak_snapshot</code>；不要让 Analysis 与 Add、Remove、Update
@@ -13758,7 +14932,7 @@ add 或 remove。</p>
 <tr><th>指标</th><th>含义</th></tr>
 </thead>
 <tbody>
-<tr><td><code>recall_query</code></td><td>用户查询集相对真实最近邻的召回率</td></tr>
+<tr><td><code>recall_query</code></td><td>用户查询集相对 <code>_analysis.reference</code> 所述参照集的召回率（请求带 filter 时以过滤后的参照集为准）</td></tr>
 <tr><td><code>avg_distance_query</code></td><td>查询向量与检索结果之间的平均距离</td></tr>
 <tr><td><code>time_cost_query</code></td><td>平均单次查询耗时，单位毫秒</td></tr>
 <tr><td><code>quantization_bias_ratio_query</code></td><td>查询阶段观察到的量化距离偏差</td></tr>
@@ -13819,18 +14993,293 @@ add 或 remove。</p>
 <tbody>
 <tr><td><code>HGraph</code></td><td><code>quantization_bias_ratio_query</code></td><td>搜索阶段观察到的量化偏差</td></tr>
 <tr><td><code>HGraph</code></td><td><code>quantization_inversion_count_rate_query</code></td><td>搜索阶段量化引起的距离顺序倒置率</td></tr>
-<tr><td><code>IVF</code></td><td><code>quantization_bias_ratio</code></td><td>搜索阶段观察到的量化偏差（仅在 <code>use_reorder_</code> 启用时输出）</td></tr>
-<tr><td><code>IVF</code></td><td><code>quantization_inversion_count_rate</code></td><td>搜索阶段量化引起的距离顺序倒置率（仅在 <code>use_reorder_</code> 启用时输出）</td></tr>
+<tr><td><code>IVF</code></td><td><code>quantization_bias_ratio</code></td><td>搜索阶段观察到的量化偏差（仅在 <code>use_reorder_</code> 启用时输出；未启用或索引为空时该字段为 <code>skipped_reason</code>）</td></tr>
+<tr><td><code>IVF</code></td><td><code>quantization_inversion_count_rate</code></td><td>搜索阶段量化引起的距离顺序倒置率（仅在 <code>use_reorder_</code> 启用时输出；未启用或索引为空时该字段为 <code>skipped_reason</code>）</td></tr>
 <tr><td><code>Pyramid</code></td><td><code>quantization_error_query</code></td><td>搜索阶段的量化距离误差（仅在开启 reorder 时输出）</td></tr>
 <tr><td><code>Pyramid</code></td><td><code>quantization_inversion_ratio_query</code></td><td>搜索阶段量化引起的顺序倒置率（仅在开启 reorder 时输出）</td></tr>
 </tbody>
 </table>
 </div>
+<h3 id="analyze-参数"><a class="header" href="#analyze-参数"><code>analyze</code> 参数</a></h3>
+<p><code>AnalyzeIndexBySearch</code> 会从请求参数串中读取可选的 <code>analyze</code> 对象：</p>
+<pre><code class="language-json">{
+  "hgraph": { "ef_search": 128 },
+  "analyze": {
+    "base_path": "/data/base.f32",
+    "groundtruth_path": "/data/base.gt",
+    "save_groundtruth_path": "/data/out.gt"
+  }
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>选项</th><th>文件格式</th><th>作用</th></tr>
+</thead>
+<tbody>
+<tr><td><code>base_path</code></td><td>稠密：<code>uint32 rows, uint32 dim, float32 rows*dim</code>；稀疏：CSR <code>int64 rows, int64 cols, int64 nnz, int64 indptr[rows+1], int32 indices[nnz], float32 values[nnz]</code></td><td>原始 base 向量，用于计算精确的召回率参照集。<code>rows</code> 必须等于索引元素数，<code>dim</code> 必须等于索引维度</td></tr>
+<tr><td><code>groundtruth_path</code></td><td><code>uint32 rows, uint32 dim, int32 ids[rows*dim], float32 distances[rows*dim]</code>（即 <code>.dev.gt</code> 格式）</td><td>复用已有真值集，不再自行计算。<code>rows</code> 必须等于 query 向量数</td></tr>
+<tr><td><code>save_groundtruth_path</code></td><td>与 <code>groundtruth_path</code> 相同</td><td>保存 analyzer 自动生成的真值集；用户提供的真值集不会被覆盖。<code>HGraph</code> 至少写入 <code>topk</code> 列，不足的行以 id <code>-1</code> 补齐，因此同一 <code>topk</code> 下可直接作为 <code>groundtruth_path</code> 读回；读取时忽略不在索引中的 id（包括补齐用的 <code>-1</code>）。若需要补齐而 <code>-1</code> 恰好是索引中的有效 label，则不写文件并输出警告</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>HGraph</code>（稠密文件）与 <code>SINDI</code>（CSR 文件）支持全部三个选项。<code>Pyramid</code>、<code>SIMQ</code> 与 <code>IVF</code> 无法读取
+输入文件，会以 <code>&lt;index&gt; analysis does not use &lt;option&gt;</code> 的形式在
+<code>_analysis.skipped.&lt;option&gt;</code> 中记录跳过原因；其余索引使用的通用 analyzer 会对每个被请求的选项
+记录 <code>"generic analyzer does not use analyze input files"</code>。存在 skipped 选项时 <code>status</code> 为
+<code>partial</code>，若完全无法计算任何指标则为 <code>not_applicable</code>。<code>base_path</code> 不可读或格式非法时，<code>HGraph</code>
+与 <code>SINDI</code> 的分析都会抛出异常；<code>groundtruth_path</code> 不可读或格式非法时，<code>HGraph</code> 抛出异常，<code>SINDI</code>
+则输出警告并跳过召回指标；<code>save_groundtruth_path</code> 写入失败时 <code>SINDI</code> 仅输出警告。
+加载器接受完整 payload 之后的多余字节，但在分配前会拒绝比头部声明更短的文件。若某个选项的取值
+不是字符串，会以 <code>INVALID_ARGUMENT</code> 报错，而不是被静默忽略。</p>
+<p><code>HGraph</code> 的查询分析还会遵循 <code>SearchRequest::filter_</code>（需同时设置 <code>enable_filter_ = true</code>）：
+参照集使用与检索相同的过滤器，因此会遵循 <code>hgraph.use_extra_info_filter</code>（此时 filter 检查每个向量的
+extra info 而非 label），并排除已删除的向量。无论真值集是自动生成还是用户提供，召回率都以过滤后的
+参照集为准。</p>
 <p>静态结构和健康度信息（包括度分布、入口点分析与 Pyramid 子索引质量）请查看
 <code>GetStats()</code> 的 JSON 输出。</p>
-<h2 id="analyze_index-工具"><a class="header" href="#analyze_index-工具"><code>analyze_index</code> 工具</a></h2>
+<h3 id="未召回归因analyzemissed_recall"><a class="header" href="#未召回归因analyzemissed_recall">未召回归因（<code>analyze.missed_recall</code>）</a></h3>
+<p>未召回归因（missed-recall attribution）只回答一个问题：对于某次检索<strong>没有</strong>返回的每一个参照近邻，
+<strong>它为什么被漏掉</strong>。对每个采样查询，analyzer 会开启 search reasoning 重放一次同样的检索，并根据
+记录下来的推理证据（是否访问到、在第几跳访问到、以及候选池是如何把它淘汰的）对每条缺失的参照近邻
+进行分类。</p>
+<p>该能力为可选开启，且仅用于分析：</p>
+<ul>
+<li>默认关闭。关闭时不会记录任何推理信息，也不会输出 <code>missed_recall</code> 键，已有分析结果保持不变。</li>
+<li>只在 <code>AnalyzeIndexBySearch</code> 中运行：普通 <code>KnnSearch</code> 的行为、耗时和检索质量都不受影响。</li>
+<li>仅 <code>HGraph</code> 支持。</li>
+<li>每个被分析的查询都会额外执行两次<strong>单查询</strong>的 HGraph 检索：一次开启 search reasoning 的重放，
+一次用于复现该重放候选池的探测检索（关闭 reorder，并把返回数量提升到候选池宽度）。因此开销大致随
+<code>max_queries</code> 线性增长，约为单纯重放的两倍。归因属于抽样诊断，请分析有代表性的查询子集，而不是整个
+业务查询集。</li>
+</ul>
+<h4 id="开启归因"><a class="header" href="#开启归因">开启归因</a></h4>
+<p><code>missed_recall</code> 是搜索参数中 <code>analyze</code> 对象内的一个子对象：</p>
+<pre><code class="language-json">{
+  "hgraph": { "ef_search": 100 },
+  "analyze": {
+    "missed_recall": { "enable": true, "max_queries": 100, "max_details": 20 }
+  }
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>字段</th><th>类型</th><th>默认值</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>enable</code></td><td>布尔</td><td><code>false</code></td><td>是否开启归因。为 <code>false</code> 时不执行归因，也不输出 <code>missed_recall</code> 键</td></tr>
+<tr><td><code>max_queries</code></td><td>正整数</td><td><code>100</code></td><td>按查询采样顺序被归因的查询数</td></tr>
+<tr><td><code>max_details</code></td><td>非负整数</td><td><code>20</code></td><td>输出中 <code>samples</code> 条目的总数上限</td></tr>
+</tbody>
+</table>
+</div>
+<p>取值类型错误、<code>max_queries</code> 非正、<code>max_details</code> 为负都会以 <code>INVALID_ARGUMENT</code> 报错，并指明
+出错的字段。</p>
+<h4 id="输出结构"><a class="header" href="#输出结构">输出结构</a></h4>
+<p>归因结果位于分析 JSON 根节点的 <code>missed_recall</code> 键下：</p>
+<pre><code class="language-json">{
+  "missed_recall": {
+    "reference": { "type": "exact", "source": "groundtruth" },
+    "queries_analyzed": 100,
+    "expected_total": 1000,
+    "missed_total": 87,
+    "excluded": { "removed": 12, "filtered_out": 0 },
+    "summary": {
+      "never_reached":           { "count": 51, "ratio": 0.586 },
+      "evicted_from_candidates": { "count": 22, "ratio": 0.253 },
+      "lost_in_reorder":         { "count": 9,  "ratio": 0.103 },
+      "topk_cut":                { "count": 4,  "ratio": 0.046 },
+      "unknown":                 { "count": 1,  "ratio": 0.011 }
+    },
+    "quantization": {
+      "evaluated": false,
+      "contributor_count": 0,
+      "reason": "the index does not keep lossless precise vectors"
+    },
+    "samples": [
+      {
+        "query_index": 3,
+        "label": 42,
+        "cause": "lost_in_reorder",
+        "true_distance": 0.8125,
+        "quantized_distance": 0.814,
+        "visited": true,
+        "visited_at_hop": 2
+      }
+    ]
+  }
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>字段</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>reference.type</code> / <code>reference.source</code></td><td>参照近邻的来源：<code>exact</code> 或 <code>approximate</code>，分别来自 <code>groundtruth</code>、<code>base</code> 或索引内部存储的向量。与 <code>_analysis.reference</code> 一致</td></tr>
+<tr><td><code>queries_analyzed</code></td><td>实际完成归因的查询数</td></tr>
+<tr><td><code>expected_total</code></td><td>被分析的查询所对应的有效参照近邻总数，即这些查询的召回率分母</td></tr>
+<tr><td><code>missed_total</code></td><td>有效参照近邻中未被返回的数量</td></tr>
+<tr><td><code>excluded.removed</code></td><td>参照 id 在索引中不存在或已被删除。不计入未召回</td></tr>
+<tr><td><code>excluded.filtered_out</code></td><td>参照 id 被请求的 filter 过滤。不计入未召回</td></tr>
+<tr><td><code>summary.&lt;cause&gt;.count</code> / <code>.ratio</code></td><td>各原因的未召回数量，以及占 <code>missed_total</code> 的比例。五个原因键始终存在；<code>missed_total</code> 为 <code>0</code> 时 <code>ratio</code> 为 <code>0</code></td></tr>
+<tr><td><code>quantization</code></td><td>量化贡献评估结果，见下文</td></tr>
+<tr><td><code>samples[]</code></td><td>最多 <code>max_details</code> 条未召回明细，包含 <code>query_index</code>、<code>label</code>、<code>cause</code>、<code>true_distance</code>、<code>quantized_distance</code>、<code>visited</code> 与 <code>visited_at_hop</code>。<code>true_distance</code> 取自参考结果；当 <code>reference.type</code> 为 <code>approximate</code> 时只知道量化距离，该字段省略。仅当 <code>quantization.evaluated</code> 为 <code>true</code> 时，每条明细才额外带有 <code>quantization_contributor</code></td></tr>
+</tbody>
+</table>
+</div>
+<h4 id="未召回原因"><a class="header" href="#未召回原因">未召回原因</a></h4>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>原因</th><th>含义</th><th>常见调优动作</th></tr>
+</thead>
+<tbody>
+<tr><td><code>never_reached</code></td><td>底层图检索始终没有访问到该近邻</td><td>调大 <code>ef_search</code>；检查图连通性（<code>connect_components</code>、<code>maximal_component_size</code>、<code>proximity_recall_neighbor</code>）与入口点质量</td></tr>
+<tr><td><code>evicted_from_candidates</code></td><td>该近邻被访问到过，但不在最终候选池中：它被挤出候选池，或因为候选池已满而未被接收</td><td>调大 <code>ef_search</code>，扩大候选池</td></tr>
+<tr><td><code>lost_in_reorder</code></td><td>该近邻在最终候选池中，但重排把它排出了最终结果</td><td>扩大重排候选池（reorder 的候选数量），或在精确阶段使用更精确的编码</td></tr>
+<tr><td><code>topk_cut</code></td><td>该近邻在最终候选池中，且没有执行重排，但检索编码把它排在结果截断线之外</td><td>开启 reorder，或为检索编码使用更精细的量化器</td></tr>
+<tr><td><code>unknown</code></td><td>缺少可解释该次遗漏的证据：reasoning 报告不可用、该检索路径不记录事件，或探测检索没有复现出重放时的候选池</td><td>查看对应的 <code>samples</code> 明细与原始 reasoning 日志</td></tr>
+</tbody>
+</table>
+</div>
+<p>归因依据的是底层检索的<strong>最终候选池</strong>，而不是淘汰标记：检索也可能在未记录淘汰的情况下丢弃候选——
+距离打不过已满候选池的近邻根本不会被接收，重排阶段也会丢弃未能进入其有界堆的候选。因此 analyzer
+会为每个被归因的查询额外执行一次单查询检索：参数、filter 与距离阈值都与重放一致，但关闭 reorder，
+并把返回数量提升到该重放的底层候选池宽度（被分析检索的 <code>max(ef_search, topk)</code>）。关闭 reorder 后，
+这次检索返回的正是被分析检索所使用的重排前候选池：缺失的近邻不在池中即归因为
+<code>evicted_from_candidates</code>，在池中则归因为 <code>lost_in_reorder</code> 或 <code>topk_cut</code>。若重放返回的标签并非
+全部落在该候选池内，该查询的遗漏一律归因为 <code>unknown</code>。对于探测检索无法复现候选池的路径，同样归因为
+<code>unknown</code>：融合 RaBitQ 布局、并行检索、支持重复标签的索引、共轭图、距离阈值、距离提前终止，以及
+MCI、hybrid 与暴力检索路径。</p>
+<p>只有真实存在、未被删除且被请求 filter 接受的参照近邻才可能计入未召回。被删除（<code>removed</code>）与被
+过滤（<code>filtered_out</code>）的目标记录在 <code>excluded</code> 中，不计入 <code>expected_total</code>、<code>missed_total</code>，也不
+计入任何原因桶。<code>excluded</code> 在参照结果被截断到 <code>topk</code> 之前统计，因此各原因桶描述的是检索本来
+应当返回、但实际漏掉的参照近邻。</p>
+<h4 id="量化贡献"><a class="header" href="#量化贡献">量化贡献</a></h4>
+<p><code>quantization</code> 说明量化导致的排序误差能否解释这些未召回：</p>
+<ul>
+<li>仅当召回参照集为 <code>exact</code>，<strong>且</strong>索引把无损的精确向量与检索编码分开保存（例如开启 reorder）时
+才会评估。此时 <code>evaluated</code> 为 <code>true</code>，每条 <code>samples</code> 明细都带有 <code>quantization_contributor</code> 标记。</li>
+<li>否则 <code>evaluated</code> 为 <code>false</code>，<code>contributor_count</code> 为 <code>0</code>，并在 <code>reason</code> 中说明原因，例如参照集为
+approximate，或索引没有保存无损的精确向量。此时 <code>samples</code> 中不出现 <code>quantization_contributor</code>。</li>
+<li>量化<strong>永远不会</strong>作为首要原因上报。五个原因桶始终给出近邻丢失的结构性原因；量化标记只用于标注
+那些排序误差可能同时解释的遗漏。</li>
+<li>不会推断“不可达“。未被访问到的近邻只会被上报为 <code>never_reached</code>，analyzer 不会断言它无法被检索到。</li>
+</ul>
+<h4 id="其他索引的行为"><a class="header" href="#其他索引的行为">其他索引的行为</a></h4>
+<p>未召回归因仅由 <code>HGraph</code> 实现。在其它索引上请求该选项时，会在 <code>_analysis.skipped.missed_recall</code>
+中写入原因 <code>"missed-recall attribution is only implemented for HGraph"</code>，其余指标仍照常计算，不受
+影响。</p>
+<h4 id="从-python-使用indexanalyze"><a class="header" href="#从-python-使用indexanalyze">从 Python 使用（<code>Index.analyze</code>）</a></h4>
+<p><code>pyvsag</code> 把同一选项暴露为 <code>Index.analyze</code> 的 <code>missed_recall</code> 关键字参数，因此不必再把归因写在
+搜索参数的 JSON 里：</p>
+<pre><code class="language-python">report = index.analyze(
+    queries, 10, {"hgraph": {"ef_search": 100}},
+    groundtruth=ground_truth,
+    missed_recall=True,
+)
+print(report["missed_recall"]["summary"])
+</code></pre>
+<ul>
+<li><code>missed_recall=True</code> 以默认值开启归因（<code>max_queries=100</code>、<code>max_details=20</code>）；默认的 <code>None</code>
+（或 <code>False</code>）表示关闭。</li>
+<li>传入字典可限制规模，例如 <code>missed_recall={"max_queries": 50, "max_details": 10}</code>。只接受
+<code>enable</code>、<code>max_queries</code> 与 <code>max_details</code> 三个键：出现未知键抛出 <code>ValueError</code>，取值类型错误抛出
+<code>TypeError</code>，计数越界（<code>max_queries &lt; 1</code>、<code>max_details &lt; 0</code>）抛出 <code>ValueError</code>。</li>
+<li>同时传入 <code>missed_recall</code> 与已经包含 <code>analyze.missed_recall</code> 的 <code>parameters</code> 会抛出
+<code>ValueError</code>。</li>
+<li>结果字典在根节点增加上文所述的 <code>missed_recall</code> 键。</li>
+</ul>
+<p>完整的 Python 诊断能力见 <a href="#诊断">pyvsag</a>。</p>
+<h4 id="从命令行使用"><a class="header" href="#从命令行使用">从命令行使用</a></h4>
+<p><code>pyvsag-analyze-index</code> 把同一选项拆成若干命令行参数：</p>
+<pre><code class="language-bash">pyvsag-analyze-index -i index.bin -qp query.bin \
+    --groundtruth_path gt.bin \
+    --missed_recall --missed_recall_max_details 10 --format markdown
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>参数</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--missed_recall</code></td><td>执行归因，并在报告中增加<strong>未召回</strong>一节。需要 <code>--query_path</code>。</td></tr>
+<tr><td><code>--missed_recall_max_queries N</code></td><td>在被分析的查询中最多归因 <code>N</code> 个（正整数，默认 <code>100</code>）。需要 <code>--missed_recall</code>。</td></tr>
+<tr><td><code>--missed_recall_max_details M</code></td><td>报告中最多保留 <code>M</code> 条未召回明细（非负整数，默认 <code>20</code>）。需要 <code>--missed_recall</code>。</td></tr>
+</tbody>
+</table>
+</div>
+<p>中划线写法（<code>--missed-recall</code>、<code>--missed-recall-max-queries</code>、<code>--missed-recall-max-details</code>）
+等价。<code>--max_queries</code> 仍然限制总共分析多少个查询，而 <code>--missed_recall_max_queries</code> 限制这些查询中
+有多少个会做归因——后者才是真正的开销旋钮，因为每个被归因的查询都会额外重放一次单查询检索。</p>
+<h4 id="在诊断报告中"><a class="header" href="#在诊断报告中">在诊断报告中</a></h4>
+<p>只要执行了归因，每种渲染格式（<code>text</code>、<code>json</code>、<code>markdown</code>、<code>html</code>）都会包含<strong>未召回</strong>
+（Missed recall）一节：</p>
+<ul>
+<li>参照集信息——<code>exact</code> 或 <code>approximate</code>，参照集为近似结果时给出警告；</li>
+<li>总量 <code>queries_analyzed</code>、<code>expected_total</code>、<code>missed_total</code>，以及 <code>excluded</code> 中的
+<code>removed</code> / <code>filtered_out</code> 计数；</li>
+<li>按占 <code>missed_total</code> 比例排序的五种未召回原因；</li>
+<li>量化评估结果——是否评估、能解释多少条未召回，未评估时给出原因；</li>
+<li>最多 <code>max_details</code> 条未召回明细表。</li>
+</ul>
+<p>JSON 报告在 <code>missed_recall</code> 键下给出同样的数据。若使用 <code>build_report</code> 手工组装报告，请通过它的
+<code>missed_recall</code> 参数传入该数据块；命令行工具会自动填入。</p>
+<p>健康检查会在某一种原因占主导时追加一条 <code>missed-recall-&lt;cause&gt;</code> finding：该原因占 <code>missed_total</code>
+的比例需达到 <code>missed_recall_dominant_share</code>，且观测到的未召回总数不少于
+<code>missed_recall_min_misses</code>。每条规则的条件与建议见下文「诊断报告」中的规则表。参照集为近似结果
+时严重度下调一档，并在详情中补充说明。</p>
+<p>建议与各原因的含义一致：<code>quantization.evaluated</code> 只有在 HGraph 已保留无损精确副本并开启重排时才
+为 <code>true</code>，因此 <code>evicted_from_candidates</code> 的建议不会要求开启 reorder——只有在分析器标记了量化贡献
+时，才会补充「改用更精细的检索编码」。<code>topk_cut</code> 恰好相反：只有在没有重排阶段时才会被归因，所以
+其建议是加一个精确重排阶段或改用更精细的检索编码；但当 <code>quantization.reason</code> 为
+<code>the search codes are lossless</code> 时，这些未召回是截断线附近的真实近似平局，建议改为提高 <code>topk</code>。</p>
+<h2 id="analyze_index-工具已废弃"><a class="header" href="#analyze_index-工具已废弃"><code>analyze_index</code> 工具（已废弃）</a></h2>
+<blockquote>
+<p><strong>已废弃：</strong> C++ 可执行文件 <code>analyze_index</code> 已废弃，将在后续版本中移除。请改用 pip 安装的
+<code>pyvsag-analyze-index</code> 命令（<code>pip install pyvsag &amp;&amp; pyvsag-analyze-index --help</code>）。
+<code>pyvsag-analyze-index</code> 仅支持 HGraph 索引；在移除之前，其它索引类型仍可使用（已废弃的）C++
+<code>analyze_index</code> 工具。对 HGraph 索引，它读取同样的索引文件、套用同样的分析器，并能额外生成
+诊断报告。本节后续内容仅用于说明旧参数及其迁移方式。</p>
+</blockquote>
 <p><code>analyze_index</code> 是上述分析接口的命令行封装。它从磁盘加载一个已序列化的 VSAG 索引，
 打印元数据与 <code>GetStats()</code> 结果，并可选地针对查询文件运行 <code>AnalyzeIndexBySearch</code>。</p>
+<h3 id="迁移到-pyvsag-analyze-index"><a class="header" href="#迁移到-pyvsag-analyze-index">迁移到 <code>pyvsag-analyze-index</code></a></h3>
+<p>pip CLI 仅支持 HGraph 索引；在移除之前，其它索引类型仍可使用（已废弃的）C++ 工具。对 HGraph
+索引，pip CLI 接受与 C++ 工具相同的选项名，因此绝大多数命令只需替换可执行文件：</p>
+<pre><code class="language-bash"># 旧写法
+./build-release/tools/analyze_index/analyze_index \
+    --index_path my_index.hgraph --query_path q.bin --topk 50
+
+# 新写法
+pyvsag-analyze-index -i my_index.hgraph --query_path q.bin --topk 50 --format json
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th><code>analyze_index</code></th><th><code>pyvsag-analyze-index</code></th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--index_path</code> / <code>-i</code></td><td><code>--index_path</code> / <code>-i</code></td><td>含义相同；pip CLI 还接受所有下划线选项的中划线写法。</td></tr>
+<tr><td><code>--build_parameter</code> / <code>-bp</code></td><td><code>--build_parameter</code> / <code>-bp</code></td><td>含义相同；仅当文件 footer 未记录足够元信息时才需要提供。</td></tr>
+<tr><td><code>--query_path</code> / <code>-qp</code></td><td><code>--query_path</code> / <code>-qp</code></td><td>含义相同；不提供时只做静态分析。</td></tr>
+<tr><td><code>--query_data_type</code></td><td><code>--query_data_type</code></td><td>pip CLI 支持 <code>auto</code>、<code>dense</code>、<code>npy</code>、<code>fvecs</code>、<code>bvecs</code>、<code>ivecs</code>，并默认自动识别布局（<code>auto</code>）。C++ 的 <code>sparse</code> 取值没有对应项：pip CLI 只读取稠密查询数据集。</td></tr>
+<tr><td><code>--base_path</code></td><td><code>--base_path</code></td><td>查询分析的底库数据集（用于生成真值）；需要 <code>--query_path</code>，否则会被忽略并在 stderr 给出警告。</td></tr>
+<tr><td><code>--groundtruth_path</code></td><td><code>--groundtruth_path</code></td><td>含义相同；pip CLI 会随 <code>--max_queries</code> 一起截断。</td></tr>
+<tr><td><code>--save_groundtruth_path</code></td><td><code>--save_groundtruth_path</code></td><td>含义相同。</td></tr>
+<tr><td><code>--search_parameter</code> / <code>-sp</code></td><td><code>--search_parameter</code> / <code>-sp</code></td><td>含义相同。</td></tr>
+<tr><td><code>--topk</code> / <code>-k</code></td><td><code>--topk</code> / <code>-k</code></td><td>两者默认值均为 <code>100</code>。</td></tr>
+<tr><td>—</td><td><code>--max_queries</code></td><td>pip CLI 新增：仅分析前 N 个查询。</td></tr>
+<tr><td>—</td><td><code>--format</code>、<code>--output</code>、<code>--quiet</code></td><td>pip CLI 新增：报告格式（默认 <code>json</code>，另有 <code>text</code>、<code>markdown</code>、<code>html</code>）、报告写入文件、关闭原生日志。</td></tr>
+</tbody>
+</table>
+</div>
+<p>C++ 工具会向标准输出打印日志行，其中包含索引元数据、<code>GetStats()</code> JSON，以及在提供 <code>--query_path</code> 时的
+<code>Search Analyze: { ... }</code> JSON。<code>pyvsag-analyze-index</code> 改为输出一份结构化报告：使用 <code>--format json</code>
+（默认值），即可从其 <code>stats</code> 与 <code>analysis</code> 字段读取 <code>GetStats()</code> 与 <code>AnalyzeIndexBySearch</code>
+产生的原始 JSON。</p>
 <h3 id="构建-1"><a class="header" href="#构建-1">构建</a></h3>
 <p><code>tools/</code> 默认不会编译，需要显式开启：</p>
 <pre><code class="language-bash"># 通过项目 Makefile
@@ -13849,9 +15298,9 @@ cmake --build build-release -j
 </thead>
 <tbody>
 <tr><td><code>--index_path</code></td><td><code>-i</code></td><td><strong>是</strong></td><td>待分析的 VSAG 索引文件路径。</td></tr>
-<tr><td><code>--build_parameter</code></td><td><code>-bp</code></td><td>否</td><td>加载索引时使用的构建参数（JSON）。默认使用索引文件内嵌的原始参数。</td></tr>
+<tr><td><code>--build_parameter</code></td><td><code>-bp</code></td><td>否</td><td>覆盖索引文件中内嵌信息的构建参数（JSON）。仅当文件 footer 未记录足够信息、无法重新打开时才有必要提供。</td></tr>
 <tr><td><code>--query_path</code></td><td><code>-qp</code></td><td>否</td><td>查询向量数据集的文件路径，不是 Pyramid hierarchy 路径元数据。如果未提供，则只进行静态分析。</td></tr>
-<tr><td><code>--query_data_type</code></td><td></td><td>否</td><td>查询数据类型：<code>auto</code>、<code>dense</code> 或 <code>sparse</code>。<code>auto</code> 会对 SINDI 使用 sparse 加载。</td></tr>
+<tr><td><code>--query_data_type</code></td><td></td><td>否</td><td>查询数据类型：<code>auto</code>、<code>dense</code> 或 <code>sparse</code>。<code>auto</code> 会对 SINDI、SINDI_V2 以及以 <code>dtype: sparse</code> 构建的索引使用 sparse 加载。目前尚不支持对 float16/bfloat16 取值的 SINDI/SINDI_V2 索引做查询分析，工具会直接报错，而不是给出错误的分数。</td></tr>
 <tr><td><code>--base_path</code></td><td></td><td>否</td><td>SINDI 分析可选的 sparse CSR 原始 base 数据集路径。</td></tr>
 <tr><td><code>--groundtruth_path</code></td><td></td><td>否</td><td>SINDI 可选的 <code>.dev.gt</code> 真值集路径；提供后直接复用。</td></tr>
 <tr><td><code>--save_groundtruth_path</code></td><td></td><td>否</td><td>SINDI 自动生成真值集时的可选保存路径。</td></tr>
@@ -13879,14 +15328,161 @@ hierarchy 的根节点为 <code>NO_INDEX</code> 时运行动态分析。通过 <
 <p>输出索引名、维度、数据类型、距离度量、构建参数，以及 <code>GetStats()</code> 的 JSON。</p>
 <p><strong>2. 静态 + 动态分析</strong></p>
 <pre><code class="language-bash">./build-release/tools/analyze_index/analyze_index \
-    --index_path /path/to/my_index.ivf \
+    --index_path /path/to/my_index.hgraph \
     --query_path /path/to/queries.bin \
-    --search_parameter '{"ivf":{"scan_buckets_count":16}}' \
+    --search_parameter '{"hgraph":{"ef_search":128}}' \
     --topk 50
 </code></pre>
 <p>除静态信息外，还会额外打印由 <code>AnalyzeIndexBySearch</code> 产出的 <code>Search Analyze: { ... }</code> JSON 块。</p>
-<p>当序列化索引只内嵌 <code>index_param</code> 时，<code>analyze_index</code> 也可以在不提供 <code>--build_parameter</code> 的情况下
-加载；缺失的 metadata 字段会尽可能使用 analyzer 默认值补齐。</p>
+<p>本版本写出的索引文件会记录重新打开索引所需的全部 metadata——维度、度量方式、数据类型（包括稀疏
+索引的 float32/float16/bfloat16 取值）、extra_info 大小以及索引参数，因此 <code>analyze_index</code> 可以在
+<strong>不提供</strong> <code>--build_parameter</code> 的情况下重新打开 HGraph、IVF、Pyramid、SINDI、SINDI_V2 与
+BruteForce/WARP 文件。工具会使用文件中保存的参数形式（索引内部参数）重建索引，因此不再需要额外的
+覆盖参数。原本存放在内存之外的存储（例如带文件路径的 <code>buffer_io</code> 或 <code>mmap_io</code>）会在内存中重新打开，
+因此工具不会打开或覆盖写出该索引的进程所使用的后端文件。</p>
+<p>metadata 不完整的文件在没有提供 <code>--build_parameter</code> 时会被拒绝加载，因为猜测可能静默加载出错误的
+数据。这包括：由更早版本写出、footer 只内嵌 <code>index_param</code>（不记录维度、度量方式、数据类型或
+extra-info 宽度）的文件；在记录数据类型之前写出的 SINDI/SINDI_V2 文件（其取值可能是
+float16/bfloat16）；以及带 extra info 的 SINDI 文件（SINDI 不序列化 extra-info 数据块）。此时请传入
+创建该索引时使用的构建参数，工具会像以前一样通过 <code>--build_parameter</code> 加载。</p>
+<p>加载时还会打印写入该文件的 VSAG 版本（<code>index vsag version</code>），该值来自 footer 中的 <code>_version</code>
+记录；由更早版本写入的文件不包含该记录，此时打印 <code>unknown</code>。</p>
+<h2 id="诊断报告pyvsaganalyze"><a class="header" href="#诊断报告pyvsaganalyze">诊断报告（<code>pyvsag.analyze</code>）</a></h2>
+<p>上述分析接口返回的是原始 JSON。<code>pyvsag.analyze</code> 把这份 JSON 整理成一份自包含、可直接评审的
+诊断报告：归一化后的 <code>_analysis</code> 摘要、原始输入，以及由固定规则集产生的诊断结论（finding）。
+规则集通过 <code>RULES_VERSION</code>（可从 <code>pyvsag.analyze</code> 导入）进行版本管理，目前为
+<code>RULES_VERSION = 2</code>；每当新增、删除规则，调整规则适用的索引类型，或修改某个默认阈值时，
+都需要递增该版本号。</p>
+<h3 id="构建与渲染报告"><a class="header" href="#构建与渲染报告">构建与渲染报告</a></h3>
+<pre><code class="language-python">from pyvsag.analyze import build_report, render_report
+
+stats = open("stats.json").read()             # Index::GetStats() 输出的 JSON（字符串或 dict）
+analysis = open("analysis.json").read()       # 可选：Index::AnalyzeIndexBySearch() 输出的 JSON
+report = build_report(
+    stats=stats,
+    analysis=analysis,                        # 可选
+    index={"index_name": "hgraph", "dim": 128},  # 可选的索引描述信息
+    missed_recall=None,                       # 可选的 missed-recall 数据块
+    thresholds=None,                          # 可选的规则阈值，见下文
+)
+
+print(render_report(report, "text"))          # text | markdown | html | json
+</code></pre>
+<ul>
+<li><code>stats</code> 与 <code>analysis</code> 分别是 <code>Index::GetStats()</code> 与 <code>Index::AnalyzeIndexBySearch</code> 返回的字典
+（或 JSON 字符串）。统计字典内嵌的 <code>_analysis</code> 块会先被采用，再由分析字典的 <code>_analysis</code> 覆盖，
+因此仅传入 <code>build_report(stats=stats)</code> 时，索引专属规则同样会生效。</li>
+<li><code>index</code> 用于补充摘要行（索引名、维度、数据类型、距离度量、元素数量、VSAG 版本），并且在
+没有任何 <code>_analysis.index_type</code> 时作为索引类型的最后兜底来源。</li>
+<li><code>missed_recall</code> 是描述漏召邻居的可选数据块。报告的参考类型优先取其 <code>reference.type</code>，其次取
+分析器记录的 <code>_analysis.reference</code>（<code>exact</code>、<code>approximate</code> 或 <code>none</code>），并决定
+<code>approximate-reference</code> 规则是否触发；该数据块会被渲染为每种格式中的<strong>未召回</strong>
+（Missed recall）一节，详见上文「未召回归因」。</li>
+<li><code>stats</code>、<code>analysis</code>、<code>missed_recall</code> 与 <code>index</code> 也可以是 JSON 文本；不是 JSON 对象的文本会抛出
+<code>ValueError</code>。</li>
+<li><code>render_report(report, fmt)</code> 支持四种格式名：</li>
+</ul>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>格式</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>text</code></td><td>面向终端与日志的纯 ASCII 报告，换行宽度不超过 96 个字符。</td></tr>
+<tr><td><code>markdown</code></td><td>Markdown 表格，适合 PR 评论与 wiki 页面。</td></tr>
+<tr><td><code>html</code></td><td>内联 CSS 的单文件 HTML 文档，不依赖任何外部资源。</td></tr>
+<tr><td><code>json</code></td><td><code>Report.to_dict()</code> 的结构化 JSON 表示。</td></tr>
+</tbody>
+</table>
+</div>
+<p>渲染结果是确定性的：不读取系统时间、不使用随机顺序、不输出绝对路径，因此同一输入两次渲染
+的结果逐字节一致。除 <code>render_report</code> 外，模块还提供 <code>Report.to_dict()</code> / <code>Report.from_dict()</code>
+（JSON 往返）、<code>report.findings</code>、<code>report.sorted_findings()</code>（先按严重度、再按 code 排序）以及
+<code>report.summary_counts()</code>。</p>
+<h3 id="规则"><a class="header" href="#规则">规则</a></h3>
+<p>所有检查都注册在规则集 <code>pyvsag.analyze.rules.RULES</code> 中。规则是防御式的：指标缺失、非数值或
+非有限值时，规则只是不触发，绝不会抛出异常。规则面向 HGraph 索引：索引专属规则只适用于
+<code>hgraph</code>，通用规则读取 HGraph 输出的指标字段。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Code</th><th>适用索引</th><th>检查内容</th><th>读取的统计字段</th><th>默认阈值</th><th>严重度</th><th>建议摘要</th></tr>
+</thead>
+<tbody>
+<tr><td><code>empty-index</code></td><td>全部</td><td>索引中没有任何可度量的元素，无法评估任何指标</td><td><code>total_count</code>；缺失时，存在任一已知指标字段或搜索分析中的数值指标，即视为非空</td><td>—</td><td>info</td><td>先构建索引，再进行诊断。</td></tr>
+<tr><td><code>hgraph-components</code></td><td><code>hgraph</code></td><td>近邻图被拆分为多个连通分量，或最大分量未覆盖全部可达槽位</td><td><code>connect_components</code>、<code>maximal_component_size</code>、<code>total_count</code>、<code>deleted_count</code>、<code>duplicate_ratio</code></td><td><code>min_max_component_ratio</code> = 0.99</td><td>warning</td><td>重建索引，或提高 <code>max_degree</code> 以保持图连通。</td></tr>
+<tr><td><code>isolated-nodes</code></td><td><code>hgraph</code></td><td>出度为 0 的节点过多</td><td><code>out_degree_distribution</code>、<code>total_count</code></td><td><code>isolated_degree_ratio_warning</code> = 0.05</td><td>warning</td><td>重建索引，并检查图度数与数据插入顺序。</td></tr>
+<tr><td><code>low-average-degree</code></td><td><code>hgraph</code></td><td>节点平均度过低</td><td><code>average_degree</code></td><td><code>average_degree_warning</code> = 4.0</td><td>warning</td><td>提高 <code>max_degree</code>（或 <code>base_degree</code>）后重建。</td></tr>
+<tr><td><code>low-recall-base</code></td><td>全部</td><td>基于 base 数据测得的召回率过低</td><td><code>recall_base</code>（stats）</td><td><code>low_recall_warning</code> = 0.90，<code>low_recall_critical</code> = 0.70</td><td>低于 0.70 为 critical，否则至多 0.90 为 warning</td><td>提高 <code>ef_search</code> 或图度数，并检查索引的量化参数。</td></tr>
+<tr><td><code>low-recall-query</code></td><td>全部</td><td>基于查询样本测得的召回率过低</td><td><code>recall_query</code>（stats 或 analysis）</td><td><code>low_recall_warning</code> = 0.90</td><td>warning</td><td>提高 <code>ef_search</code>，或增加参与分析的查询数量。</td></tr>
+<tr><td><code>quantization-bias</code></td><td>全部</td><td>量化距离相对精确距离的偏移过大</td><td><code>quantization_bias_ratio</code>（stats）、<code>quantization_bias_ratio_query</code>（analysis）</td><td><code>quantization_bias_warning</code> = 0.10</td><td>warning</td><td>开启 reorder，或改用更精细的量化（如 <code>sq8</code>/<code>fp32</code>）。</td></tr>
+<tr><td><code>quantization-inversion</code></td><td>全部</td><td>量化导致邻居对的排序反转</td><td><code>quantization_inversion_count_rate</code>（stats）、<code>quantization_inversion_count_rate_query</code>（analysis）</td><td><code>quantization_inversion_warning</code> = 0.05</td><td>warning</td><td>开启 reorder，或改用更精细的量化。</td></tr>
+<tr><td><code>deleted-ratio</code></td><td>全部</td><td>索引中残留的已删除槽位过多</td><td><code>deleted_count</code>、<code>total_count</code>（缺少 <code>total_count</code> 时不触发）</td><td><code>deleted_ratio_warning</code> = 0.20</td><td>warning</td><td>重建索引或执行压缩（compaction）。</td></tr>
+<tr><td><code>duplicate-ratio</code></td><td><code>hgraph</code></td><td>重复向量过多</td><td><code>duplicate_ratio</code></td><td><code>duplicate_ratio_info</code> = 0.10</td><td>info</td><td>若重复并非有意为之，请对 base 数据去重。</td></tr>
+<tr><td><code>skipped-analysis:&lt;key&gt;</code></td><td>全部</td><td><code>_analysis.skipped</code> 中每一项对应一条结论</td><td><code>_analysis.skipped</code></td><td>—</td><td>info</td><td>补全 <code>&lt;key&gt;</code> 所需的输入后重新运行分析。</td></tr>
+<tr><td><code>approximate-reference</code></td><td>全部</td><td>召回率是对近似参考结果而非精确真值测得的</td><td><code>missed_recall.reference.type</code>，否则取 <code>_analysis.reference</code></td><td>—</td><td>info</td><td>提供基于暴力检索的真值集。</td></tr>
+<tr><td><code>missed-recall-never-reached</code></td><td><code>hgraph</code></td><td>绝大多数未召回的参照近邻在图检索中从未被访问到</td><td><code>missed_recall.summary.never_reached</code>、<code>missed_recall.missed_total</code></td><td><code>missed_recall_dominant_share</code> = 0.30，<code>missed_recall_min_misses</code> = 10</td><td>warning</td><td>提高 <code>ef_search</code>；检查图连通性与入口点，或用更大的 <code>max_degree</code> 重建索引。</td></tr>
+<tr><td><code>missed-recall-evicted-from-candidates</code></td><td><code>hgraph</code></td><td>绝大多数未召回近邻被访问过，但未被 <code>ef_search</code> 规模的候选池保留</td><td><code>missed_recall.summary.evicted_from_candidates</code>、<code>missed_recall.missed_total</code></td><td><code>missed_recall_dominant_share</code> = 0.30，<code>missed_recall_min_misses</code> = 10</td><td>warning</td><td>提高 <code>ef_search</code>；量化确有贡献时改用更精细的检索编码（<code>sq8</code>，或以 <code>fp32</code> 作为 <code>base_quantization_type</code>）——不要建议开启 reorder，该模式本就已开启重排。</td></tr>
+<tr><td><code>missed-recall-lost-in-reorder</code></td><td><code>hgraph</code></td><td>绝大多数未召回近邻进入了重排阶段，但被排出了 top-k</td><td><code>missed_recall.summary.lost_in_reorder</code>、<code>missed_recall.missed_total</code></td><td><code>missed_recall_dominant_share</code> = 0.30，<code>missed_recall_min_misses</code> = 10</td><td>warning</td><td>扩大重排候选池（提高重排候选数或 <code>ef_search</code>），或使用更精确的重排编码（以 <code>fp32</code> 作为 <code>precise_quantization_type</code>）。</td></tr>
+<tr><td><code>missed-recall-topk-cut</code></td><td><code>hgraph</code></td><td>绝大多数未召回近邻进入了候选池，但按检索距离只排在 top-k 之外，且没有重排阶段重新排序</td><td><code>missed_recall.summary.topk_cut</code>、<code>missed_recall.missed_total</code></td><td><code>missed_recall_dominant_share</code> = 0.30，<code>missed_recall_min_misses</code> = 10</td><td>warning</td><td>开启精确重排（<code>use_reorder</code> 配更精细的 <code>precise_quantization_type</code>）或改用更精细的检索编码；当 <code>quantization.reason</code> 为 <code>the search codes are lossless</code> 时，这些未召回是真实的近似平局，建议提高 <code>topk</code>。</td></tr>
+<tr><td><code>missed-recall-unknown</code></td><td><code>hgraph</code></td><td>绝大多数未召回近邻没有记录到可解释的证据</td><td><code>missed_recall.summary.unknown</code>、<code>missed_recall.missed_total</code></td><td><code>missed_recall_dominant_share</code> = 0.30，<code>missed_recall_min_misses</code> = 10</td><td>info</td><td>查看对应的 <code>missed_recall.samples</code>；部分检索路径无法完整归因。</td></tr>
+</tbody>
+</table>
+</div>
+<p>说明：</p>
+<ul>
+<li><code>low-recall-base</code> 在规则集中声明为 <code>critical</code>；当
+<code>low_recall_critical &lt;= recall_base &lt; low_recall_warning</code> 时实际以 <code>warning</code> 上报。</li>
+<li><code>全部</code> 表示所有会输出对应字段的索引类型；若某个索引不输出规则所读取的字段，该规则对它保持静默。
+规则面向 HGraph 索引，即 pyvsag 诊断工具唯一支持的索引类型。</li>
+<li>分析器放入 <code>_analysis.skipped</code> 的步骤会以“未评估”（not evaluated）的形式呈现：text、Markdown
+与 HTML 渲染器都会把它们列在标题为 <strong>Not evaluated</strong> 的区块中（渲染器输出的标题统一为英文），
+同时每条都会产生一条 <code>skipped-analysis:&lt;key&gt;</code> 的 <code>info</code> 结论。报告不会臆测分析器已明确跳过的
+指标。</li>
+<li><code>missed-recall-*</code> 规则读取的是 <code>missed_recall</code> 数据块而不是统计字段。某种原因占 <code>missed_total</code>
+的比例达到 <code>missed_recall_dominant_share</code>，且观测到的未召回总数不少于
+<code>missed_recall_min_misses</code> 时，才会为该原因产生一条结论，因此样本过小时保持静默。参照集为
+<code>approximate</code> 时严重度下调一档（<code>warning</code> → <code>info</code>），并在详情中说明这些比例是相对近似参考
+结果计算的。</li>
+<li><code>missed-recall-evicted-from-candidates</code> 只有在 <code>missed_recall.quantization.evaluated</code> 为
+<code>true</code> 且 <code>contributor_count</code> 大于 0 时才补充「改用更精细的检索编码」；它不会建议开启 reorder，
+因为该已评估模式本就已开启重排。<code>missed-recall-topk-cut</code> 没有量化贡献分支（两者不可能同时
+出现）：其建议是加一个精确重排阶段；当 <code>quantization.reason</code> 为
+<code>the search codes are lossless</code> 时，则建议提高 <code>topk</code>，因为这些未召回是截断线附近的真实近似平局。</li>
+</ul>
+<h3 id="阈值"><a class="header" href="#阈值">阈值</a></h3>
+<p><code>build_report(thresholds=...)</code> 既接受“阈值名 -&gt; 取值”的映射，也接受已经构造好的 <code>Thresholds</code>
+实例；映射可以只覆盖部分阈值名。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>阈值</th><th>默认值</th><th>使用该阈值的规则</th></tr>
+</thead>
+<tbody>
+<tr><td><code>low_recall_warning</code></td><td>0.90</td><td><code>low-recall-base</code>、<code>low-recall-query</code></td></tr>
+<tr><td><code>low_recall_critical</code></td><td>0.70</td><td><code>low-recall-base</code>（切换严重度）</td></tr>
+<tr><td><code>quantization_bias_warning</code></td><td>0.10</td><td><code>quantization-bias</code></td></tr>
+<tr><td><code>quantization_inversion_warning</code></td><td>0.05</td><td><code>quantization-inversion</code></td></tr>
+<tr><td><code>deleted_ratio_warning</code></td><td>0.20</td><td><code>deleted-ratio</code></td></tr>
+<tr><td><code>duplicate_ratio_info</code></td><td>0.10</td><td><code>duplicate-ratio</code></td></tr>
+<tr><td><code>average_degree_warning</code></td><td>4.0</td><td><code>low-average-degree</code></td></tr>
+<tr><td><code>isolated_degree_ratio_warning</code></td><td>0.05</td><td><code>isolated-nodes</code></td></tr>
+<tr><td><code>min_max_component_ratio</code></td><td>0.99</td><td><code>hgraph-components</code></td></tr>
+<tr><td><code>missed_recall_dominant_share</code></td><td>0.30</td><td><code>missed-recall-*</code></td></tr>
+<tr><td><code>missed_recall_min_misses</code></td><td>10</td><td><code>missed-recall-*</code></td></tr>
+</tbody>
+</table>
+</div>
+<pre><code class="language-python">from pyvsag.analyze import Thresholds, build_report, render_report
+
+report = build_report(stats=stats, thresholds={"low_recall_warning": 0.95})
+# 等价写法，其余阈值保持默认：
+report = build_report(stats=stats, thresholds=Thresholds(low_recall_warning=0.95))
+
+print(render_report(report, "json"))
+</code></pre>
+<p>阈值名拼写错误会抛出 <code>ValueError</code> 并列出所有合法名称；取值非数值或非有限值会抛出
+<code>TypeError</code> / <code>ValueError</code>，因此拼写错误不会静默退回默认值。</p>
 <h2 id="典型使用场景"><a class="header" href="#典型使用场景">典型使用场景</a></h2>
 <ul>
 <li><strong>召回率回归排查</strong>：根据指标定位问题来源——是量化质量（<code>quantization_*</code>）、图结构
@@ -13903,6 +15499,7 @@ hierarchy 的根节点为 <code>NO_INDEX</code> 时运行动态分析。通过 <
 <li>接口：<code>include/vsag/index.h</code> 中的 <code>Index::AnalyzeIndexBySearch</code></li>
 <li>实现：<code>src/analyzer/{analyzer,hgraph_analyzer,pyramid_analyzer}.h</code></li>
 <li>工具源码：<code>tools/analyze_index/</code></li>
+<li>Python 报告工具：<code>python/pyvsag/analyze/</code>（<code>report.py</code>、<code>rules.py</code>、<code>render.py</code>）</li>
 <li>本地工具入口：<code>tools/analyze_index/README_zh.md</code></li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div>

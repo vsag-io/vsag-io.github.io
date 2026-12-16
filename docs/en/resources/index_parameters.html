@@ -165,10 +165,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-0c911255.js";
+            window.path_to_searchindex_js = "../searchindex-2e6a753e.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-587ddf82.js"></script>
+        <script src="../toc-00662e8e.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -356,6 +356,7 @@ Use <code>repr: "multi_vector"</code> with a supported multi-vector index and a 
 <tbody>
 <tr><td><code>adaptive_pruning</code></td><td><code>false</code></td><td>Experimental NSW bottom forward/reverse L2 pruning; see <a href="../indexes/hgraph.html#experimental-adaptive-pruning">HGraph</a></td></tr>
 <tr><td><code>max_degree</code></td><td>16–48</td><td>Maximum out-degree per node</td></tr>
+<tr><td><code>mci_clique_retirement_interval</code></td><td><code>0</code> (off)</td><td>Nonnegative integer. For single-row Add, <code>1</code> checks redundant whole cliques after every insertion. Larger values trigger a full check at multiples of the physical row interval. See <a href="../advanced/hgraph_mci_companion.html">MCI maintenance</a>.</td></tr>
 <tr><td><code>ef_construction</code></td><td>200–500</td><td>Candidate set size during build; larger = higher recall, slower build</td></tr>
 <tr><td><code>alpha</code></td><td><code>1.0</code></td><td>Final robust-pruning factor; PiPNN requires a finite value at least <code>1.0</code></td></tr>
 <tr><td><code>base_quantization_type</code></td><td><code>fp32</code> / <code>fp16</code> / <code>bf16</code> / <code>sq8</code> / <code>sq8_local</code> / <code>sq4_local</code> / <code>sq4</code> / <code>pq</code> / <code>rabitq</code> / <code>saq</code> / <code>tq</code></td><td>Quantization of the base storage; see the <a href="../quantization/">Quantization chapter</a> for behavior and per-index restrictions</td></tr>
@@ -405,7 +406,7 @@ complete HGraph example.</p>
 <tr><td><code>pipnn_leaf_neighbor_count</code></td><td><code>5</code></td><td>Positive nearest-candidate count per point and leaf; undersized leaves use at least <code>4</code>.</td></tr>
 <tr><td><code>pipnn_hash_plane_count</code></td><td><code>12</code></td><td>Direction-hash bits in <code>[1, 15]</code>; <code>max_degree &lt;= 2^pipnn_hash_plane_count</code>.</td></tr>
 <tr><td><code>pipnn_reservoir_size</code></td><td><code>64</code></td><td>Positive per-point candidate capacity before final pruning; effective capacity is <code>max(value, max_degree)</code> and must not exceed <code>65535</code>.</td></tr>
-<tr><td><code>pipnn_build_quantization_type</code></td><td><code>"fp32"</code></td><td>Internal precision for CPU PiPNN batch graph construction: <code>"fp32"</code> (default, lossless) or <code>"sq8_local"</code> (opt-in per-vector asymmetric 8-bit quantization with SIMD kernels; requires <code>dim &lt;= 65535</code>, initial <code>Build</code> only).</td></tr>
+<tr><td><code>pipnn_build_quantization_type</code></td><td><code>"fp32"</code></td><td>CPU PiPNN defaults to lossless initial construction. <code>"sq8_local"</code> uses per-vector asymmetric 8-bit quantization. <code>"rabitq"</code> builds from 8-bit RaBitQ scalar codes, then splits them into filter and supplement. With <code>rabitq_fused_datacell=true</code>, it uses cluster residuals and corrects cross-cluster distances for L2 and IP. Set <code>rabitq_fused_train_type="e_means"</code> for E-means training. Requires <code>fast_encode_rabitq=true</code> without PCA reduction, TQ or storage slot deduplication. Both quantized modes require <code>dim &lt;= 65535</code> and <code>pipnn_incremental_add=false</code>.</td></tr>
 </tbody>
 </table>
 </div>
@@ -552,14 +553,21 @@ parameters such as <code>n_candidate</code>.</p>
 <p>See the <a href="../indexes/sindi_v2.html">SINDI_V2 page</a> for build parameters and search parameters such as
 <code>n_candidate</code> and <code>filter_callback_limit</code>.</p>
 <h2 id="simq-multi-vector-retrieval"><a class="header" href="#simq-multi-vector-retrieval">SIMQ (multi-vector retrieval)</a></h2>
-<p>SIMQ requires top-level <code>dim &gt; 0</code>, <code>dtype: "float32"</code>, and <code>metric_type: "ip"</code>;
-<code>repr: "multi_vector"</code> can describe the layout explicitly. Its 15 public build fields live under
+<p>SIMQ requires top-level <code>dim &gt; 0</code>, <code>dtype: "float32"</code> (or <code>"float16"</code> for regular mode), and <code>metric_type: "ip"</code>;
+<code>repr: "multi_vector"</code> can describe the layout explicitly. Its 20 public build fields live under
 <code>index_param</code>: <code>base_io_type</code>, <code>base_file_path</code>, <code>base_enable_read_cache</code>, <code>base_cache_total_size</code>,
-<code>quantization_type</code>, <code>build_thread_count</code>, <code>init_cluster_ratio</code>, <code>max_cluster_size</code>,
+<code>quantization_type</code>, <code>rerank_quantization_type</code>, <code>rabitq_bits_per_dim_base</code>, <code>rabitq_bits_per_dim_precise</code>,
+<code>rabitq_bits_per_dim_query</code>, <code>build_thread_count</code>, <code>enable_build_centroid_updates</code>,
+<code>init_cluster_ratio</code>, <code>max_cluster_size</code>,
 <code>split_start_idx</code>, <code>random_seed</code>, <code>coarse_k</code>, <code>rerank_k</code>, <code>split_delay_seconds</code>,
 <code>support_duplicate</code>, and <code>deduplicate_storage</code>.</p>
 <p>Both KNN and range search accept <code>simq.coarse_k</code>, <code>simq.rerank_k</code> (omitted/non-positive values
-use build defaults), and soft <code>simq.timeout_ms</code>. Root-level finite <code>threshold</code> limits KNN final
+use build defaults), and soft <code>simq.timeout_ms</code>. Split reranking (<code>rabitq_split</code>) requires
+FP32 input/coarse quantization and supports static Build only. Filter and supplement bit widths are each
+1–7, must sum to at most 8, and the query uses 32 bits (default and only supported value).
+<code>rabitq_split_3_5</code> is the legacy fixed 3+5 alias. KNN-only <code>simq.rabitq_pruning</code> defaults to
+<code>true</code> (probabilistic pruning); <code>false</code> refines all retained candidates. For split KNN with pruning enabled, set <code>simq.adaptive_rerank</code> (default <code>false</code>) to <code>true</code> to bypass the <code>rerank_k</code> cap.
+Root-level finite <code>threshold</code> limits KNN final
 distances only; range search uses <code>radius</code>. Shared <code>parallelism</code>, <code>factor</code>, and <code>enable_reorder</code>
 are parsed inside <code>simq</code> but ignored; MaxSim reranking cannot be disabled. See the
 <a href="../indexes/simq.html">SIMQ parameter tables</a> for defaults, constraints, storage/quantization caveats,

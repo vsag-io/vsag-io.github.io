@@ -3,7 +3,7 @@
     <head>
         <!-- Book generated using mdBook -->
         <meta charset="UTF-8">
-        <title>索引分析工具 - VSAG文档</title>
+        <title>索引分析 - VSAG文档</title>
 
 
         <!-- Custom HTML head -->
@@ -165,10 +165,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3c8ce5c5.js";
+            window.path_to_searchindex_js = "../searchindex-7aa6370b.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-35b608f1.js"></script>
+        <script src="../toc-d0f6b44e.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,13 +304,94 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="索引分析analyzeindexbysearch-与-analyze_index"><a class="header" href="#索引分析analyzeindexbysearch-与-analyze_index">索引分析（<code>AnalyzeIndexBySearch</code> 与 <code>analyze_index</code>）</a></h1>
+                        <h1 id="索引分析analyzeindexbysearch-与-pyvsag-analyze-index"><a class="header" href="#索引分析analyzeindexbysearch-与-pyvsag-analyze-index">索引分析（<code>AnalyzeIndexBySearch</code> 与 <code>pyvsag-analyze-index</code>）</a></h1>
 <p>VSAG 提供了对<strong>已构建或已加载索引</strong>进行内省诊断的能力，可以在不重建索引的情况下排查召回率回归、
-量化质量、图结构健康度以及查询性能问题。该能力通过两种方式对外暴露：</p>
+量化质量、图结构健康度以及查询性能问题。该能力通过以下方式对外暴露：</p>
 <ul>
+<li>pip 安装的命令行工具 <code>pyvsag-analyze-index</code>（<strong>推荐</strong>，仅支持 HGraph 索引，见下文「命令行（pip）」）；</li>
+<li>Python 接口 <code>Index.get_stats()</code> / <code>Index.analyze()</code> 以及报告构建器 <code>pyvsag.analyze</code>
+（见下文「诊断报告」）；</li>
 <li>C++ 接口 <code>Index::AnalyzeIndexBySearch</code>（声明在 <code>include/vsag/index.h</code>）；</li>
-<li>命令行诊断工具 <code>analyze_index</code>，位于 <code>tools/analyze_index/</code>。</li>
+<li><code>tools/analyze_index/</code> 下的 C++ 命令行工具 <code>analyze_index</code>，<strong>已废弃</strong>：对 HGraph 索引请改用
+<code>pyvsag-analyze-index</code>，该工具将在后续版本中移除；在移除之前，其它索引类型仍可使用它。保留
+该节只是为了说明旧参数以及它们与 pip CLI 的对应关系。</li>
 </ul>
+<h2 id="命令行pip"><a class="header" href="#命令行pip">命令行（pip）</a></h2>
+<p>安装 <code>pyvsag</code> wheel 后会提供 <code>pyvsag-analyze-index</code> 命令。它加载序列化索引文件，收集静态分析结果
+（<code>Index.get_stats()</code>），可选地分析查询数据集（<code>Index.analyze()</code>），套用 <code>pyvsag.analyze</code> 的诊断
+规则，并渲染出一份自包含的报告。这是把索引文件变成可评审诊断结论的最快方式，也可以用
+<code>python -m pyvsag.analyze</code> 启动。</p>
+<p>该命令<strong>仅支持 HGraph 索引</strong>。其他类型的索引会在加载前被拒绝：命令向标准错误输出
+<code>pyvsag-analyze-index: only HGraph indexes are supported; ...</code> 并以状态码 <code>1</code> 退出。索引总是加载到内存中，因此若 HGraph 索引将原始向量存放在文件存储中（<code>store_raw_vector</code> 且 <code>raw_vector_io_type</code> 为 <code>buffer_io</code>、<code>mmap_io</code> 等），同时基础编码或重排编码为 FP32，则无法分析：在内存中这些原始向量与 FP32 编码共用存储，与文件布局不一致，加载会报错而不是误读文件。</p>
+<pre><code class="language-bash">pip install pyvsag
+
+# 静态分析：输出已构建索引的结构与健康度，JSON 写到标准输出。
+pyvsag-analyze-index -i index.bin &gt; report.json
+
+# 查询分析：召回率、距离质量与时延。
+pyvsag-analyze-index -i index.bin \
+    --query_path queries.fvecs \
+    --search_parameter '{"hgraph": {"ef_search": 128}}' \
+    --topk 50 --format text
+
+# 复用或生成标准答案，并把报告写入文件。
+pyvsag-analyze-index -i index.bin --query_path queries.bin \
+    --groundtruth_path gt.bin --topk 10 --format markdown --output report.md
+pyvsag-analyze-index -i index.bin --query_path queries.bin \
+    --topk 10 --save_groundtruth_path gt.bin &gt; /dev/null
+
+# 解释参照近邻为什么没被召回（仅 HGraph）。
+pyvsag-analyze-index -i index.bin -qp query.bin \
+    --groundtruth_path gt.bin --missed_recall --missed_recall_max_details 10 \
+    --format markdown
+</code></pre>
+<h3 id="选项"><a class="header" href="#选项">选项</a></h3>
+<p>所有下划线写法同时接受中划线写法（<code>--index_path</code> 与 <code>--index-path</code> 等价）。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>选项</th><th>别名</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--index_path</code></td><td><code>--index-path</code>、<code>-i</code></td><td><strong>必填</strong>。序列化 HGraph 索引文件路径。</td></tr>
+<tr><td><code>--build_parameter</code></td><td><code>--build-parameter</code>、<code>-bp</code></td><td>构建参数 JSON。仅当文件尾部的元信息不足以自行重开索引时才需要。其中指定的文件存储会被忽略，索引加载到内存中。</td></tr>
+<tr><td><code>--query_path</code></td><td><code>--query-path</code>、<code>-qp</code></td><td>查询数据集路径。不提供时只做静态分析。</td></tr>
+<tr><td><code>--query_data_type</code></td><td><code>--query-data-type</code></td><td><code>auto</code>（默认）、<code>dense</code>、<code>npy</code>、<code>fvecs</code>、<code>bvecs</code> 或 <code>ivecs</code>。<code>auto</code> 自动识别格式，<code>dense</code> 为 VSAG 的 <code>(uint32 rows, uint32 dim, values...)</code> 布局。<code>bvecs</code>/<code>ivecs</code> 的整数在所有值都能精确表示时转换为索引 dtype（<code>float32</code> 要求绝对值不超过 2^24，<code>float16</code> 不超过 2^11，<code>bfloat16</code> 不超过 2^8，<code>int8</code> 要求在 [-128, 127] 内）。</td></tr>
+<tr><td><code>--base_path</code></td><td><code>--base-path</code></td><td>查询分析的底库数据集：作为计算精确标准答案的参照向量。必须与 <code>--query_path</code> 一起使用；不提供查询时该选项被忽略，并在标准错误上给出警告。</td></tr>
+<tr><td><code>--groundtruth_path</code></td><td><code>--groundtruth-path</code></td><td>已有的标准答案文件（<code>uint32 rows, uint32 k, int32 ids, float32 distances</code>）。对 HGraph，无论是否使用 <code>--max_queries</code>，分析前都会检查该文件：文件缺失或被截断、行数不足、列数少于 <code>--topk</code> 时以状态码 <code>1</code> 退出。</td></tr>
+<tr><td><code>--save_groundtruth_path</code></td><td><code>--save-groundtruth-path</code></td><td>将分析器生成的标准答案写出到该路径。只有完整的标准答案才会替换该文件；若分析器未写出，已有文件保持不变，报告仍输出到标准输出，命令以状态码 <code>1</code> 退出。已存在的目标必须是普通文件；若为符号链接，替换的是链接本身，不会写入其指向的文件。其所在目录在校验参数时即被打开，因此加载索引期间重命名该目录或将其替换为链接都无法改变写出位置；此时不保存标准答案，命令以状态码 <code>1</code> 退出。不能与 <code>--groundtruth_path</code> 同时使用。</td></tr>
+<tr><td><code>--search_parameter</code></td><td><code>--search-parameter</code>、<code>-sp</code></td><td>搜索参数 JSON，例如 <code>{"hgraph": {"ef_search": 128}}</code>。必须与 <code>--query_path</code> 一起使用；省略时使用绑定层针对该索引类型的默认值。其中的 <code>analyze</code> 对象不能设置 <code>base_path</code>、<code>groundtruth_path</code> 或 <code>save_groundtruth_path</code>，请改用对应的专用选项，这些选项会校验相应文件。</td></tr>
+<tr><td><code>--topk</code></td><td><code>--top-k</code>、<code>-k</code></td><td>每个查询保留的近邻数（默认 <code>100</code>，与 C++ 工具一致）。</td></tr>
+<tr><td><code>--max_queries</code></td><td><code>--max-queries</code></td><td>只分析前 N 个查询。</td></tr>
+<tr><td><code>--missed_recall</code></td><td><code>--missed-recall</code></td><td>对未被召回的参照近邻做归因，并在报告中增加<strong>未召回</strong>（Missed recall）一节。需要与 <code>--query_path</code> 一起使用，详见下文「未召回归因」。</td></tr>
+<tr><td><code>--missed_recall_max_queries</code></td><td><code>--missed-recall-max-queries</code></td><td>在被分析的查询中最多归因 N 个（正整数，默认 <code>100</code>）。需要 <code>--missed_recall</code>。</td></tr>
+<tr><td><code>--missed_recall_max_details</code></td><td><code>--missed-recall-max-details</code></td><td>报告中最多保留 M 条未召回明细（非负整数，默认 <code>20</code>）。需要 <code>--missed_recall</code>。</td></tr>
+<tr><td><code>--format</code></td><td></td><td><code>text</code>、<code>json</code>、<code>markdown</code> 或 <code>html</code>（默认 <code>json</code>）。</td></tr>
+<tr><td><code>--output</code></td><td><code>-o</code></td><td>将渲染后的报告写入文件而不是标准输出。不能与 <code>--save_groundtruth_path</code> 或任何输入文件指向同一文件（包括通过符号链接或硬链接）；<code>--save_groundtruth_path</code> 同样如此。写出报告前会对已打开的文件再次检查，因此分析期间被替换的链接、或大小写不敏感文件系统上同一文件的两个名字，会以状态码 <code>1</code> 退出，而不会覆盖输入文件或已保存的标准答案。分析期间被重命名到输出文件名上的输入文件同样会被识别（检查时同时比对参数校验时记录的输入文件和当前的输入文件）；保存的标准答案也不会覆盖被重命名到其文件名上的输入文件。</td></tr>
+<tr><td><code>--quiet</code></td><td><code>-q</code></td><td>关闭 VSAG 原生日志。</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>--groundtruth_path</code>、<code>--save_groundtruth_path</code>、<code>--search_parameter</code> 与 <code>--max_queries</code>
+必须与 <code>--query_path</code> 一起使用。<code>--base_path</code> 同样需要 <code>--query_path</code>：不提供查询时该选项
+被忽略，并在标准错误上给出警告，因为它只服务于查询分析。
+<code>--missed_recall</code> 需要与 <code>--query_path</code> 一起使用，两个 <code>--missed_recall_max_*</code> 选项则需要与
+<code>--missed_recall</code> 一起使用。注意 <code>--max_queries</code> 限制的是总共分析多少个查询，而
+<code>--missed_recall_max_queries</code> 限制的是这些被分析的查询中有多少个会做归因。</p>
+<p>稠密查询数据集统一按 float32 解码，再转换成索引的原生表示，因此 <code>-qp</code> 同样适用于 <code>float16</code>
+与 <code>bfloat16</code> 索引。</p>
+<h3 id="输出"><a class="header" href="#输出">输出</a></h3>
+<p>报告格式有 <code>text</code>、<code>json</code>、<code>markdown</code> 与 <code>html</code>，默认 <code>json</code>，也是工具链应当消费的格式。JSON
+报告包含 <code>index</code> 信息块、归一化后的 <code>analysis_meta</code> 摘要、<code>reference</code> 块、规则产生的 <code>findings</code>、
+原始 <code>stats</code>，查询分析时还包含原始 <code>analysis</code> 块（其中有 <code>recall_query</code>、<code>time_cost_query</code> 等
+字段）。</p>
+<p>渲染后的报告是写入标准输出的<strong>唯一</strong>内容。VSAG 原生日志（包括启动横幅）都走标准错误，因此
+<code>pyvsag-analyze-index -i index.bin | jq .</code> 是安全的；<code>--output</code> 会把报告写入文件，标准输出保持为空。
+加载、读取或分析失败时，向标准错误输出 <code>pyvsag-analyze-index: &lt;message&gt;</code> 并返回 1，不打印
+traceback；参数错误返回 2。</p>
+<h3 id="截断查询"><a class="header" href="#截断查询">截断查询</a></h3>
+<p><code>--max_queries N</code> 只分析前 <code>N</code> 个查询。<code>--groundtruth_path</code> 提供的标准答案会自动裁剪到相同的 <code>N</code>
+行，因此在查询数据集大于抽样规模时召回率仍然有效。</p>
 <h2 id="analyzeindexbysearch-接口"><a class="header" href="#analyzeindexbysearch-接口"><code>AnalyzeIndexBySearch</code> 接口</a></h2>
 <pre><code class="language-cpp">// include/vsag/index.h
 virtual std::string
@@ -319,8 +400,12 @@ AnalyzeIndexBySearch(const SearchRequest&amp; request);
 <ul>
 <li><strong>输入</strong>：<code>SearchRequest</code>（查询数据集 + <code>topk</code> + 搜索参数 JSON）。</li>
 <li><strong>输出</strong>：JSON 字符串，包含基于查询的动态指标。</li>
-<li><strong>支持的索引类型</strong>：工厂注册的全部索引，即 <code>HGraph</code>、<code>IVF</code>、<code>Pyramid</code>、<code>SINDI</code>、
-<code>SINDI_V2</code>、<code>SIMQ</code>、<code>BruteForce</code>、<code>WARP</code> 与 <code>LazyHGraph</code>。</li>
+<li><strong>支持的索引类型</strong>：工厂注册的全部索引（例如 <code>HGraph</code>、<code>Pyramid</code>、<code>SINDI</code>、<code>SIMQ</code>、<code>IVF</code>、
+<code>BruteForce</code>、<code>WARP</code>、<code>SINDI_V2</code>、<code>LazyHGraph</code>），它们都设置了
+<code>IndexFeature::SUPPORT_GET_STATS</code> 与 <code>IndexFeature::SUPPORT_ANALYZE_INDEX_BY_SEARCH</code>。
+<code>HGraph</code>、<code>Pyramid</code>、<code>SINDI</code> 与 <code>SIMQ</code> 提供专用 analyzer，输出索引专属指标；<code>IVF</code> 自带查询分析
+（量化指标）；其余索引使用通用 analyzer，只输出计数、<code>GetStats()</code> 结构字段、搜索耗时，并把无法
+计算的指标与 <code>analyze</code> 选项记录到 <code>_analysis.skipped</code>。</li>
 </ul>
 <p>该接口与 <code>Index::GetStats()</code> 互为补充：后者无需查询数据，只输出索引的静态结构指标。
 对于基于图的索引，度分布、入口点质量、子索引召回率以及低召回热点节点等图健康度信息，
@@ -330,9 +415,10 @@ AnalyzeIndexBySearch(const SearchRequest&amp; request);
 <pre><code class="language-json">{
   "_analysis": {
     "schema_version": 1,
-    "index_type": "brute_force",
+    "index_type": "hgraph",
     "analysis_type": "search",
     "status": "partial",
+    "reference": "exact",
     "sample_count": 10,
     "topk": 10,
     "consistency": "weak_snapshot",
@@ -345,11 +431,40 @@ AnalyzeIndexBySearch(const SearchRequest&amp; request);
 （例如对空索引执行搜索分析）时为 <code>not_applicable</code>。非法参数和执行失败仍然抛出异常。
 专用 Analyzer 可以把不可用的根级指标表示为包含字符串 <code>skipped_reason</code> 的对象；公共元数据层
 会将该原因同步到 <code>_analysis.skipped.&lt;metric&gt;</code>。基线 Analyzer 则直接写入相同的公共表示
-<code>_analysis.skipped</code>。使用方应以 <code>_analysis.skipped</code> 为准，而将 <code>skipped_reason</code> 视为索引专属的
-兼容性细节。</p>
-<p><code>BruteForce</code> 与 <code>WARP</code> 提供精确搜索基线计数及耗时；<code>SINDI_V2</code> 与 <code>SIMQ</code> 提供基线计数和
-查询耗时，并将尚无真值的专属质量指标标记为 skipped。<code>LazyHGraph</code> 委托当前 BruteForce 或
-HGraph 后端，并追加 <code>phase</code> 与 <code>transition_threshold</code>；其 <code>index_type</code> 始终为 <code>lazy_hgraph</code>。</p>
+<code>_analysis.skipped</code>。索引对不可用的指标与不可用的 <code>analyze</code> 选项都会直接写入 <code>_analysis.skipped</code>。
+使用方应以 <code>_analysis.skipped</code> 为准，而将 <code>skipped_reason</code> 视为索引专属的兼容性细节。</p>
+<p><code>_analysis.reference</code> 说明召回率参照集的来源（见下文）。<code>HGraph</code> 与 <code>SINDI</code> 以用户提供、自动生成
+或索引内存储的向量为参照计算召回率，<code>Pyramid</code> 以可解码 code 计算路径范围内的真值，<code>SIMQ</code> 只输出
+静态聚类统计、不计算召回率。通用 analyzer 与 <code>SIMQ</code> 的查询分析同样不计算召回率，输出耗时
+（<code>time_cost_query</code>、<code>result_count</code>）并把 <code>reference</code> 置为 <code>none</code>。</p>
+<h3 id="召回率参照集_analysisreference"><a class="header" href="#召回率参照集_analysisreference">召回率参照集（<code>_analysis.reference</code>）</a></h3>
+<p>每个包含 <code>_analysis</code> 的输出都带有 <code>_analysis.reference</code>，说明召回率参照集的来源：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>取值</th><th>含义</th></tr>
+</thead>
+<tbody>
+<tr><td><code>exact</code></td><td>召回率以真实最近邻为参照：用户提供的真值集、用户提供的原始 base 向量，或索引中无损存储的向量（原始 fp32 / 精排 code）</td></tr>
+<tr><td><code>approximate</code></td><td>召回率以索引中量化 code 还原出的近邻为参照，因此结果可能偏乐观</td></tr>
+<tr><td><code>none</code></td><td>未计算召回率，因此没有参照集</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>索引</th><th><code>reference</code></th></tr>
+</thead>
+<tbody>
+<tr><td><code>HGraph</code></td><td>提供 <code>analyze.groundtruth_path</code>、提供 <code>analyze.base_path</code>，或索引保留了原始 fp32 code 时为 <code>exact</code>；真值来自量化 code 时为 <code>approximate</code>；空索引或没有任何参照近邻通过 filter 时为 <code>none</code></td></tr>
+<tr><td><code>Pyramid</code></td><td>可解码 code 为原始 fp32 时为 <code>exact</code>，否则为 <code>approximate</code>；未实际计算召回时为 <code>none</code>：缺少采样或搜索参数、没有足够大的叶子图可评估（<code>GetStats</code>），或所有 query 在其路径范围内都没有参照近邻</td></tr>
+<tr><td><code>SINDI</code></td><td>提供 <code>analyze.groundtruth_path</code>、提供 <code>analyze.base_path</code>，或由 fp32 rerank 向量生成真值集时为 <code>exact</code>；由有损（<code>fp16</code>/<code>dmq8</code>）rerank 向量生成时为 <code>approximate</code>；无法生成 sparse 真值集时为 <code>none</code>。<code>GetStats()</code> 按同样规则标注 <code>recall_base</code> 的参照集</td></tr>
+<tr><td><code>SIMQ</code></td><td>恒为 <code>none</code>，因为 SIMQ 不计算召回率；单条查询的查询分析仍输出耗时</td></tr>
+<tr><td><code>IVF</code> 与其他索引</td><td>恒为 <code>none</code>，因为其分析不计算召回率</td></tr>
+</tbody>
+</table>
+</div>
 <p>Analysis 是同步、面向离线诊断的操作，可能扫描大量索引数据，专用 Analyzer 还可能计算精确
 真值。Analysis 不修改搜索或序列化配置，可与只读 Search 并发执行。除非索引提供更强的加锁
 快照，否则 <code>_analysis.consistency</code> 为 <code>weak_snapshot</code>；不要让 Analysis 与 Add、Remove、Update
@@ -447,7 +562,7 @@ add 或 remove。</p>
 <tr><th>指标</th><th>含义</th></tr>
 </thead>
 <tbody>
-<tr><td><code>recall_query</code></td><td>用户查询集相对真实最近邻的召回率</td></tr>
+<tr><td><code>recall_query</code></td><td>用户查询集相对 <code>_analysis.reference</code> 所述参照集的召回率（请求带 filter 时以过滤后的参照集为准）</td></tr>
 <tr><td><code>avg_distance_query</code></td><td>查询向量与检索结果之间的平均距离</td></tr>
 <tr><td><code>time_cost_query</code></td><td>平均单次查询耗时，单位毫秒</td></tr>
 <tr><td><code>quantization_bias_ratio_query</code></td><td>查询阶段观察到的量化距离偏差</td></tr>
@@ -508,18 +623,293 @@ add 或 remove。</p>
 <tbody>
 <tr><td><code>HGraph</code></td><td><code>quantization_bias_ratio_query</code></td><td>搜索阶段观察到的量化偏差</td></tr>
 <tr><td><code>HGraph</code></td><td><code>quantization_inversion_count_rate_query</code></td><td>搜索阶段量化引起的距离顺序倒置率</td></tr>
-<tr><td><code>IVF</code></td><td><code>quantization_bias_ratio</code></td><td>搜索阶段观察到的量化偏差（仅在 <code>use_reorder_</code> 启用时输出）</td></tr>
-<tr><td><code>IVF</code></td><td><code>quantization_inversion_count_rate</code></td><td>搜索阶段量化引起的距离顺序倒置率（仅在 <code>use_reorder_</code> 启用时输出）</td></tr>
+<tr><td><code>IVF</code></td><td><code>quantization_bias_ratio</code></td><td>搜索阶段观察到的量化偏差（仅在 <code>use_reorder_</code> 启用时输出；未启用或索引为空时该字段为 <code>skipped_reason</code>）</td></tr>
+<tr><td><code>IVF</code></td><td><code>quantization_inversion_count_rate</code></td><td>搜索阶段量化引起的距离顺序倒置率（仅在 <code>use_reorder_</code> 启用时输出；未启用或索引为空时该字段为 <code>skipped_reason</code>）</td></tr>
 <tr><td><code>Pyramid</code></td><td><code>quantization_error_query</code></td><td>搜索阶段的量化距离误差（仅在开启 reorder 时输出）</td></tr>
 <tr><td><code>Pyramid</code></td><td><code>quantization_inversion_ratio_query</code></td><td>搜索阶段量化引起的顺序倒置率（仅在开启 reorder 时输出）</td></tr>
 </tbody>
 </table>
 </div>
+<h3 id="analyze-参数"><a class="header" href="#analyze-参数"><code>analyze</code> 参数</a></h3>
+<p><code>AnalyzeIndexBySearch</code> 会从请求参数串中读取可选的 <code>analyze</code> 对象：</p>
+<pre><code class="language-json">{
+  "hgraph": { "ef_search": 128 },
+  "analyze": {
+    "base_path": "/data/base.f32",
+    "groundtruth_path": "/data/base.gt",
+    "save_groundtruth_path": "/data/out.gt"
+  }
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>选项</th><th>文件格式</th><th>作用</th></tr>
+</thead>
+<tbody>
+<tr><td><code>base_path</code></td><td>稠密：<code>uint32 rows, uint32 dim, float32 rows*dim</code>；稀疏：CSR <code>int64 rows, int64 cols, int64 nnz, int64 indptr[rows+1], int32 indices[nnz], float32 values[nnz]</code></td><td>原始 base 向量，用于计算精确的召回率参照集。<code>rows</code> 必须等于索引元素数，<code>dim</code> 必须等于索引维度</td></tr>
+<tr><td><code>groundtruth_path</code></td><td><code>uint32 rows, uint32 dim, int32 ids[rows*dim], float32 distances[rows*dim]</code>（即 <code>.dev.gt</code> 格式）</td><td>复用已有真值集，不再自行计算。<code>rows</code> 必须等于 query 向量数</td></tr>
+<tr><td><code>save_groundtruth_path</code></td><td>与 <code>groundtruth_path</code> 相同</td><td>保存 analyzer 自动生成的真值集；用户提供的真值集不会被覆盖。<code>HGraph</code> 至少写入 <code>topk</code> 列，不足的行以 id <code>-1</code> 补齐，因此同一 <code>topk</code> 下可直接作为 <code>groundtruth_path</code> 读回；读取时忽略不在索引中的 id（包括补齐用的 <code>-1</code>）。若需要补齐而 <code>-1</code> 恰好是索引中的有效 label，则不写文件并输出警告</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>HGraph</code>（稠密文件）与 <code>SINDI</code>（CSR 文件）支持全部三个选项。<code>Pyramid</code>、<code>SIMQ</code> 与 <code>IVF</code> 无法读取
+输入文件，会以 <code>&lt;index&gt; analysis does not use &lt;option&gt;</code> 的形式在
+<code>_analysis.skipped.&lt;option&gt;</code> 中记录跳过原因；其余索引使用的通用 analyzer 会对每个被请求的选项
+记录 <code>"generic analyzer does not use analyze input files"</code>。存在 skipped 选项时 <code>status</code> 为
+<code>partial</code>，若完全无法计算任何指标则为 <code>not_applicable</code>。<code>base_path</code> 不可读或格式非法时，<code>HGraph</code>
+与 <code>SINDI</code> 的分析都会抛出异常；<code>groundtruth_path</code> 不可读或格式非法时，<code>HGraph</code> 抛出异常，<code>SINDI</code>
+则输出警告并跳过召回指标；<code>save_groundtruth_path</code> 写入失败时 <code>SINDI</code> 仅输出警告。
+加载器接受完整 payload 之后的多余字节，但在分配前会拒绝比头部声明更短的文件。若某个选项的取值
+不是字符串，会以 <code>INVALID_ARGUMENT</code> 报错，而不是被静默忽略。</p>
+<p><code>HGraph</code> 的查询分析还会遵循 <code>SearchRequest::filter_</code>（需同时设置 <code>enable_filter_ = true</code>）：
+参照集使用与检索相同的过滤器，因此会遵循 <code>hgraph.use_extra_info_filter</code>（此时 filter 检查每个向量的
+extra info 而非 label），并排除已删除的向量。无论真值集是自动生成还是用户提供，召回率都以过滤后的
+参照集为准。</p>
 <p>静态结构和健康度信息（包括度分布、入口点分析与 Pyramid 子索引质量）请查看
 <code>GetStats()</code> 的 JSON 输出。</p>
-<h2 id="analyze_index-工具"><a class="header" href="#analyze_index-工具"><code>analyze_index</code> 工具</a></h2>
+<h3 id="未召回归因analyzemissed_recall"><a class="header" href="#未召回归因analyzemissed_recall">未召回归因（<code>analyze.missed_recall</code>）</a></h3>
+<p>未召回归因（missed-recall attribution）只回答一个问题：对于某次检索<strong>没有</strong>返回的每一个参照近邻，
+<strong>它为什么被漏掉</strong>。对每个采样查询，analyzer 会开启 search reasoning 重放一次同样的检索，并根据
+记录下来的推理证据（是否访问到、在第几跳访问到、以及候选池是如何把它淘汰的）对每条缺失的参照近邻
+进行分类。</p>
+<p>该能力为可选开启，且仅用于分析：</p>
+<ul>
+<li>默认关闭。关闭时不会记录任何推理信息，也不会输出 <code>missed_recall</code> 键，已有分析结果保持不变。</li>
+<li>只在 <code>AnalyzeIndexBySearch</code> 中运行：普通 <code>KnnSearch</code> 的行为、耗时和检索质量都不受影响。</li>
+<li>仅 <code>HGraph</code> 支持。</li>
+<li>每个被分析的查询都会额外执行两次<strong>单查询</strong>的 HGraph 检索：一次开启 search reasoning 的重放，
+一次用于复现该重放候选池的探测检索（关闭 reorder，并把返回数量提升到候选池宽度）。因此开销大致随
+<code>max_queries</code> 线性增长，约为单纯重放的两倍。归因属于抽样诊断，请分析有代表性的查询子集，而不是整个
+业务查询集。</li>
+</ul>
+<h4 id="开启归因"><a class="header" href="#开启归因">开启归因</a></h4>
+<p><code>missed_recall</code> 是搜索参数中 <code>analyze</code> 对象内的一个子对象：</p>
+<pre><code class="language-json">{
+  "hgraph": { "ef_search": 100 },
+  "analyze": {
+    "missed_recall": { "enable": true, "max_queries": 100, "max_details": 20 }
+  }
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>字段</th><th>类型</th><th>默认值</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>enable</code></td><td>布尔</td><td><code>false</code></td><td>是否开启归因。为 <code>false</code> 时不执行归因，也不输出 <code>missed_recall</code> 键</td></tr>
+<tr><td><code>max_queries</code></td><td>正整数</td><td><code>100</code></td><td>按查询采样顺序被归因的查询数</td></tr>
+<tr><td><code>max_details</code></td><td>非负整数</td><td><code>20</code></td><td>输出中 <code>samples</code> 条目的总数上限</td></tr>
+</tbody>
+</table>
+</div>
+<p>取值类型错误、<code>max_queries</code> 非正、<code>max_details</code> 为负都会以 <code>INVALID_ARGUMENT</code> 报错，并指明
+出错的字段。</p>
+<h4 id="输出结构"><a class="header" href="#输出结构">输出结构</a></h4>
+<p>归因结果位于分析 JSON 根节点的 <code>missed_recall</code> 键下：</p>
+<pre><code class="language-json">{
+  "missed_recall": {
+    "reference": { "type": "exact", "source": "groundtruth" },
+    "queries_analyzed": 100,
+    "expected_total": 1000,
+    "missed_total": 87,
+    "excluded": { "removed": 12, "filtered_out": 0 },
+    "summary": {
+      "never_reached":           { "count": 51, "ratio": 0.586 },
+      "evicted_from_candidates": { "count": 22, "ratio": 0.253 },
+      "lost_in_reorder":         { "count": 9,  "ratio": 0.103 },
+      "topk_cut":                { "count": 4,  "ratio": 0.046 },
+      "unknown":                 { "count": 1,  "ratio": 0.011 }
+    },
+    "quantization": {
+      "evaluated": false,
+      "contributor_count": 0,
+      "reason": "the index does not keep lossless precise vectors"
+    },
+    "samples": [
+      {
+        "query_index": 3,
+        "label": 42,
+        "cause": "lost_in_reorder",
+        "true_distance": 0.8125,
+        "quantized_distance": 0.814,
+        "visited": true,
+        "visited_at_hop": 2
+      }
+    ]
+  }
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>字段</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>reference.type</code> / <code>reference.source</code></td><td>参照近邻的来源：<code>exact</code> 或 <code>approximate</code>，分别来自 <code>groundtruth</code>、<code>base</code> 或索引内部存储的向量。与 <code>_analysis.reference</code> 一致</td></tr>
+<tr><td><code>queries_analyzed</code></td><td>实际完成归因的查询数</td></tr>
+<tr><td><code>expected_total</code></td><td>被分析的查询所对应的有效参照近邻总数，即这些查询的召回率分母</td></tr>
+<tr><td><code>missed_total</code></td><td>有效参照近邻中未被返回的数量</td></tr>
+<tr><td><code>excluded.removed</code></td><td>参照 id 在索引中不存在或已被删除。不计入未召回</td></tr>
+<tr><td><code>excluded.filtered_out</code></td><td>参照 id 被请求的 filter 过滤。不计入未召回</td></tr>
+<tr><td><code>summary.&lt;cause&gt;.count</code> / <code>.ratio</code></td><td>各原因的未召回数量，以及占 <code>missed_total</code> 的比例。五个原因键始终存在；<code>missed_total</code> 为 <code>0</code> 时 <code>ratio</code> 为 <code>0</code></td></tr>
+<tr><td><code>quantization</code></td><td>量化贡献评估结果，见下文</td></tr>
+<tr><td><code>samples[]</code></td><td>最多 <code>max_details</code> 条未召回明细，包含 <code>query_index</code>、<code>label</code>、<code>cause</code>、<code>true_distance</code>、<code>quantized_distance</code>、<code>visited</code> 与 <code>visited_at_hop</code>。<code>true_distance</code> 取自参考结果；当 <code>reference.type</code> 为 <code>approximate</code> 时只知道量化距离，该字段省略。仅当 <code>quantization.evaluated</code> 为 <code>true</code> 时，每条明细才额外带有 <code>quantization_contributor</code></td></tr>
+</tbody>
+</table>
+</div>
+<h4 id="未召回原因"><a class="header" href="#未召回原因">未召回原因</a></h4>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>原因</th><th>含义</th><th>常见调优动作</th></tr>
+</thead>
+<tbody>
+<tr><td><code>never_reached</code></td><td>底层图检索始终没有访问到该近邻</td><td>调大 <code>ef_search</code>；检查图连通性（<code>connect_components</code>、<code>maximal_component_size</code>、<code>proximity_recall_neighbor</code>）与入口点质量</td></tr>
+<tr><td><code>evicted_from_candidates</code></td><td>该近邻被访问到过，但不在最终候选池中：它被挤出候选池，或因为候选池已满而未被接收</td><td>调大 <code>ef_search</code>，扩大候选池</td></tr>
+<tr><td><code>lost_in_reorder</code></td><td>该近邻在最终候选池中，但重排把它排出了最终结果</td><td>扩大重排候选池（reorder 的候选数量），或在精确阶段使用更精确的编码</td></tr>
+<tr><td><code>topk_cut</code></td><td>该近邻在最终候选池中，且没有执行重排，但检索编码把它排在结果截断线之外</td><td>开启 reorder，或为检索编码使用更精细的量化器</td></tr>
+<tr><td><code>unknown</code></td><td>缺少可解释该次遗漏的证据：reasoning 报告不可用、该检索路径不记录事件，或探测检索没有复现出重放时的候选池</td><td>查看对应的 <code>samples</code> 明细与原始 reasoning 日志</td></tr>
+</tbody>
+</table>
+</div>
+<p>归因依据的是底层检索的<strong>最终候选池</strong>，而不是淘汰标记：检索也可能在未记录淘汰的情况下丢弃候选——
+距离打不过已满候选池的近邻根本不会被接收，重排阶段也会丢弃未能进入其有界堆的候选。因此 analyzer
+会为每个被归因的查询额外执行一次单查询检索：参数、filter 与距离阈值都与重放一致，但关闭 reorder，
+并把返回数量提升到该重放的底层候选池宽度（被分析检索的 <code>max(ef_search, topk)</code>）。关闭 reorder 后，
+这次检索返回的正是被分析检索所使用的重排前候选池：缺失的近邻不在池中即归因为
+<code>evicted_from_candidates</code>，在池中则归因为 <code>lost_in_reorder</code> 或 <code>topk_cut</code>。若重放返回的标签并非
+全部落在该候选池内，该查询的遗漏一律归因为 <code>unknown</code>。对于探测检索无法复现候选池的路径，同样归因为
+<code>unknown</code>：融合 RaBitQ 布局、并行检索、支持重复标签的索引、共轭图、距离阈值、距离提前终止，以及
+MCI、hybrid 与暴力检索路径。</p>
+<p>只有真实存在、未被删除且被请求 filter 接受的参照近邻才可能计入未召回。被删除（<code>removed</code>）与被
+过滤（<code>filtered_out</code>）的目标记录在 <code>excluded</code> 中，不计入 <code>expected_total</code>、<code>missed_total</code>，也不
+计入任何原因桶。<code>excluded</code> 在参照结果被截断到 <code>topk</code> 之前统计，因此各原因桶描述的是检索本来
+应当返回、但实际漏掉的参照近邻。</p>
+<h4 id="量化贡献"><a class="header" href="#量化贡献">量化贡献</a></h4>
+<p><code>quantization</code> 说明量化导致的排序误差能否解释这些未召回：</p>
+<ul>
+<li>仅当召回参照集为 <code>exact</code>，<strong>且</strong>索引把无损的精确向量与检索编码分开保存（例如开启 reorder）时
+才会评估。此时 <code>evaluated</code> 为 <code>true</code>，每条 <code>samples</code> 明细都带有 <code>quantization_contributor</code> 标记。</li>
+<li>否则 <code>evaluated</code> 为 <code>false</code>，<code>contributor_count</code> 为 <code>0</code>，并在 <code>reason</code> 中说明原因，例如参照集为
+approximate，或索引没有保存无损的精确向量。此时 <code>samples</code> 中不出现 <code>quantization_contributor</code>。</li>
+<li>量化<strong>永远不会</strong>作为首要原因上报。五个原因桶始终给出近邻丢失的结构性原因；量化标记只用于标注
+那些排序误差可能同时解释的遗漏。</li>
+<li>不会推断“不可达“。未被访问到的近邻只会被上报为 <code>never_reached</code>，analyzer 不会断言它无法被检索到。</li>
+</ul>
+<h4 id="其他索引的行为"><a class="header" href="#其他索引的行为">其他索引的行为</a></h4>
+<p>未召回归因仅由 <code>HGraph</code> 实现。在其它索引上请求该选项时，会在 <code>_analysis.skipped.missed_recall</code>
+中写入原因 <code>"missed-recall attribution is only implemented for HGraph"</code>，其余指标仍照常计算，不受
+影响。</p>
+<h4 id="从-python-使用indexanalyze"><a class="header" href="#从-python-使用indexanalyze">从 Python 使用（<code>Index.analyze</code>）</a></h4>
+<p><code>pyvsag</code> 把同一选项暴露为 <code>Index.analyze</code> 的 <code>missed_recall</code> 关键字参数，因此不必再把归因写在
+搜索参数的 JSON 里：</p>
+<pre><code class="language-python">report = index.analyze(
+    queries, 10, {"hgraph": {"ef_search": 100}},
+    groundtruth=ground_truth,
+    missed_recall=True,
+)
+print(report["missed_recall"]["summary"])
+</code></pre>
+<ul>
+<li><code>missed_recall=True</code> 以默认值开启归因（<code>max_queries=100</code>、<code>max_details=20</code>）；默认的 <code>None</code>
+（或 <code>False</code>）表示关闭。</li>
+<li>传入字典可限制规模，例如 <code>missed_recall={"max_queries": 50, "max_details": 10}</code>。只接受
+<code>enable</code>、<code>max_queries</code> 与 <code>max_details</code> 三个键：出现未知键抛出 <code>ValueError</code>，取值类型错误抛出
+<code>TypeError</code>，计数越界（<code>max_queries &lt; 1</code>、<code>max_details &lt; 0</code>）抛出 <code>ValueError</code>。</li>
+<li>同时传入 <code>missed_recall</code> 与已经包含 <code>analyze.missed_recall</code> 的 <code>parameters</code> 会抛出
+<code>ValueError</code>。</li>
+<li>结果字典在根节点增加上文所述的 <code>missed_recall</code> 键。</li>
+</ul>
+<p>完整的 Python 诊断能力见 <a href="../guide/pyvsag.html#诊断">pyvsag</a>。</p>
+<h4 id="从命令行使用"><a class="header" href="#从命令行使用">从命令行使用</a></h4>
+<p><code>pyvsag-analyze-index</code> 把同一选项拆成若干命令行参数：</p>
+<pre><code class="language-bash">pyvsag-analyze-index -i index.bin -qp query.bin \
+    --groundtruth_path gt.bin \
+    --missed_recall --missed_recall_max_details 10 --format markdown
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>参数</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--missed_recall</code></td><td>执行归因，并在报告中增加<strong>未召回</strong>一节。需要 <code>--query_path</code>。</td></tr>
+<tr><td><code>--missed_recall_max_queries N</code></td><td>在被分析的查询中最多归因 <code>N</code> 个（正整数，默认 <code>100</code>）。需要 <code>--missed_recall</code>。</td></tr>
+<tr><td><code>--missed_recall_max_details M</code></td><td>报告中最多保留 <code>M</code> 条未召回明细（非负整数，默认 <code>20</code>）。需要 <code>--missed_recall</code>。</td></tr>
+</tbody>
+</table>
+</div>
+<p>中划线写法（<code>--missed-recall</code>、<code>--missed-recall-max-queries</code>、<code>--missed-recall-max-details</code>）
+等价。<code>--max_queries</code> 仍然限制总共分析多少个查询，而 <code>--missed_recall_max_queries</code> 限制这些查询中
+有多少个会做归因——后者才是真正的开销旋钮，因为每个被归因的查询都会额外重放一次单查询检索。</p>
+<h4 id="在诊断报告中"><a class="header" href="#在诊断报告中">在诊断报告中</a></h4>
+<p>只要执行了归因，每种渲染格式（<code>text</code>、<code>json</code>、<code>markdown</code>、<code>html</code>）都会包含<strong>未召回</strong>
+（Missed recall）一节：</p>
+<ul>
+<li>参照集信息——<code>exact</code> 或 <code>approximate</code>，参照集为近似结果时给出警告；</li>
+<li>总量 <code>queries_analyzed</code>、<code>expected_total</code>、<code>missed_total</code>，以及 <code>excluded</code> 中的
+<code>removed</code> / <code>filtered_out</code> 计数；</li>
+<li>按占 <code>missed_total</code> 比例排序的五种未召回原因；</li>
+<li>量化评估结果——是否评估、能解释多少条未召回，未评估时给出原因；</li>
+<li>最多 <code>max_details</code> 条未召回明细表。</li>
+</ul>
+<p>JSON 报告在 <code>missed_recall</code> 键下给出同样的数据。若使用 <code>build_report</code> 手工组装报告，请通过它的
+<code>missed_recall</code> 参数传入该数据块；命令行工具会自动填入。</p>
+<p>健康检查会在某一种原因占主导时追加一条 <code>missed-recall-&lt;cause&gt;</code> finding：该原因占 <code>missed_total</code>
+的比例需达到 <code>missed_recall_dominant_share</code>，且观测到的未召回总数不少于
+<code>missed_recall_min_misses</code>。每条规则的条件与建议见下文「诊断报告」中的规则表。参照集为近似结果
+时严重度下调一档，并在详情中补充说明。</p>
+<p>建议与各原因的含义一致：<code>quantization.evaluated</code> 只有在 HGraph 已保留无损精确副本并开启重排时才
+为 <code>true</code>，因此 <code>evicted_from_candidates</code> 的建议不会要求开启 reorder——只有在分析器标记了量化贡献
+时，才会补充「改用更精细的检索编码」。<code>topk_cut</code> 恰好相反：只有在没有重排阶段时才会被归因，所以
+其建议是加一个精确重排阶段或改用更精细的检索编码；但当 <code>quantization.reason</code> 为
+<code>the search codes are lossless</code> 时，这些未召回是截断线附近的真实近似平局，建议改为提高 <code>topk</code>。</p>
+<h2 id="analyze_index-工具已废弃"><a class="header" href="#analyze_index-工具已废弃"><code>analyze_index</code> 工具（已废弃）</a></h2>
+<blockquote>
+<p><strong>已废弃：</strong> C++ 可执行文件 <code>analyze_index</code> 已废弃，将在后续版本中移除。请改用 pip 安装的
+<code>pyvsag-analyze-index</code> 命令（<code>pip install pyvsag &amp;&amp; pyvsag-analyze-index --help</code>）。
+<code>pyvsag-analyze-index</code> 仅支持 HGraph 索引；在移除之前，其它索引类型仍可使用（已废弃的）C++
+<code>analyze_index</code> 工具。对 HGraph 索引，它读取同样的索引文件、套用同样的分析器，并能额外生成
+诊断报告。本节后续内容仅用于说明旧参数及其迁移方式。</p>
+</blockquote>
 <p><code>analyze_index</code> 是上述分析接口的命令行封装。它从磁盘加载一个已序列化的 VSAG 索引，
 打印元数据与 <code>GetStats()</code> 结果，并可选地针对查询文件运行 <code>AnalyzeIndexBySearch</code>。</p>
+<h3 id="迁移到-pyvsag-analyze-index"><a class="header" href="#迁移到-pyvsag-analyze-index">迁移到 <code>pyvsag-analyze-index</code></a></h3>
+<p>pip CLI 仅支持 HGraph 索引；在移除之前，其它索引类型仍可使用（已废弃的）C++ 工具。对 HGraph
+索引，pip CLI 接受与 C++ 工具相同的选项名，因此绝大多数命令只需替换可执行文件：</p>
+<pre><code class="language-bash"># 旧写法
+./build-release/tools/analyze_index/analyze_index \
+    --index_path my_index.hgraph --query_path q.bin --topk 50
+
+# 新写法
+pyvsag-analyze-index -i my_index.hgraph --query_path q.bin --topk 50 --format json
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th><code>analyze_index</code></th><th><code>pyvsag-analyze-index</code></th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--index_path</code> / <code>-i</code></td><td><code>--index_path</code> / <code>-i</code></td><td>含义相同；pip CLI 还接受所有下划线选项的中划线写法。</td></tr>
+<tr><td><code>--build_parameter</code> / <code>-bp</code></td><td><code>--build_parameter</code> / <code>-bp</code></td><td>含义相同；仅当文件 footer 未记录足够元信息时才需要提供。</td></tr>
+<tr><td><code>--query_path</code> / <code>-qp</code></td><td><code>--query_path</code> / <code>-qp</code></td><td>含义相同；不提供时只做静态分析。</td></tr>
+<tr><td><code>--query_data_type</code></td><td><code>--query_data_type</code></td><td>pip CLI 支持 <code>auto</code>、<code>dense</code>、<code>npy</code>、<code>fvecs</code>、<code>bvecs</code>、<code>ivecs</code>，并默认自动识别布局（<code>auto</code>）。C++ 的 <code>sparse</code> 取值没有对应项：pip CLI 只读取稠密查询数据集。</td></tr>
+<tr><td><code>--base_path</code></td><td><code>--base_path</code></td><td>查询分析的底库数据集（用于生成真值）；需要 <code>--query_path</code>，否则会被忽略并在 stderr 给出警告。</td></tr>
+<tr><td><code>--groundtruth_path</code></td><td><code>--groundtruth_path</code></td><td>含义相同；pip CLI 会随 <code>--max_queries</code> 一起截断。</td></tr>
+<tr><td><code>--save_groundtruth_path</code></td><td><code>--save_groundtruth_path</code></td><td>含义相同。</td></tr>
+<tr><td><code>--search_parameter</code> / <code>-sp</code></td><td><code>--search_parameter</code> / <code>-sp</code></td><td>含义相同。</td></tr>
+<tr><td><code>--topk</code> / <code>-k</code></td><td><code>--topk</code> / <code>-k</code></td><td>两者默认值均为 <code>100</code>。</td></tr>
+<tr><td>—</td><td><code>--max_queries</code></td><td>pip CLI 新增：仅分析前 N 个查询。</td></tr>
+<tr><td>—</td><td><code>--format</code>、<code>--output</code>、<code>--quiet</code></td><td>pip CLI 新增：报告格式（默认 <code>json</code>，另有 <code>text</code>、<code>markdown</code>、<code>html</code>）、报告写入文件、关闭原生日志。</td></tr>
+</tbody>
+</table>
+</div>
+<p>C++ 工具会向标准输出打印日志行，其中包含索引元数据、<code>GetStats()</code> JSON，以及在提供 <code>--query_path</code> 时的
+<code>Search Analyze: { ... }</code> JSON。<code>pyvsag-analyze-index</code> 改为输出一份结构化报告：使用 <code>--format json</code>
+（默认值），即可从其 <code>stats</code> 与 <code>analysis</code> 字段读取 <code>GetStats()</code> 与 <code>AnalyzeIndexBySearch</code>
+产生的原始 JSON。</p>
 <h3 id="构建"><a class="header" href="#构建">构建</a></h3>
 <p><code>tools/</code> 默认不会编译，需要显式开启：</p>
 <pre><code class="language-bash"># 通过项目 Makefile
@@ -538,9 +928,9 @@ cmake --build build-release -j
 </thead>
 <tbody>
 <tr><td><code>--index_path</code></td><td><code>-i</code></td><td><strong>是</strong></td><td>待分析的 VSAG 索引文件路径。</td></tr>
-<tr><td><code>--build_parameter</code></td><td><code>-bp</code></td><td>否</td><td>加载索引时使用的构建参数（JSON）。默认使用索引文件内嵌的原始参数。</td></tr>
+<tr><td><code>--build_parameter</code></td><td><code>-bp</code></td><td>否</td><td>覆盖索引文件中内嵌信息的构建参数（JSON）。仅当文件 footer 未记录足够信息、无法重新打开时才有必要提供。</td></tr>
 <tr><td><code>--query_path</code></td><td><code>-qp</code></td><td>否</td><td>查询向量数据集的文件路径，不是 Pyramid hierarchy 路径元数据。如果未提供，则只进行静态分析。</td></tr>
-<tr><td><code>--query_data_type</code></td><td></td><td>否</td><td>查询数据类型：<code>auto</code>、<code>dense</code> 或 <code>sparse</code>。<code>auto</code> 会对 SINDI 使用 sparse 加载。</td></tr>
+<tr><td><code>--query_data_type</code></td><td></td><td>否</td><td>查询数据类型：<code>auto</code>、<code>dense</code> 或 <code>sparse</code>。<code>auto</code> 会对 SINDI、SINDI_V2 以及以 <code>dtype: sparse</code> 构建的索引使用 sparse 加载。目前尚不支持对 float16/bfloat16 取值的 SINDI/SINDI_V2 索引做查询分析，工具会直接报错，而不是给出错误的分数。</td></tr>
 <tr><td><code>--base_path</code></td><td></td><td>否</td><td>SINDI 分析可选的 sparse CSR 原始 base 数据集路径。</td></tr>
 <tr><td><code>--groundtruth_path</code></td><td></td><td>否</td><td>SINDI 可选的 <code>.dev.gt</code> 真值集路径；提供后直接复用。</td></tr>
 <tr><td><code>--save_groundtruth_path</code></td><td></td><td>否</td><td>SINDI 自动生成真值集时的可选保存路径。</td></tr>
@@ -568,14 +958,161 @@ hierarchy 的根节点为 <code>NO_INDEX</code> 时运行动态分析。通过 <
 <p>输出索引名、维度、数据类型、距离度量、构建参数，以及 <code>GetStats()</code> 的 JSON。</p>
 <p><strong>2. 静态 + 动态分析</strong></p>
 <pre><code class="language-bash">./build-release/tools/analyze_index/analyze_index \
-    --index_path /path/to/my_index.ivf \
+    --index_path /path/to/my_index.hgraph \
     --query_path /path/to/queries.bin \
-    --search_parameter '{"ivf":{"scan_buckets_count":16}}' \
+    --search_parameter '{"hgraph":{"ef_search":128}}' \
     --topk 50
 </code></pre>
 <p>除静态信息外，还会额外打印由 <code>AnalyzeIndexBySearch</code> 产出的 <code>Search Analyze: { ... }</code> JSON 块。</p>
-<p>当序列化索引只内嵌 <code>index_param</code> 时，<code>analyze_index</code> 也可以在不提供 <code>--build_parameter</code> 的情况下
-加载；缺失的 metadata 字段会尽可能使用 analyzer 默认值补齐。</p>
+<p>本版本写出的索引文件会记录重新打开索引所需的全部 metadata——维度、度量方式、数据类型（包括稀疏
+索引的 float32/float16/bfloat16 取值）、extra_info 大小以及索引参数，因此 <code>analyze_index</code> 可以在
+<strong>不提供</strong> <code>--build_parameter</code> 的情况下重新打开 HGraph、IVF、Pyramid、SINDI、SINDI_V2 与
+BruteForce/WARP 文件。工具会使用文件中保存的参数形式（索引内部参数）重建索引，因此不再需要额外的
+覆盖参数。原本存放在内存之外的存储（例如带文件路径的 <code>buffer_io</code> 或 <code>mmap_io</code>）会在内存中重新打开，
+因此工具不会打开或覆盖写出该索引的进程所使用的后端文件。</p>
+<p>metadata 不完整的文件在没有提供 <code>--build_parameter</code> 时会被拒绝加载，因为猜测可能静默加载出错误的
+数据。这包括：由更早版本写出、footer 只内嵌 <code>index_param</code>（不记录维度、度量方式、数据类型或
+extra-info 宽度）的文件；在记录数据类型之前写出的 SINDI/SINDI_V2 文件（其取值可能是
+float16/bfloat16）；以及带 extra info 的 SINDI 文件（SINDI 不序列化 extra-info 数据块）。此时请传入
+创建该索引时使用的构建参数，工具会像以前一样通过 <code>--build_parameter</code> 加载。</p>
+<p>加载时还会打印写入该文件的 VSAG 版本（<code>index vsag version</code>），该值来自 footer 中的 <code>_version</code>
+记录；由更早版本写入的文件不包含该记录，此时打印 <code>unknown</code>。</p>
+<h2 id="诊断报告pyvsaganalyze"><a class="header" href="#诊断报告pyvsaganalyze">诊断报告（<code>pyvsag.analyze</code>）</a></h2>
+<p>上述分析接口返回的是原始 JSON。<code>pyvsag.analyze</code> 把这份 JSON 整理成一份自包含、可直接评审的
+诊断报告：归一化后的 <code>_analysis</code> 摘要、原始输入，以及由固定规则集产生的诊断结论（finding）。
+规则集通过 <code>RULES_VERSION</code>（可从 <code>pyvsag.analyze</code> 导入）进行版本管理，目前为
+<code>RULES_VERSION = 2</code>；每当新增、删除规则，调整规则适用的索引类型，或修改某个默认阈值时，
+都需要递增该版本号。</p>
+<h3 id="构建与渲染报告"><a class="header" href="#构建与渲染报告">构建与渲染报告</a></h3>
+<pre><code class="language-python">from pyvsag.analyze import build_report, render_report
+
+stats = open("stats.json").read()             # Index::GetStats() 输出的 JSON（字符串或 dict）
+analysis = open("analysis.json").read()       # 可选：Index::AnalyzeIndexBySearch() 输出的 JSON
+report = build_report(
+    stats=stats,
+    analysis=analysis,                        # 可选
+    index={"index_name": "hgraph", "dim": 128},  # 可选的索引描述信息
+    missed_recall=None,                       # 可选的 missed-recall 数据块
+    thresholds=None,                          # 可选的规则阈值，见下文
+)
+
+print(render_report(report, "text"))          # text | markdown | html | json
+</code></pre>
+<ul>
+<li><code>stats</code> 与 <code>analysis</code> 分别是 <code>Index::GetStats()</code> 与 <code>Index::AnalyzeIndexBySearch</code> 返回的字典
+（或 JSON 字符串）。统计字典内嵌的 <code>_analysis</code> 块会先被采用，再由分析字典的 <code>_analysis</code> 覆盖，
+因此仅传入 <code>build_report(stats=stats)</code> 时，索引专属规则同样会生效。</li>
+<li><code>index</code> 用于补充摘要行（索引名、维度、数据类型、距离度量、元素数量、VSAG 版本），并且在
+没有任何 <code>_analysis.index_type</code> 时作为索引类型的最后兜底来源。</li>
+<li><code>missed_recall</code> 是描述漏召邻居的可选数据块。报告的参考类型优先取其 <code>reference.type</code>，其次取
+分析器记录的 <code>_analysis.reference</code>（<code>exact</code>、<code>approximate</code> 或 <code>none</code>），并决定
+<code>approximate-reference</code> 规则是否触发；该数据块会被渲染为每种格式中的<strong>未召回</strong>
+（Missed recall）一节，详见上文「未召回归因」。</li>
+<li><code>stats</code>、<code>analysis</code>、<code>missed_recall</code> 与 <code>index</code> 也可以是 JSON 文本；不是 JSON 对象的文本会抛出
+<code>ValueError</code>。</li>
+<li><code>render_report(report, fmt)</code> 支持四种格式名：</li>
+</ul>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>格式</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>text</code></td><td>面向终端与日志的纯 ASCII 报告，换行宽度不超过 96 个字符。</td></tr>
+<tr><td><code>markdown</code></td><td>Markdown 表格，适合 PR 评论与 wiki 页面。</td></tr>
+<tr><td><code>html</code></td><td>内联 CSS 的单文件 HTML 文档，不依赖任何外部资源。</td></tr>
+<tr><td><code>json</code></td><td><code>Report.to_dict()</code> 的结构化 JSON 表示。</td></tr>
+</tbody>
+</table>
+</div>
+<p>渲染结果是确定性的：不读取系统时间、不使用随机顺序、不输出绝对路径，因此同一输入两次渲染
+的结果逐字节一致。除 <code>render_report</code> 外，模块还提供 <code>Report.to_dict()</code> / <code>Report.from_dict()</code>
+（JSON 往返）、<code>report.findings</code>、<code>report.sorted_findings()</code>（先按严重度、再按 code 排序）以及
+<code>report.summary_counts()</code>。</p>
+<h3 id="规则"><a class="header" href="#规则">规则</a></h3>
+<p>所有检查都注册在规则集 <code>pyvsag.analyze.rules.RULES</code> 中。规则是防御式的：指标缺失、非数值或
+非有限值时，规则只是不触发，绝不会抛出异常。规则面向 HGraph 索引：索引专属规则只适用于
+<code>hgraph</code>，通用规则读取 HGraph 输出的指标字段。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Code</th><th>适用索引</th><th>检查内容</th><th>读取的统计字段</th><th>默认阈值</th><th>严重度</th><th>建议摘要</th></tr>
+</thead>
+<tbody>
+<tr><td><code>empty-index</code></td><td>全部</td><td>索引中没有任何可度量的元素，无法评估任何指标</td><td><code>total_count</code>；缺失时，存在任一已知指标字段或搜索分析中的数值指标，即视为非空</td><td>—</td><td>info</td><td>先构建索引，再进行诊断。</td></tr>
+<tr><td><code>hgraph-components</code></td><td><code>hgraph</code></td><td>近邻图被拆分为多个连通分量，或最大分量未覆盖全部可达槽位</td><td><code>connect_components</code>、<code>maximal_component_size</code>、<code>total_count</code>、<code>deleted_count</code>、<code>duplicate_ratio</code></td><td><code>min_max_component_ratio</code> = 0.99</td><td>warning</td><td>重建索引，或提高 <code>max_degree</code> 以保持图连通。</td></tr>
+<tr><td><code>isolated-nodes</code></td><td><code>hgraph</code></td><td>出度为 0 的节点过多</td><td><code>out_degree_distribution</code>、<code>total_count</code></td><td><code>isolated_degree_ratio_warning</code> = 0.05</td><td>warning</td><td>重建索引，并检查图度数与数据插入顺序。</td></tr>
+<tr><td><code>low-average-degree</code></td><td><code>hgraph</code></td><td>节点平均度过低</td><td><code>average_degree</code></td><td><code>average_degree_warning</code> = 4.0</td><td>warning</td><td>提高 <code>max_degree</code>（或 <code>base_degree</code>）后重建。</td></tr>
+<tr><td><code>low-recall-base</code></td><td>全部</td><td>基于 base 数据测得的召回率过低</td><td><code>recall_base</code>（stats）</td><td><code>low_recall_warning</code> = 0.90，<code>low_recall_critical</code> = 0.70</td><td>低于 0.70 为 critical，否则至多 0.90 为 warning</td><td>提高 <code>ef_search</code> 或图度数，并检查索引的量化参数。</td></tr>
+<tr><td><code>low-recall-query</code></td><td>全部</td><td>基于查询样本测得的召回率过低</td><td><code>recall_query</code>（stats 或 analysis）</td><td><code>low_recall_warning</code> = 0.90</td><td>warning</td><td>提高 <code>ef_search</code>，或增加参与分析的查询数量。</td></tr>
+<tr><td><code>quantization-bias</code></td><td>全部</td><td>量化距离相对精确距离的偏移过大</td><td><code>quantization_bias_ratio</code>（stats）、<code>quantization_bias_ratio_query</code>（analysis）</td><td><code>quantization_bias_warning</code> = 0.10</td><td>warning</td><td>开启 reorder，或改用更精细的量化（如 <code>sq8</code>/<code>fp32</code>）。</td></tr>
+<tr><td><code>quantization-inversion</code></td><td>全部</td><td>量化导致邻居对的排序反转</td><td><code>quantization_inversion_count_rate</code>（stats）、<code>quantization_inversion_count_rate_query</code>（analysis）</td><td><code>quantization_inversion_warning</code> = 0.05</td><td>warning</td><td>开启 reorder，或改用更精细的量化。</td></tr>
+<tr><td><code>deleted-ratio</code></td><td>全部</td><td>索引中残留的已删除槽位过多</td><td><code>deleted_count</code>、<code>total_count</code>（缺少 <code>total_count</code> 时不触发）</td><td><code>deleted_ratio_warning</code> = 0.20</td><td>warning</td><td>重建索引或执行压缩（compaction）。</td></tr>
+<tr><td><code>duplicate-ratio</code></td><td><code>hgraph</code></td><td>重复向量过多</td><td><code>duplicate_ratio</code></td><td><code>duplicate_ratio_info</code> = 0.10</td><td>info</td><td>若重复并非有意为之，请对 base 数据去重。</td></tr>
+<tr><td><code>skipped-analysis:&lt;key&gt;</code></td><td>全部</td><td><code>_analysis.skipped</code> 中每一项对应一条结论</td><td><code>_analysis.skipped</code></td><td>—</td><td>info</td><td>补全 <code>&lt;key&gt;</code> 所需的输入后重新运行分析。</td></tr>
+<tr><td><code>approximate-reference</code></td><td>全部</td><td>召回率是对近似参考结果而非精确真值测得的</td><td><code>missed_recall.reference.type</code>，否则取 <code>_analysis.reference</code></td><td>—</td><td>info</td><td>提供基于暴力检索的真值集。</td></tr>
+<tr><td><code>missed-recall-never-reached</code></td><td><code>hgraph</code></td><td>绝大多数未召回的参照近邻在图检索中从未被访问到</td><td><code>missed_recall.summary.never_reached</code>、<code>missed_recall.missed_total</code></td><td><code>missed_recall_dominant_share</code> = 0.30，<code>missed_recall_min_misses</code> = 10</td><td>warning</td><td>提高 <code>ef_search</code>；检查图连通性与入口点，或用更大的 <code>max_degree</code> 重建索引。</td></tr>
+<tr><td><code>missed-recall-evicted-from-candidates</code></td><td><code>hgraph</code></td><td>绝大多数未召回近邻被访问过，但未被 <code>ef_search</code> 规模的候选池保留</td><td><code>missed_recall.summary.evicted_from_candidates</code>、<code>missed_recall.missed_total</code></td><td><code>missed_recall_dominant_share</code> = 0.30，<code>missed_recall_min_misses</code> = 10</td><td>warning</td><td>提高 <code>ef_search</code>；量化确有贡献时改用更精细的检索编码（<code>sq8</code>，或以 <code>fp32</code> 作为 <code>base_quantization_type</code>）——不要建议开启 reorder，该模式本就已开启重排。</td></tr>
+<tr><td><code>missed-recall-lost-in-reorder</code></td><td><code>hgraph</code></td><td>绝大多数未召回近邻进入了重排阶段，但被排出了 top-k</td><td><code>missed_recall.summary.lost_in_reorder</code>、<code>missed_recall.missed_total</code></td><td><code>missed_recall_dominant_share</code> = 0.30，<code>missed_recall_min_misses</code> = 10</td><td>warning</td><td>扩大重排候选池（提高重排候选数或 <code>ef_search</code>），或使用更精确的重排编码（以 <code>fp32</code> 作为 <code>precise_quantization_type</code>）。</td></tr>
+<tr><td><code>missed-recall-topk-cut</code></td><td><code>hgraph</code></td><td>绝大多数未召回近邻进入了候选池，但按检索距离只排在 top-k 之外，且没有重排阶段重新排序</td><td><code>missed_recall.summary.topk_cut</code>、<code>missed_recall.missed_total</code></td><td><code>missed_recall_dominant_share</code> = 0.30，<code>missed_recall_min_misses</code> = 10</td><td>warning</td><td>开启精确重排（<code>use_reorder</code> 配更精细的 <code>precise_quantization_type</code>）或改用更精细的检索编码；当 <code>quantization.reason</code> 为 <code>the search codes are lossless</code> 时，这些未召回是真实的近似平局，建议提高 <code>topk</code>。</td></tr>
+<tr><td><code>missed-recall-unknown</code></td><td><code>hgraph</code></td><td>绝大多数未召回近邻没有记录到可解释的证据</td><td><code>missed_recall.summary.unknown</code>、<code>missed_recall.missed_total</code></td><td><code>missed_recall_dominant_share</code> = 0.30，<code>missed_recall_min_misses</code> = 10</td><td>info</td><td>查看对应的 <code>missed_recall.samples</code>；部分检索路径无法完整归因。</td></tr>
+</tbody>
+</table>
+</div>
+<p>说明：</p>
+<ul>
+<li><code>low-recall-base</code> 在规则集中声明为 <code>critical</code>；当
+<code>low_recall_critical &lt;= recall_base &lt; low_recall_warning</code> 时实际以 <code>warning</code> 上报。</li>
+<li><code>全部</code> 表示所有会输出对应字段的索引类型；若某个索引不输出规则所读取的字段，该规则对它保持静默。
+规则面向 HGraph 索引，即 pyvsag 诊断工具唯一支持的索引类型。</li>
+<li>分析器放入 <code>_analysis.skipped</code> 的步骤会以“未评估”（not evaluated）的形式呈现：text、Markdown
+与 HTML 渲染器都会把它们列在标题为 <strong>Not evaluated</strong> 的区块中（渲染器输出的标题统一为英文），
+同时每条都会产生一条 <code>skipped-analysis:&lt;key&gt;</code> 的 <code>info</code> 结论。报告不会臆测分析器已明确跳过的
+指标。</li>
+<li><code>missed-recall-*</code> 规则读取的是 <code>missed_recall</code> 数据块而不是统计字段。某种原因占 <code>missed_total</code>
+的比例达到 <code>missed_recall_dominant_share</code>，且观测到的未召回总数不少于
+<code>missed_recall_min_misses</code> 时，才会为该原因产生一条结论，因此样本过小时保持静默。参照集为
+<code>approximate</code> 时严重度下调一档（<code>warning</code> → <code>info</code>），并在详情中说明这些比例是相对近似参考
+结果计算的。</li>
+<li><code>missed-recall-evicted-from-candidates</code> 只有在 <code>missed_recall.quantization.evaluated</code> 为
+<code>true</code> 且 <code>contributor_count</code> 大于 0 时才补充「改用更精细的检索编码」；它不会建议开启 reorder，
+因为该已评估模式本就已开启重排。<code>missed-recall-topk-cut</code> 没有量化贡献分支（两者不可能同时
+出现）：其建议是加一个精确重排阶段；当 <code>quantization.reason</code> 为
+<code>the search codes are lossless</code> 时，则建议提高 <code>topk</code>，因为这些未召回是截断线附近的真实近似平局。</li>
+</ul>
+<h3 id="阈值"><a class="header" href="#阈值">阈值</a></h3>
+<p><code>build_report(thresholds=...)</code> 既接受“阈值名 -&gt; 取值”的映射，也接受已经构造好的 <code>Thresholds</code>
+实例；映射可以只覆盖部分阈值名。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>阈值</th><th>默认值</th><th>使用该阈值的规则</th></tr>
+</thead>
+<tbody>
+<tr><td><code>low_recall_warning</code></td><td>0.90</td><td><code>low-recall-base</code>、<code>low-recall-query</code></td></tr>
+<tr><td><code>low_recall_critical</code></td><td>0.70</td><td><code>low-recall-base</code>（切换严重度）</td></tr>
+<tr><td><code>quantization_bias_warning</code></td><td>0.10</td><td><code>quantization-bias</code></td></tr>
+<tr><td><code>quantization_inversion_warning</code></td><td>0.05</td><td><code>quantization-inversion</code></td></tr>
+<tr><td><code>deleted_ratio_warning</code></td><td>0.20</td><td><code>deleted-ratio</code></td></tr>
+<tr><td><code>duplicate_ratio_info</code></td><td>0.10</td><td><code>duplicate-ratio</code></td></tr>
+<tr><td><code>average_degree_warning</code></td><td>4.0</td><td><code>low-average-degree</code></td></tr>
+<tr><td><code>isolated_degree_ratio_warning</code></td><td>0.05</td><td><code>isolated-nodes</code></td></tr>
+<tr><td><code>min_max_component_ratio</code></td><td>0.99</td><td><code>hgraph-components</code></td></tr>
+<tr><td><code>missed_recall_dominant_share</code></td><td>0.30</td><td><code>missed-recall-*</code></td></tr>
+<tr><td><code>missed_recall_min_misses</code></td><td>10</td><td><code>missed-recall-*</code></td></tr>
+</tbody>
+</table>
+</div>
+<pre><code class="language-python">from pyvsag.analyze import Thresholds, build_report, render_report
+
+report = build_report(stats=stats, thresholds={"low_recall_warning": 0.95})
+# 等价写法，其余阈值保持默认：
+report = build_report(stats=stats, thresholds=Thresholds(low_recall_warning=0.95))
+
+print(render_report(report, "json"))
+</code></pre>
+<p>阈值名拼写错误会抛出 <code>ValueError</code> 并列出所有合法名称；取值非数值或非有限值会抛出
+<code>TypeError</code> / <code>ValueError</code>，因此拼写错误不会静默退回默认值。</p>
 <h2 id="典型使用场景"><a class="header" href="#典型使用场景">典型使用场景</a></h2>
 <ul>
 <li><strong>召回率回归排查</strong>：根据指标定位问题来源——是量化质量（<code>quantization_*</code>）、图结构
@@ -592,6 +1129,7 @@ hierarchy 的根节点为 <code>NO_INDEX</code> 时运行动态分析。通过 <
 <li>接口：<code>include/vsag/index.h</code> 中的 <code>Index::AnalyzeIndexBySearch</code></li>
 <li>实现：<code>src/analyzer/{analyzer,hgraph_analyzer,pyramid_analyzer}.h</code></li>
 <li>工具源码：<code>tools/analyze_index/</code></li>
+<li>Python 报告工具：<code>python/pyvsag/analyze/</code>（<code>report.py</code>、<code>rules.py</code>、<code>render.py</code>）</li>
 <li>本地工具入口：<code>tools/analyze_index/README_zh.md</code></li>
 </ul>
 
