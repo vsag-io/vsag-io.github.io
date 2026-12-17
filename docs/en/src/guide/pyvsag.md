@@ -153,7 +153,7 @@ for rid, rdist in zip(result_ids, result_dists):
     print(f"{rid}: {rdist}")
 ```
 
-For the available index types and parameters, see [Create an Index](create_index.md) and
+For the available index types and parameters, see [5-Minute Quickstart](quickstart.md) and
 [Index Parameters](../resources/index_parameters.md). Complete programs live in
 [`examples/python/`](https://github.com/antgroup/vsag/tree/main/examples/python); start with
 `103_index_hgraph.py`.
@@ -239,11 +239,27 @@ diagnosis features of `supports` and the command line) supports HGraph indexes o
 | `Index.from_file(path, build_parameter=None)` | `Index` | Reopens a saved HGraph index file; the name, dtype and dimension come from the file. Loading another index type raises `RuntimeError` with a message naming the type. |
 | `pyvsag.analyze.inspect_file(path)` | `dict` | Reads the file metadata (`index_name`, `dim`, `data_type`, `metric_type`, `build_params`, ...) without rebuilding the index. |
 
-The same diagnosis pipeline is available from the command line. The wheel installs
-`pyvsag-analyze-index` (also `python -m pyvsag.analyze`), which loads a saved HGraph index file,
-optionally analyzes queries, and prints the report as JSON, text, Markdown or HTML — see
-[Command line (pip)](../resources/analyze_index.md#command-line-pip) and
+The same diagnosis pipeline is available from the command line. The wheel installs the `pyvsag`
+command; `pyvsag analyze` loads a saved HGraph index file, optionally analyzes queries, and prints
+the report as JSON, text, Markdown or HTML (on a terminal the default format is text, otherwise
+JSON, or inferred from `-o`):
+
+```bash
+pyvsag analyze hgraph.index -q query.bin -b base.bin --ef 300
+```
+
+The legacy `pyvsag-analyze-index` command (also `python -m pyvsag.analyze`) keeps the original
+defaults. See [Command line (pip)](../resources/analyze_index.md#command-line-pip) and
 [Index Analysis](../resources/analyze_index.md).
+
+Diagnosis reports are written in English by default and can be rendered in Chinese: pass
+`lang="zh"` to `pyvsag.analyze.build_report` (the default is `lang="en"`), or `--lang zh` to the
+command line, with `VSAG_REPORT_LANG=zh` as the fallback when the flag is omitted. The renderer
+labels and the finding titles, details and recommendations are translated; finding codes, metric
+names, statistics keys, missed-recall cause names, parameter names and severity tokens stay in
+English in every language. The language is fixed when the report is built:
+`pyvsag.analyze.render_report(report, fmt, lang=...)` raises `ValueError` when `lang` differs
+from `report.lang` — rebuild the report with `build_report(..., lang=...)` instead.
 
 Every statistics and analysis document carries an `_analysis` object:
 
