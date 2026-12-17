@@ -134,7 +134,7 @@ for rid, rdist in zip(result_ids, result_dists):
     print(f"{rid}: {rdist}")
 ```
 
-可用的索引类型和参数请参考 [创建索引](create_index.md) 和 [索引参数](../resources/index_parameters.md)。完整示例位于仓库的
+可用的索引类型和参数请参考 [5 分钟快速上手](quickstart.md) 和 [索引参数](../resources/index_parameters.md)。完整示例位于仓库的
 [`examples/python/`](https://github.com/antgroup/vsag/tree/main/examples/python) 目录，建议从
 `103_index_hgraph.py` 开始。
 
@@ -212,10 +212,23 @@ new_index.load("index.bin")
 | `Index.from_file(path, build_parameter=None)` | `Index` | 重新打开已保存的 HGraph 索引文件，名称、数据类型与维度取自文件。加载其他类型的索引会抛出 `RuntimeError`，错误信息中指明索引类型。 |
 | `pyvsag.analyze.inspect_file(path)` | `dict` | 在不重建索引的情况下读取文件元信息（`index_name`、`dim`、`data_type`、`metric_type`、`build_params` 等）。 |
 
-同一条诊断流水线也可以从命令行使用：安装 wheel 后会提供 `pyvsag-analyze-index`
-（也可 `python -m pyvsag.analyze`），它加载已保存的 HGraph 索引文件、可选地做查询分析，并以 JSON、文本、
-Markdown 或 HTML 输出报告。详见[索引分析](../resources/analyze_index.md)文档中的
-「命令行（pip）」一节。
+同一条诊断流水线也可以从命令行使用：安装 wheel 后会提供 `pyvsag` 命令；`pyvsag analyze`
+加载已保存的 HGraph 索引文件、可选地做查询分析，并以 JSON、文本、Markdown 或 HTML 输出报告
+（标准输出是终端时默认 `text`，否则默认 JSON，也可由 `-o` 扩展名推断）：
+
+```bash
+pyvsag analyze hgraph.index -q query.bin -b base.bin --ef 300
+```
+
+旧命令 `pyvsag-analyze-index`（也可 `python -m pyvsag.analyze`）仍保持原有默认值。详见
+[索引分析](../resources/analyze_index.md)文档中的「命令行（pip）」一节。
+
+诊断报告默认以英文输出，也可以渲染为中文：调用 `pyvsag.analyze.build_report` 时传入
+`lang="zh"`（默认 `lang="en"`），或在命令行使用 `--lang zh`，未指定该选项时回退到环境变量
+`VSAG_REPORT_LANG=zh`。渲染器的固定标签以及结论的标题、详情与建议会被翻译；结论 code、指标名、
+统计字段名、未召回原因名、参数名与严重度标记在任何语言下都保持英文。语言在构建报告时即已确定：
+`pyvsag.analyze.render_report(report, fmt, lang=...)` 中的 `lang` 与 `report.lang` 不一致时会抛出
+`ValueError`，应改用 `build_report(..., lang=...)` 重新构建报告。
 
 每个统计或分析结果都带有 `_analysis` 对象：
 
