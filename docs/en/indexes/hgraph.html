@@ -165,10 +165,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-2e6a753e.js";
+            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-00662e8e.js"></script>
+        <script src="../toc-a10f28cc.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,804 +304,388 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="hgraph"><a class="header" href="#hgraph">HGraph</a></h1>
-<p>HGraph is VSAG’s flagship <strong>graph-based</strong> index. It builds a hierarchical proximity graph
-and offers a rich set of quantization options, a unified
-build-parameter schema (<code>index_param</code>), and first-class support for reordering,
-incremental updates, deletion, and ELP-based runtime tuning.</p>
-<p>For most dense-vector workloads (text / image / multimodal embeddings, 64–4096 dims,
-from a few thousand up to hundreds of millions of points), HGraph is the recommended
-default.</p>
+                        <!-- vsag-doc
+tier: 1
+category: index
+status: recommended
+languages: cpp, python
+-->
+<h1 id="hgraph"><a class="header" href="#hgraph">HGraph</a></h1>
+<p>HGraph is VSAG’s default hierarchical proximity-graph index for dense vector similarity search. It pairs layered graph navigation with configurable vector quantization, optional high-precision reranking, and incremental updates.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Capability</th><th>Value</th></tr>
+</thead>
+<tbody>
+<tr><td>Factory name</td><td><code>"hgraph"</code></td></tr>
+<tr><td>Tier / Status</td><td>Tier 1 — Recommended default</td></tr>
+<tr><td>Supported <code>dtype</code></td><td><code>float32</code>, <code>float16</code>, <code>bfloat16</code>, <code>int8</code></td></tr>
+<tr><td>Supported <code>metric_type</code></td><td><code>l2</code>, <code>ip</code>, <code>cosine</code></td></tr>
+<tr><td>Base quantizers</td><td><code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8</code>, <code>sq4</code>, <code>sq8_uniform</code>, <code>sq4_uniform</code>, <code>sq8_local</code>, <code>sq4_local</code>, <code>pq</code>, <code>pqfs</code>, <code>rabitq</code>, <code>saq</code>, <code>tq</code></td></tr>
+<tr><td>Operations</td><td><code>Build</code>, <code>Train</code>, <code>Add</code>, <code>UpdateId</code>, <code>UpdateVector</code>, <code>UpdateExtraInfo</code>, <code>UpdateAttribute</code>, <code>Remove</code>, <code>Merge</code>, <code>KnnSearch</code>, <code>RangeSearch</code>, <code>Tune</code></td></tr>
+<tr><td>Persistence</td><td><code>SerializeStreaming</code> / <code>Index::Load</code> (except with <code>use_mci: true</code> or <code>pipnn_incremental_add: true</code>) and <code>Serialize</code> / <code>Deserialize</code></td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="when-to-choose"><a class="header" href="#when-to-choose">When to choose</a></h2>
 <ul>
-<li>Source: <code>src/algorithm/hgraph.{h,cpp}</code></li>
-<li>Example: <a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/103_index_hgraph.cpp"><code>examples/cpp/103_index_hgraph.cpp</code></a></li>
+<li><strong>Choose HGraph</strong> for dense single-vector collections (typically 64–4096 dimensions, thousands to hundreds of millions of vectors) that need low latency, high recall, memory compression with optional reranking, or online <code>Add</code> and <code>Remove</code> updates.</li>
+<li><strong>Choose <a href="lazy_hgraph.html">LazyHGraph</a></strong> for tiny <code>float32</code> collections that start with exact flat scans and convert to HGraph only after crossing a size threshold.</li>
+<li><strong>Choose <a href="ivf.html">IVF</a></strong> for coarse-partitioned batch scans or SSD-bound workloads where queries inspect fixed buckets instead of random graph hops.</li>
+<li><strong>Choose <a href="sindi_v2.html">SINDI_V2</a></strong> for sparse term-weight vectors, <strong><a href="simq.html">SIMQ</a></strong> for multi-vector token sets scored with MaxSim, or <strong><a href="pyramid.html">Pyramid</a></strong> when queries scope by <code>/</code> hierarchical path prefixes.</li>
 </ul>
-<h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
-<ol>
-<li><strong>Graph construction.</strong> Vectors are organised in a layered proximity graph; upper
-layers act as navigation aids, the bottom layer connects every data point to its
-nearest neighbours within a <code>max_degree</code> budget. The construction algorithm can be
-NSW-style insertion (<code>graph_type: "nsw"</code>, the default), ODescent
-(<code>graph_type: "odescent"</code>), or PiPNN (<code>graph_type: "pipnn"</code>).</li>
-<li><strong>Quantization.</strong> The base storage is compressed with a configurable quantizer
-(<code>base_quantization_type</code> — <code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8</code>, <code>sq8_local</code>, <code>sq4_local</code>, <code>sq4</code>, <code>sq8_uniform</code>, <code>sq4_uniform</code>,
-<code>pq</code>, <code>pqfs</code>, <code>rabitq</code>, <code>saq</code>, <code>tq</code>). Optionally, a second high-precision copy is kept
-(<code>use_reorder: true</code> with <code>precise_quantization_type</code>) and used to re-rank the
-candidates returned by the coarse search.</li>
-<li><strong>Search.</strong> Greedy beam search traverses the graph top-down, expanding the current
-frontier up to <code>ef_search</code> candidates. When reordering is enabled, the final list is
-re-scored against the precise representation.</li>
-</ol>
 <h2 id="quick-start"><a class="header" href="#quick-start">Quick start</a></h2>
+<p>The snippets below use a production-ready layout: in-memory <code>sq8</code> base codes for fast graph traversal plus <code>fp16</code> precise codes (<code>use_reorder: true</code>) to recover accuracy.</p>
+<h3 id="c"><a class="header" href="#c">C++</a></h3>
 <pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
-std::string params = R"({
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;vector&gt;
+
+int main() {
+    constexpr int64_t dim = 128;
+    constexpr int64_t num_vectors = 1000;
+    std::vector&lt;int64_t&gt; ids(num_vectors);
+    std::vector&lt;float&gt; vectors(num_vectors * dim, 0.1F);
+    for (int64_t i = 0; i &lt; num_vectors; ++i) {
+        ids[i] = i;
+    }
+
+    const std::string build_params = R"({
+        "dtype": "float32",
+        "metric_type": "l2",
+        "dim": 128,
+        "index_param": {
+            "base_quantization_type": "sq8",
+            "use_reorder": true,
+            "precise_quantization_type": "fp16",
+            "max_degree": 32,
+            "ef_construction": 400
+        }
+    })";
+    auto index_res = vsag::Factory::CreateIndex("hgraph", build_params);
+    if (!index_res.has_value()) {
+        std::cerr &lt;&lt; index_res.error().message &lt;&lt; "\n";
+        return 1;
+    }
+    auto index = index_res.value();
+
+    auto base = vsag::Dataset::Make();
+    base-&gt;NumElements(num_vectors)-&gt;Dim(dim)-&gt;Ids(ids.data())
+        -&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    index-&gt;Build(base);
+
+    auto query = vsag::Dataset::Make();
+    query-&gt;NumElements(1)-&gt;Dim(dim)-&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    auto result = index-&gt;KnnSearch(
+        query, /*topk=*/10, R"({"hgraph": {"ef_search": 100}})").value();
+    std::cout &lt;&lt; "top-1 id=" &lt;&lt; result-&gt;GetIds()[0]
+              &lt;&lt; " dist=" &lt;&lt; result-&gt;GetDistances()[0] &lt;&lt; "\n";
+    return 0;
+}
+</code></pre>
+<h3 id="python-pyvsag"><a class="header" href="#python-pyvsag">Python (<code>pyvsag</code>)</a></h3>
+<pre><code class="language-python">import json
+import numpy as np
+import pyvsag
+
+dim = 128
+num_elements = 1000
+rng = np.random.default_rng(42)
+vectors = rng.random((num_elements, dim), dtype=np.float32)
+ids = np.arange(num_elements, dtype=np.int64)
+
+build_params = json.dumps({
     "dtype": "float32",
     "metric_type": "l2",
-    "dim": 128,
+    "dim": dim,
     "index_param": {
         "base_quantization_type": "sq8",
+        "use_reorder": True,
+        "precise_quantization_type": "fp16",
         "max_degree": 32,
-        "ef_construction": 400
-    }
-})";
-auto index = vsag::Factory::CreateIndex("hgraph", params).value();
+        "ef_construction": 400,
+    },
+})
 
-// Build.
-auto base = vsag::Dataset::Make();
-base-&gt;NumElements(n)-&gt;Dim(128)-&gt;Ids(ids)-&gt;Float32Vectors(data)-&gt;Owner(false);
-index-&gt;Build(base);
+index = pyvsag.Index("hgraph", build_params)
+index.build(vectors=vectors, ids=ids, num_elements=num_elements, dim=dim)
 
-// Search.
-auto query = vsag::Dataset::Make();
-query-&gt;NumElements(1)-&gt;Dim(128)-&gt;Float32Vectors(q)-&gt;Owner(false);
-auto result = index-&gt;KnnSearch(
-    query, /*topk=*/10, R"({"hgraph": {"ef_search": 100}})").value();
+hit_ids, hit_dists = index.knn_search(
+    vector=vectors[0],
+    k=10,
+    parameters=json.dumps({"hgraph": {"ef_search": 100}}),
+)
+print(hit_ids, hit_dists)
 </code></pre>
-<h2 id="disk-read-cache-example"><a class="header" href="#disk-read-cache-example">Disk read-cache example</a></h2>
-<p><a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/406_feature_read_cache.cpp"><code>406_feature_read_cache.cpp</code></a>
-uses 1,000 64-dimensional vectors, in-memory SQ8 base codes, and disk-backed FP32
-precise codes (<code>async_io</code>) for query reranking. It sets <code>build_by_base: true</code> so
-graph construction reads the in-memory base codes, avoiding repeated disk-cache
-refills during this small usage example. This changes the graph construction
-quantization; it is not a recall benchmark or an example of precise-code graph
-construction.</p>
-<p>Read caching remains enabled with a 131,072-byte budget (one 128-KiB page).
-The 256,000-byte FP32 payload spans two pages. The example serializes to a
-<code>BinarySet</code>, restores a new index, and checks the restored count, top-10 result
-shape, ID range, and finite distances. Run it with a writable file path in a
-fresh working directory. Writes and durability behavior are unchanged.
-Focused AsyncIO tests cover one-page eviction/refill, write invalidation, and
-invalid reads; the HGraph read-cache functional test retains precise-code graph
-construction coverage.</p>
+<h3 id="runnable-examples"><a class="header" href="#runnable-examples">Runnable examples</a></h3>
+<ul>
+<li>Basic <code>float32</code> build and search: <code>examples/cpp/103_index_hgraph.cpp</code> and <code>examples/python/103_index_hgraph.py</code>.</li>
+<li>Disk-backed precise reranking with a block read cache: <code>examples/cpp/406_feature_read_cache.cpp</code> keeps <code>sq8</code> base codes in memory, stores <code>fp32</code> precise codes via <code>async_io</code> with <code>precise_enable_read_cache: true</code>, and sets <code>build_by_base: true</code> so graph construction reads in-memory base codes instead of paging disk storage.</li>
+<li>Non-FP32 inputs: <code>examples/cpp/316_index_int8_hgraph.cpp</code> (<code>int8</code> via <code>Int8Vectors</code>), <code>examples/cpp/321_index_fp16_hgraph.cpp</code> (<code>float16</code> and <code>bfloat16</code> both pass packed <code>uint16_t</code> buffers via <code>Float16Vectors</code>), and <code>examples/python/104_index_hgraph_fp16_bf16.py</code>.</li>
+</ul>
 <h2 id="build-parameters"><a class="header" href="#build-parameters">Build parameters</a></h2>
-<p>Build-time parameters live under <code>index_param</code>. The table below is the complete list of public
-build keys accepted by HGraph; <a href="../resources/index_parameters.html">Index Parameters</a> additionally
-records cross-index defaults and the top-level common fields.</p>
+<p>Build options belong inside <code>index_param</code>. Common fields (<code>dtype</code>, <code>metric_type</code>, <code>dim</code>, and optional <code>extra_info_size</code>) sit at the top level; see <a href="../guide/quickstart.html">5-Minute Quickstart</a> and <a href="../resources/index_parameters.html">Index Parameters</a>. Experimental Tier 3 build keys are listed in <a href="#experimental-and-advanced-parameters-tier-3">Experimental and advanced parameters (Tier 3)</a>.</p>
+<h3 id="graph-topology-and-construction"><a class="header" href="#graph-topology-and-construction">Graph topology and construction</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>base_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td><code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8</code>, <code>sq8_local</code>, <code>sq4_local</code>, <code>sq4</code>, <code>sq8_uniform</code>, <code>sq4_uniform</code>, <code>pq</code>, <code>pqfs</code>, <code>rabitq</code>, <code>saq</code>, <code>tq</code> — see the <a href="../quantization/">Quantization chapter</a> for per-quantizer details</td></tr>
-<tr><td><code>max_degree</code></td><td>int</td><td><code>64</code></td><td>Maximum out-degree per graph node</td></tr>
-<tr><td><code>ef_construction</code></td><td>int</td><td><code>400</code></td><td>Candidate list size during build (higher = better recall, slower build)</td></tr>
-<tr><td><code>alpha</code></td><td>float</td><td><code>1.0</code></td><td>Final robust-pruning factor; PiPNN requires a finite value at least <code>1.0</code>.</td></tr>
-<tr><td><code>graph_type</code></td><td>string</td><td><code>"nsw"</code></td><td>Graph algorithm: <code>nsw</code>, <code>odescent</code>, or <code>pipnn</code></td></tr>
-<tr><td><code>pipnn_incremental_add</code></td><td>bool</td><td><code>false</code></td><td>Persist PiPNN state for incremental Add with dense FP32 input.</td></tr>
-<tr><td><code>pipnn_add_use_codes</code></td><td>bool</td><td><code>false</code></td><td>Use stored code distances for incremental PiPNN routing, leaf neighbors and pruning. Requires <code>pipnn_incremental_add</code>.</td></tr>
-<tr><td><code>pipnn_max_leaf_size</code></td><td>int</td><td><code>1024</code></td><td>Maximum partition leaf size. Larger leaves increase candidate coverage and leaf distance work.</td></tr>
-<tr><td><code>pipnn_min_leaf_size</code></td><td>int</td><td><code>64</code></td><td>Target used when merging undersized leaves.</td></tr>
-<tr><td><code>pipnn_leader_sample_rate</code></td><td>float</td><td><code>0.005</code></td><td>Fraction sampled as partition leaders; each partition uses at least <code>2</code> and at most <code>1000</code> leaders, bounded by its point count.</td></tr>
-<tr><td><code>pipnn_fanout</code></td><td>int[]</td><td><code>[10, 2]</code></td><td>Number of nearest leader partitions joined at each listed partition level; deeper levels use <code>1</code>.</td></tr>
-<tr><td><code>pipnn_leaf_neighbor_count</code></td><td>int</td><td><code>5</code></td><td>Nearest candidates contributed per point in each leaf. This is the primary PiPNN quality/build-work knob; leaves smaller than <code>pipnn_min_leaf_size</code> use at least <code>4</code>.</td></tr>
-<tr><td><code>pipnn_hash_plane_count</code></td><td>int</td><td><code>12</code></td><td>Direction-hash bits, in <code>[1, 15]</code>; <code>max_degree &lt;= 2^pipnn_hash_plane_count</code>.</td></tr>
-<tr><td><code>pipnn_reservoir_size</code></td><td>int</td><td><code>64</code></td><td>Candidate slots retained per point before final pruning; effective capacity is at least <code>max_degree</code>.</td></tr>
-<tr><td><code>pipnn_adaptive_pruning</code></td><td>bool</td><td><code>false</code></td><td>Experimental per-point alpha adjustment in PiPNN final pruning; L2 only.</td></tr>
-<tr><td><code>pipnn_adaptive_pruning_adjust_step</code></td><td>float</td><td><code>0.06</code></td><td>Alpha adjustment step; finite, non-negative, <code>alpha - 2*step &gt; 0</code>, and <code>alpha + 3*step</code> finite when enabled.</td></tr>
-<tr><td><code>pipnn_cng_reverse</code></td><td>bool</td><td><code>false</code></td><td>Enable squared-L2 Alpha-CNG pruning and reverse insertion for batch PiPNN builds. Defaults to <code>[10, 3]</code> fanout and <code>sq8_local</code> build precision when enabled.</td></tr>
-<tr><td><code>pipnn_build_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>CPU PiPNN defaults to lossless initial construction. <code>"sq8_local"</code> uses per-vector asymmetric 8-bit quantization. <code>"rabitq"</code> builds from 8-bit RaBitQ scalar codes, then splits them into filter and supplement. With <code>rabitq_fused_datacell=true</code>, it uses cluster residuals and corrects cross-cluster distances for L2 and IP. Set <code>rabitq_fused_train_type="e_means"</code> for E-means training. Requires <code>fast_encode_rabitq=true</code> without PCA reduction, TQ or storage slot deduplication. Both quantized modes require <code>dim &lt;= 65535</code> and <code>pipnn_incremental_add=false</code>. With Alpha-CNG, RaBitQ generates candidates and both pruning passes use squared L2 on the input vectors.</td></tr>
-<tr><td><code>use_reverse_edges</code></td><td>bool</td><td><code>false</code></td><td>Track incoming neighbors for O(1) reverse-edge lookup. Roughly doubles edge storage and is unsupported with <code>graph_storage_type: "compressed"</code>.</td></tr>
-<tr><td><code>label_remap_type</code></td><td>string</td><td><code>"pg"</code></td><td>Label-to-inner-ID map implementation: <code>"pg"</code> or <code>"robin"</code>. Keep the same value when restoring or combining compatible indexes.</td></tr>
-<tr><td><code>use_reorder</code></td><td>bool</td><td><code>false</code></td><td>Keep a high-precision copy and re-rank after the coarse search</td></tr>
-<tr><td><code>reorder_source</code></td><td>string</td><td><code>"precise"</code></td><td>Reorder from <code>"precise"</code> codes or directly from <code>"base"</code> codes. RaBitQ x+y split, including <code>tq_chain: "mrle, rabitq"</code>, sets <code>"base"</code> automatically.</td></tr>
-<tr><td><code>precise_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Quantizer used for reordering (takes effect only with <code>use_reorder: true</code>)</td></tr>
-<tr><td><code>base_pq_dim</code></td><td>int</td><td><code>1</code></td><td>Number of PQ subspaces. When using <code>pq</code> / <code>pqfs</code>, set this explicitly instead of relying on the default. Must not exceed <code>dim</code> in a way the quantizer rejects.</td></tr>
-<tr><td><code>mrle_dim</code></td><td>int</td><td><code>0</code></td><td>Output dimension for an MRLE transform in <code>tq_chain</code>; allowed range <code>[0, dim]</code>, where <code>0</code> means the input dimension.</td></tr>
-<tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td>Use the fast multi-bit RaBitQ encoder; set to <code>false</code> for the previous exact encoder.</td></tr>
-<tr><td><code>fast_encode_rabitq_rounds</code></td><td>int</td><td><code>6</code></td><td>Fast RaBitQ coordinate-refinement rounds, in <code>[1, 32]</code>.</td></tr>
-<tr><td><code>saq_avg_bits</code></td><td>float</td><td><code>4.0</code></td><td>SAQ average record bits per dimension, in <code>[1, 8]</code>.</td></tr>
-<tr><td><code>saq_segment_count</code></td><td>int</td><td><code>0</code></td><td>SAQ segment count; <code>0</code> selects boundaries dynamically.</td></tr>
-<tr><td><code>saq_random_rotation</code></td><td>bool</td><td><code>true</code></td><td>Apply an independent orthogonal rotation inside each SAQ segment.</td></tr>
-<tr><td><code>rabitq_fused_datacell</code></td><td>bool</td><td><code>false</code></td><td>Fuse the bottom HGraph node and RaBitQ split codes into one in-memory record. Requires L2/IP, flat in-memory graph storage, RaBitQ x+y split codes with x in <code>[1, 4]</code>, and the other constraints described in <a href="../quantization/rabitq_split.html">RaBitQ x+y split</a>.</td></tr>
-<tr><td><code>rabitq_fused_train_type</code></td><td>string</td><td><code>"kmeans"</code></td><td>Select <code>"e_means"</code> to train 16 fused RaBitQ centroids in three E-means passes. Requires <code>rabitq_fused_datacell=true</code>.</td></tr>
-<tr><td><code>rabitq_fused_layout</code></td><td>string</td><td><code>inline</code></td><td>With fused RaBitQ, <code>external_supplement</code> keeps the bottom graph (up to <code>max_degree</code> neighbors per node) and filter in RAM and stores supplement records separately for batch KNN reranking.</td></tr>
-<tr><td><code>train_sample_count</code></td><td>int</td><td><code>65536</code></td><td>Maximum number of vectors sampled for quantizer training; must be at least <code>512</code> when set explicitly.</td></tr>
-<tr><td><code>build_thread_count</code></td><td>int</td><td><code>100</code></td><td>Threads used to parallelise build. With <code>1</code>, <code>Add</code> and NSW <code>Build</code> insert vectors one at a time, even when the index has a thread pool from its <code>Resource</code></td></tr>
-<tr><td><code>support_duplicate</code></td><td>bool</td><td><code>false</code></td><td>Group duplicate vectors while retaining their individual labels</td></tr>
-<tr><td><code>deduplicate_storage</code></td><td>bool</td><td><code>false</code></td><td>Share vector storage between duplicates; requires <code>support_duplicate: true</code></td></tr>
-<tr><td><code>duplicate_distance_threshold</code></td><td>float</td><td><code>0.0</code></td><td>Duplicate-detection distance threshold. When greater than <code>0</code>, deduplicate by the nearest candidate distance; when <code>0</code>, compare codes with the nearest candidate first, then check the remaining returned build candidates until a match is found</td></tr>
-<tr><td><code>support_remove</code></td><td>bool</td><td><code>false</code></td><td>Enable graph delete-tracking metadata used by mark-remove recovery paths</td></tr>
-<tr><td><code>support_force_remove</code></td><td>bool</td><td><code>false</code></td><td>Enable <code>RemoveMode::FORCE_REMOVE</code> and its extra synchronization on the built index</td></tr>
-<tr><td><code>store_raw_vector</code></td><td>bool</td><td><code>false</code></td><td>Keep the raw vector in addition to the quantized copy (useful for <code>cosine</code>)</td></tr>
-<tr><td><code>use_elp_optimizer</code></td><td>bool</td><td><code>false</code></td><td>Auto-tune search parameters after build</td></tr>
-<tr><td><code>base_io_type</code> / <code>precise_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>Storage backend (<code>memory_io</code>, <code>block_memory_io</code>, <code>buffer_io</code>, <code>async_io</code>, <code>uring_io</code>, <code>mmap_io</code>)</td></tr>
-<tr><td><code>base_file_path</code> / <code>precise_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>File path used when the corresponding <code>*_io_type</code> is disk-backed (<code>buffer_io</code>, <code>async_io</code>, <code>uring_io</code>, <code>mmap_io</code>). The parser never requires it, but two indexes sharing the default path will collide, so give disk-backed indexes distinct paths.</td></tr>
-<tr><td><code>base_direct_read</code> / <code>precise_direct_read</code></td><td>bool</td><td><code>false</code></td><td>With <code>uring_io</code>, open the corresponding file using direct IO instead of the page cache.</td></tr>
-<tr><td><code>hgraph_init_capacity</code></td><td>int</td><td><code>100</code></td><td>Initial capacity hint (doesn’t cap the final size)</td></tr>
-<tr><td><code>persist_source_id</code></td><td>bool</td><td><code>false</code></td><td>Persist source-ID metadata during serialization so a restored index can later export a reusable build cache.</td></tr>
-<tr><td><code>use_conjugate_graph</code></td><td>bool</td><td><code>false</code></td><td>Enable <code>Feedback</code>/<code>Pretrain</code> graph enhancement; see <a href="../advanced/enhance_graph.html">Graph Index Enhancement</a>.</td></tr>
-<tr><td><code>resize_increase_count_bit</code></td><td>int</td><td><code>10</code></td><td><code>log2</code> of the slot-growth batch. Valid range is <code>1</code> to <code>31</code>; <code>1</code> grows in 2-slot batches and <code>10</code> in 1,024-slot batches. Smaller values reduce preallocation but can increase reallocations.</td></tr>
-<tr><td><code>graph_storage_type</code></td><td>string</td><td><code>"flat"</code></td><td>Graph storage layout: <code>flat</code> or <code>compressed</code>. <code>compressed</code> is unsupported together with <code>use_reverse_edges</code>.</td></tr>
-<tr><td><code>graph_iter_turn</code></td><td>int</td><td><code>30</code></td><td>ODescent only: graph iteration rounds.</td></tr>
-<tr><td><code>neighbor_sample_rate</code></td><td>float</td><td><code>0.2</code></td><td>ODescent only: neighbour-sampling rate used while refining the graph.</td></tr>
-<tr><td><code>min_in_degree</code></td><td>int</td><td><code>1</code></td><td>ODescent only: minimum in-degree enforced while building.</td></tr>
-<tr><td><code>build_block_size</code></td><td>int</td><td><code>10000</code></td><td>ODescent only: number of points processed per build block.</td></tr>
-<tr><td><code>build_by_base</code></td><td>bool</td><td><code>false</code></td><td>Build the graph from base codes instead of precise codes when precise reorder storage exists. Pair with <code>use_reorder: true</code> and <code>reorder_source: "base"</code> to trade graph quality for memory.</td></tr>
-<tr><td><code>ignore_reorder</code></td><td>bool</td><td><code>false</code></td><td>Keep the precise codes in storage but never read them at query time. The effective reorder flag is <code>use_reorder &amp;&amp; !ignore_reorder</code>, and <code>use_reorder</code>/<code>ignore_reorder</code> must agree at compatibility-check time.</td></tr>
-<tr><td><code>use_attribute_filter</code></td><td>bool</td><td><code>false</code></td><td>Build the attribute inverted index so <code>extra_info</code> predicates can be pushed down into the search. Configure posting-list layout through the index defaults; <code>attr_params</code> is <strong>not</strong> a public key.</td></tr>
-<tr><td><code>graph_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>Storage backend for the graph structure (<code>memory_io</code>, <code>block_memory_io</code>, <code>buffer_io</code>, <code>async_io</code>, <code>uring_io</code>, <code>mmap_io</code>).</td></tr>
-<tr><td><code>graph_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>File path used when <code>graph_io_type</code> is disk-backed.</td></tr>
-<tr><td><code>raw_vector_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>Storage backend for the retained raw vectors (<code>store_raw_vector: true</code>).</td></tr>
-<tr><td><code>raw_vector_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>File path used when <code>raw_vector_io_type</code> is disk-backed.</td></tr>
-<tr><td><code>base_supplement_io_type</code></td><td>string</td><td>unset</td><td>IO backend for the RaBitQ split supplement codes. Only meaningful with split base codes: the split data cell accepts the same backend for both halves (<code>block_memory_io</code>, <code>memory_io</code>, <code>buffer_io</code>, <code>async_io</code>, <code>mmap_io</code>; <code>uring_io</code> is never supported) or the hybrid base <code>block_memory_io</code> + supplement <code>async_io</code> (<code>buffer_io</code> when libaio is unavailable). Inline fused storage requires both halves in memory. External fused supplements also support the hybrid disk combination.</td></tr>
-<tr><td><code>base_supplement_file_path</code></td><td>string</td><td>derived</td><td>File path for the split supplement backend; defaults to the base path with a <code>_supplement</code> suffix.</td></tr>
-<tr><td><code>precise_user_defined_io</code></td><td>string</td><td>unset</td><td>Registered user-defined IO class name. Required only when <code>precise_io_type: "user_defined_io"</code>, which also demands <code>use_reorder: true</code>, precise <code>fp32</code>, base <code>sq8</code> codes and <code>block_memory_io</code> base plus graph storage.</td></tr>
-<tr><td><code>base_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>Enable the block read cache for base codes. Only meaningful with a block-based disk backend.</td></tr>
-<tr><td><code>precise_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>Enable the block read cache for precise codes.</td></tr>
-<tr><td><code>graph_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>Enable the block read cache for graph data.</td></tr>
-<tr><td><code>raw_vector_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>Enable the block read cache for retained raw vectors.</td></tr>
-<tr><td><code>base_cache_total_size</code></td><td>uint64</td><td><code>268435456</code></td><td>Read-cache budget in bytes for base codes (256 MiB).</td></tr>
-<tr><td><code>precise_cache_total_size</code></td><td>uint64</td><td><code>268435456</code></td><td>Read-cache budget in bytes for precise codes.</td></tr>
-<tr><td><code>graph_cache_total_size</code></td><td>uint64</td><td><code>268435456</code></td><td>Read-cache budget in bytes for graph data.</td></tr>
-<tr><td><code>raw_vector_cache_total_size</code></td><td>uint64</td><td><code>268435456</code></td><td>Read-cache budget in bytes for retained raw vectors.</td></tr>
-<tr><td><code>tq_chain</code></td><td>string</td><td>unset</td><td>Transform chain, for example <code>"mrle, rabitq"</code>. Only valid when <code>base_quantization_type: "tq"</code>; setting it with any other base quantizer is rejected.</td></tr>
-<tr><td><code>rabitq_pca_dim</code></td><td>int</td><td><code>0</code></td><td>RaBitQ PCA output dimension; <code>0</code> disables PCA. Use <code>dim</code>-compatible values only.</td></tr>
-<tr><td><code>rabitq_bits_per_dim_query</code></td><td>int</td><td><code>32</code></td><td>RaBitQ query bits per dimension. Must be <code>4</code> or <code>32</code>, and split storage requires <code>32</code>.</td></tr>
-<tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td><code>1</code></td><td>RaBitQ base bits per dimension, in <code>[1, 8]</code>. With split storage this is the <code>x</code> of <code>x + y</code>.</td></tr>
-<tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>unset</td><td>RaBitQ precise bits per dimension, the <code>y</code> of a split. Requires <code>x + y &lt;= 8</code> plus reorder with precise RaBitQ codes.</td></tr>
-<tr><td><code>rabitq_error_rate</code></td><td>float</td><td><code>1.9</code></td><td>Finite positive lower-bound error multiplier baked into the built RaBitQ codes. Search-level <code>rabitq_error_rate</code> overrides it per query.</td></tr>
-<tr><td><code>rabitq_use_fht</code></td><td>bool</td><td><code>false</code></td><td>Use the fast Hadamard transform inside RaBitQ.</td></tr>
-<tr><td><code>sq4_uniform_trunc_rate</code></td><td>float</td><td><code>0.05</code></td><td>Truncation rate for the <code>sq4_uniform</code> base quantizer; must be finite and in <code>[0, 0.5]</code>.</td></tr>
-<tr><td><code>remove_flag_bit</code></td><td>uint32</td><td><code>8</code></td><td>Bit position of the delete-tracking flag in the graph record. Consistent with <code>support_remove</code> metadata; changing it on an existing index breaks compatibility.</td></tr>
-<tr><td><code>use_mci</code></td><td>bool</td><td><code>false</code></td><td>Enable Multi-Cluster Indexing. Setting any <code>mci_*</code> build key also turns MCI on.</td></tr>
-<tr><td><code>mci_mcs</code></td><td>int</td><td><code>200</code></td><td>MCI target cluster size; must be positive.</td></tr>
-<tr><td><code>mci_clique_max</code></td><td>int</td><td><code>50</code></td><td>MCI clique size floor used by the full-clique phase — a minimum, not a cap on clique size.</td></tr>
-<tr><td><code>mci_alpha</code></td><td>float</td><td><code>1.2</code></td><td>MCI pruning alpha; at least <code>1.0</code>.</td></tr>
-<tr><td><code>mci_knng_source</code></td><td>string</td><td><code>"hgraph"</code></td><td>k-NNG source graph for MCI: <code>"hgraph"</code> or <code>"odescent"</code>.</td></tr>
-<tr><td><code>mci_incremental_join_ratio_threshold</code></td><td>float</td><td><code>0.6</code></td><td>Join-ratio threshold for the incremental MCI phase, in <code>[0, 1]</code>.</td></tr>
-<tr><td><code>mci_incremental_degree_min</code></td><td>int</td><td><code>50</code></td><td>Minimum degree in the incremental MCI phase; must be positive.</td></tr>
-<tr><td><code>mci_incremental_degree_n_divisor</code></td><td>int</td><td><code>10000</code></td><td>Divisor applied to point count when sizing incremental degrees; must be positive.</td></tr>
-<tr><td><code>mci_incremental_degree_mcs_divisor</code></td><td>int</td><td><code>2</code></td><td>Divisor applied to MCI cluster size when sizing incremental degrees; must be positive.</td></tr>
-<tr><td><code>mci_incremental_clique_max</code></td><td>int</td><td><code>50</code></td><td>Clique ceiling in the incremental MCI phase; integer at least <code>2</code>.</td></tr>
-<tr><td><code>mci_delete_clique_size_threshold</code></td><td>int</td><td><code>30</code></td><td>Clique size below which MCI delete bookkeeping triggers; must be positive.</td></tr>
-<tr><td><code>mci_delete_node_mct_threshold</code></td><td>int</td><td><code>3</code></td><td>Node MCT threshold for MCI delete bookkeeping; must be positive.</td></tr>
-<tr><td><code>mci_clique_activation_order</code></td><td>bool</td><td><code>false</code></td><td>Visit MCI cliques in activation order instead of index order during build.</td></tr>
+<tr><td><code>max_degree</code></td><td>int</td><td><code>64</code></td><td>Maximum bottom-layer out-degree per node (<code>[4, max(dim, 128)]</code>); upper layers use <code>max_degree / 2</code>.</td></tr>
+<tr><td><code>ef_construction</code></td><td>int</td><td><code>400</code></td><td>Build beam width (<code>[max_degree, max(1000, 100 * max_degree)]</code>). Higher values improve recall at slower build speed.</td></tr>
+<tr><td><code>alpha</code></td><td>float</td><td><code>1.0</code></td><td>Relative-neighborhood pruning factor for NSW and PiPNN (<code>&gt;= 1.0</code> required for PiPNN).</td></tr>
+<tr><td><code>graph_type</code></td><td>string</td><td><code>"nsw"</code></td><td>Graph builder: <code>"nsw"</code> (incremental insertion), <code>"odescent"</code> (batch refinement), or experimental <code>"pipnn"</code>.</td></tr>
+<tr><td><code>build_thread_count</code></td><td>int</td><td><code>100</code></td><td>Worker threads for parallel build. Set <code>1</code> to insert vectors sequentially.</td></tr>
+<tr><td><code>graph_storage_type</code></td><td>string</td><td><code>"flat"</code></td><td>Adjacency layout: <code>"flat"</code> or <code>"compressed"</code>. <code>"compressed"</code> cannot combine with <code>use_reverse_edges</code>.</td></tr>
+<tr><td><code>use_reverse_edges</code></td><td>bool</td><td><code>false</code></td><td>Maintain incoming-edge lists for fast reverse lookup; roughly doubles graph edge memory.</td></tr>
+<tr><td><code>hgraph_init_capacity</code></td><td>int</td><td><code>100</code></td><td>Initial node-capacity reservation hint; does not cap final index size.</td></tr>
+<tr><td><code>resize_increase_count_bit</code></td><td>int</td><td><code>10</code></td><td><code>log2</code> of capacity growth batch size (<code>[1, 31]</code>; <code>10</code> grows in 1024-slot increments).</td></tr>
+<tr><td><code>graph_iter_turn</code></td><td>int</td><td><code>30</code></td><td><code>odescent</code> only: refinement iteration rounds.</td></tr>
+<tr><td><code>neighbor_sample_rate</code></td><td>float</td><td><code>0.2</code></td><td><code>odescent</code> only: fraction of neighbors sampled per refinement round.</td></tr>
+<tr><td><code>min_in_degree</code></td><td>int</td><td><code>1</code></td><td><code>odescent</code> only: minimum incoming degree enforced during graph construction.</td></tr>
+<tr><td><code>build_block_size</code></td><td>int</td><td><code>10000</code></td><td><code>odescent</code> only: points processed per parallel construction block.</td></tr>
 </tbody>
 </table>
 </div>
-<p>Keys that look related but are <strong>not</strong> public HGraph build parameters: <code>attr_params</code>
-(an internal object built from index defaults), <code>fill_rejected</code> /
-<code>adaptive_pruning_fill_rejected</code> (accepted by the mapper but rejected downstream by the
-adaptive-pruning parser), <code>mci</code> (rejected marker), <code>mci_incremental_added_mct</code> (removed old
-MCI key), <code>mci_knng_path</code> (internal only), <code>precise_enable_prefetch_hint</code>, <code>rabitq_version</code>
-and <code>rabitq_bits_per_dim_filter</code> (derived by the split helpers). Passing any of them raises
-<code>invalid config param</code> or a dedicated argument error.</p>
-<p><code>sq8_local</code> and <code>sq4_local</code> support float32/float16/bfloat16 input with L2/IP/cosine base and precise stores (including RaBitQ + local SQ4/SQ8 reranking). See <a href="../quantization/sq.html#local-sq4--sq8-float32-l2-ip-and-cosine">layout, numeric limits and Tune compatibility</a>.</p>
-<p><code>use_reverse_edges</code> is intended for workloads that need fast incoming-neighbor inspection, graph
-analysis, or future graph-maintenance algorithms. It is disabled by default because maintaining
-the reverse adjacency approximately doubles edge storage.</p>
-<p><code>label_remap_type</code> changes the internal label map, not user-visible IDs. <code>"pg"</code> is the default;
-<code>"robin"</code> selects the alternate robin-map implementation. Benchmark the target ID distribution
-before changing it.</p>
-<h3 id="pipnn-build-boundary"><a class="header" href="#pipnn-build-boundary">PiPNN build boundary</a></h3>
-<p>Set <code>graph_type: "pipnn"</code> to use <a href="https://arxiv.org/abs/2602.21247">PiPNN</a> for the initial,
-full <code>Build</code>. The PiPNN builder accepts dense <code>dtype: "float32"</code>, <code>"float16"</code>, or <code>"bfloat16"</code>
-input with <code>metric_type</code> set to <code>"l2"</code>, <code>"ip"</code>, or <code>"cosine"</code>; sparse and <code>int8</code> inputs are not
-supported. For FP16/BF16 input, it borrows the full input rows in their original half format
-rather than materializing a full FP32 input copy. Bounded, local partition/leaf operands are
-converted to FP32 for BLAS matrix operations, with FP32 accumulation; this is not a native
-half-precision matrix backend. Final vector-storage quantization is configured independently
-of the input dtype, subject to the index and quantizer support restrictions.
-Quantizer training is separate from PiPNN graph construction: training may still materialize the full selected training sample in an FP32 buffer (potentially the full dataset when all rows are selected). Borrowing half input therefore does not guarantee that the complete build avoids a full-sample FP32 buffer. Validation of these half-input paths is in progress; no performance or non-regression claim is made.
-It builds the bottom graph from the original build vectors, then reuses
-HGraph’s route layers, storage, search, filtering, reordering, incremental <code>Add</code>, removal, and
-serialization paths. The persistent base storage may use a supported quantizer such as <code>sq8</code>,
-including RaBitQ with SQ8 reorder. Cache-assisted build is not supported with PiPNN.
-The <code>pipnn_*</code> parameters in the table above tune this builder;
-<code>ef_construction</code> does not. The existing <code>alpha</code> parameter controls PiPNN’s final robust pruning.</p>
-<p><code>build_thread_count</code> parallelizes vector preparation, partitioning, candidate generation, and
-final pruning. Keep <code>OPENBLAS_NUM_THREADS=1</code> when benchmarking so BLAS threads do not obscure
-builder scaling. The reproducible <code>tools/eval/pipnn_parallel.yaml</code> workload compares NSW,
-ODescent, and PiPNN at a matched Recall@10 target on SIFT1M and query-validates every graph.</p>
-<h3 id="incremental-pipnn-add"><a class="header" href="#incremental-pipnn-add">Incremental PiPNN Add</a></h3>
-<p>Set <code>graph_type: "pipnn"</code> and <code>pipnn_incremental_add: true</code> before the initial Build. The default uses ordinary Add. In the default distance mode, incremental PiPNN uses the original FP32 rows for partition routing, projections, leaf neighbors, hash selection and graph pruning. Add reuses the quantizers trained during Build. SQ8 and ordinary RaBitQ use base codes. For split RaBitQ set the base and precise bit counts and use RaBitQ reorder. For 3-bit RaBitQ with independent SQ8 reorder set <code>rabitq_bits_per_dim_base: 3</code>, <code>use_reorder: true</code> and <code>precise_quantization_type: "sq8"</code>. Omit <code>rabitq_bits_per_dim_precise</code> in this configuration.</p>
-<p>In the default exact mode, HGraph and PiPNN share FP32 rows when the base, reorder, or raw store retains the input coordinates in memory and duplicate detection is disabled. For cosine, the FP32 store must retain the original coordinates and their norm. The snapshot stores these rows once. Without an eligible store, PiPNN retains its own FP32 rows. When loading an older exact snapshot, HGraph compares the historical rows with the candidate store in bounded blocks and shares matching data. If Tune removes the shared store, PiPNN retains the historical inputs for future Add calls.</p>
-<p>Set <code>pipnn_add_use_codes: true</code> before Build or when loading an exact incremental snapshot. Loading in code mode keeps the existing graph and drops PiPNN’s historical FP32 rows. Future Add calls use stored codes. Save and reload the converted snapshot with code mode enabled. Build uses its FP32 input and saves the leaf top-k and hash projections. Add uses stored code distances for new comparisons, including splits and RobustPrune. Split RaBitQ uses both code segments. A 3-bit RaBitQ base with independent SQ8 reorder uses the SQ8 codes when <code>build_by_base</code> is false. Set <code>store_raw_vector: false</code> to omit the separate original-vector store as well. For plain RaBitQ without reorder, set <code>store_raw_vector: true</code> and leave <code>build_by_base</code> false. PiPNN then reads distances from that FP32 store and keeps no additional historical FP32 rows. Plain RaBitQ without a symmetric distance source cannot use this mode.</p>
-<p>HGraph applies PiPNN to the bottom graph and uses its existing upper-layer insertion path. When L2 duplicate detection is enabled, incremental PiPNN requires <code>duplicate_distance_threshold: 0</code> and groups byte-identical FP32 rows across batches. Set <code>deduplicate_storage: true</code> to let each group share a physical code slot. Fused RaBitQ storage is outside the incremental mode.</p>
-<h3 id="pipnn-with-alpha-cng-and-reverse-insertion"><a class="header" href="#pipnn-with-alpha-cng-and-reverse-insertion">PiPNN with Alpha-CNG and reverse insertion</a></h3>
-<p>For an L2 HGraph, use these <code>index_param</code> settings to generate candidates with SQ8 Local and store FP32 vectors for search.</p>
-<pre><code class="language-json">{
-  "graph_type": "pipnn",
-  "base_quantization_type": "fp32",
-  "use_reorder": false,
-  "max_degree": 70,
-  "pipnn_cng_reverse": true,
-  "pipnn_build_quantization_type": "sq8_local",
-  "pipnn_fanout": [10, 3],
-  "pipnn_leaf_neighbor_count": 5,
-  "pipnn_hash_plane_count": 12
-}
-</code></pre>
-<p>Each point joins the 10 nearest partitions at the root, then up to 3 per split on the next level. Each leaf contributes bidirectional 5-NN edges to the 12-bit directional hash reservoir. Explicit fanout and build precision settings override the preset.</p>
-<p>The builder recomputes squared L2 on the input vectors for both pruning passes. It starts at α = 0.9 with τ = 0.02. The forward pass increases α by 0.05 and targets up to 35 neighbors. A full row receiving a reverse edge is re-pruned with a step of 0.1 and a target of <code>max_degree</code>. Both passes use the same squared-L2 predicate. Each full row is replaced by its selected neighbors, leaving any freed slots available for later proposals.</p>
-<p>Only forward edges contribute reverse proposals. The builder groups them by destination and processes each group in local source ID order. Each destination has one writer. For a fixed forward graph, worker scheduling does not affect the reverse pass. The build cache stores candidate reservoirs and rebuilds both passes on reuse.</p>
-<p>This mode has its own alpha schedule. Leave <code>pipnn_adaptive_pruning</code> and <code>pipnn_incremental_add</code> disabled.</p>
-<h3 id="experimental-pipnn-adaptive-alpha"><a class="header" href="#experimental-pipnn-adaptive-alpha">Experimental PiPNN adaptive alpha</a></h3>
-<p>Set <code>pipnn_adaptive_pruning: true</code> under <code>index_param</code> to apply <a href="https://github.com/antgroup/vsag/pull/2933">PR #2933</a>’s per-node count-based schedule to the final PiPNN reservoir pruning. This opt-in experiment supports L2 and affects the initial batch <code>Build</code> only. It leaves partitioning, leaf neighbors, relative hashes, reservoir contents, incremental <code>Add</code>, and ODescent route-layer construction unchanged.</p>
-<p>For target degree K, scan the existing ordered reservoir at the configured <code>alpha</code>, yielding accepted A and scanned rejects B. Unscanned tail candidates do not count toward B. With a nonzero step, if <code>0 &lt; |A| &lt; K</code>, keep A and retry B with alpha increased by 1, 2, or 3 steps for <code>K/|A| &lt;= 1.5</code>, <code>(1.5, 3]</code>, or <code>&gt; 3</code>. If <code>|A| = K</code>, clear A and rescan the complete original reservoir, including the tail, with alpha decreased by 2, 1, or 0 steps for <code>|B|/K &lt; 2.5</code>, <code>[2.5, 5)</code>, or <code>&gt;= 5</code>. If the tightened pass is short, keep its accepted neighbors and retry its new rejects at the original alpha. Rejected neighbors are never appended unconditionally.</p>
-<p>The strict rejection rule remains <code>alpha * d(selected, candidate) &lt; d(source, candidate)</code>. PiPNN retains its BF16 source-distance cache, FP32 pairwise squared-L2 calculations, and <code>(distance, source-ID gap, ID)</code> order. Unlike the NSW selector’s disabled fast path, PiPNN already prunes short reservoirs, so zero adjustment step reproduces its original single-pass adjacency. Greedy selection and the degree cap mean recall need not improve monotonically with alpha.</p>
-<p>The policy and step are serialized. Loading an enabled index requires matching policy, base alpha, and step. Missing fields mean disabled. The disabled path preserves legacy behavior. This is experimental: compare build cost and query throughput at matched recall.</p>
-<h3 id="deduplicating-vector-storage"><a class="header" href="#deduplicating-vector-storage">Deduplicating vector storage</a></h3>
-<p>Set both <code>support_duplicate: true</code> and <code>deduplicate_storage: true</code> to let duplicate
-vectors share one physical code slot while retaining their individual labels. This option
-supports dense-vector HGraph indexes using <code>graph_type: "nsw"</code> or <code>"pipnn"</code>;
-<code>graph_type: "odescent"</code> is not supported.</p>
-<p>With <code>support_duplicate: true</code>, PiPNN initial <code>Build</code> groups byte-identical input rows.
-For L2 (<code>l2</code>), a positive <code>duplicate_distance_threshold</code> also groups near duplicates:
-a point joins the lowest-ID existing representative that shares a partition leaf and whose
-<strong>squared</strong> L2 distance is at most the threshold. Grouping is greedy and non-transitive:
-a group member cannot bring in another point that is outside the threshold of the
-representative. Points that never share a leaf may be missed. Zero threshold and non-L2
-metrics keep byte-identical grouping during initial <code>Build</code>.
-Incremental <code>Add</code> keeps its existing threshold/code rules, including distance-based
-matching for non-L2 metrics when a positive threshold is set.</p>
-<p>A positive L2 threshold adds a candidate scan before graph construction. Build time may
-increase, especially when many points share leaves and a wide threshold or low-variance
-first coordinate leaves many candidate pairs to check.</p>
-<p>Labels, attributes, and extra information remain independent. A near duplicate may be
-returned with its representative’s distance, including at a range-search boundary.
-With storage deduplication, each representative is encoded once and the original codes
-of its members are not stored. Quantizer training still uses the original sample.</p>
-<p>The following operations and configurations are not supported while storage deduplication
-is enabled:</p>
-<ul>
-<li>force removal (<code>support_force_remove: true</code>);</li>
-<li>cache-assisted build after <code>ImportCache()</code>;</li>
-<li><code>Merge</code>;</li>
-<li>legacy v0.14 serialization.</li>
-</ul>
-<p><code>UpdateVector</code> is supported only for IDs whose vector storage is not shared with another
-duplicate-group member.</p>
-<p>Current serialization and streaming serialization are supported.</p>
-<h2 id="supported-input-data-types"><a class="header" href="#supported-input-data-types">Supported input data types</a></h2>
-<p>The <code>dtype</code> field in the top-level build config selects how <code>Dataset</code> interprets the raw vector
-bytes. HGraph supports four input types; the <code>dtype</code> value, the corresponding <code>Dataset</code> setter,
-and the example demonstrating each combination are summarised below.</p>
+<h3 id="storage-quantization-and-io"><a class="header" href="#storage-quantization-and-io">Storage, quantization, and IO</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th><code>dtype</code></th><th>Element type</th><th><code>Dataset</code> setter</th><th>Example</th></tr>
+<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>float32</code></td><td><code>float</code></td><td><code>Float32Vectors</code></td><td><a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/103_index_hgraph.cpp"><code>103_index_hgraph.cpp</code></a></td></tr>
-<tr><td><code>int8</code></td><td><code>int8_t</code></td><td><code>Int8Vectors</code></td><td><a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/316_index_int8_hgraph.cpp"><code>316_index_int8_hgraph.cpp</code></a></td></tr>
-<tr><td><code>float16</code></td><td><code>uint16_t</code> (IEEE 754 binary16, bit-pattern packed)</td><td><code>Float16Vectors</code></td><td><a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/321_index_fp16_hgraph.cpp"><code>321_index_fp16_hgraph.cpp</code></a></td></tr>
-<tr><td><code>bfloat16</code></td><td><code>uint16_t</code> (Brain Float, bit-pattern packed)</td><td><code>Float16Vectors</code> (shared with FP16)</td><td>adapt <code>321_index_fp16_hgraph.cpp</code> per the notes below</td></tr>
+<tr><td><code>base_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Traversal quantizer (<code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8</code>, <code>sq4</code>, <code>sq8_uniform</code>, <code>sq4_uniform</code>, <code>sq8_local</code>, <code>sq4_local</code>, <code>pq</code>, <code>pqfs</code>, <code>rabitq</code>, <code>saq</code>, <code>tq</code>); see <a href="../quantization/">Quantization</a>.</td></tr>
+<tr><td><code>use_reorder</code></td><td>bool</td><td><code>false</code></td><td>Retain a second higher-precision representation to rescore coarse search candidates.</td></tr>
+<tr><td><code>precise_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Quantizer for the reranking store when <code>use_reorder: true</code>.</td></tr>
+<tr><td><code>reorder_source</code></td><td>string</td><td><code>"precise"</code></td><td>Rerank from <code>"precise"</code> or <code>"base"</code> codes. RaBitQ <code>x+y</code> split sets <code>"base"</code> automatically.</td></tr>
+<tr><td><code>build_by_base</code></td><td>bool</td><td><code>false</code></td><td>Build the graph using base codes instead of precise codes when <code>use_reorder: true</code>.</td></tr>
+<tr><td><code>ignore_reorder</code></td><td>bool</td><td><code>false</code></td><td>Keep precise codes stored on disk or RAM, but skip reading them during search.</td></tr>
+<tr><td><code>store_raw_vector</code></td><td>bool</td><td><code>false</code></td><td>Retain raw unquantized input vectors alongside quantized storage.</td></tr>
+<tr><td><code>train_sample_count</code></td><td>int</td><td><code>65536</code></td><td>Maximum vectors sampled for quantizer training (<code>&gt;= 512</code> when set explicitly).</td></tr>
+<tr><td><code>base_io_type</code>, <code>precise_io_type</code>, <code>graph_io_type</code>, <code>raw_vector_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>Storage backend per component: <code>block_memory_io</code>, <code>memory_io</code>, <code>buffer_io</code>, <code>async_io</code>, <code>uring_io</code>, or <code>mmap_io</code> (<code>precise_io_type</code> also accepts <code>user_defined_io</code>).</td></tr>
+<tr><td><code>base_file_path</code>, <code>precise_file_path</code>, <code>graph_file_path</code>, <code>raw_vector_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>Backing file path when the matching <code>*_io_type</code> uses disk storage; see <a href="../resources/disk_index.html">Disk-Backed Index Guide</a>.</td></tr>
+<tr><td><code>base_direct_read</code>, <code>precise_direct_read</code></td><td>bool</td><td><code>false</code></td><td>Open <code>uring_io</code> backing files with direct I/O instead of the OS page cache.</td></tr>
+<tr><td><code>base_enable_read_cache</code>, <code>precise_enable_read_cache</code>, <code>graph_enable_read_cache</code>, <code>raw_vector_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>Enable the in-memory block read cache for block-based disk backends on the matching component.</td></tr>
+<tr><td><code>base_cache_total_size</code>, <code>precise_cache_total_size</code>, <code>graph_cache_total_size</code>, <code>raw_vector_cache_total_size</code></td><td>uint64</td><td><code>268435456</code></td><td>Block read-cache byte budget (default 256 MiB) for the matching component.</td></tr>
+<tr><td><code>precise_user_defined_io</code></td><td>string</td><td>unset</td><td>Registered custom IO name; required when <code>precise_io_type: "user_defined_io"</code> (requires in-memory <code>sq8</code> base + <code>fp32</code> precise reorder).</td></tr>
+<tr><td><code>base_supplement_io_type</code></td><td>string</td><td>unset</td><td>IO backend for RaBitQ <code>x+y</code> split supplement codes (<code>uring_io</code> unsupported); defaults to <code>base_io_type</code>.</td></tr>
+<tr><td><code>base_supplement_file_path</code></td><td>string</td><td>derived</td><td>File path for disk-backed RaBitQ split supplement codes; defaults to <code>&lt;base_file_path&gt;_supplement</code>.</td></tr>
 </tbody>
 </table>
 </div>
-<p>The <code>dim</code> value is the logical vector dimensionality (number of elements), not the byte length, so
-the same <code>dim</code> is reused across all four data types.</p>
-<h3 id="int8-input"><a class="header" href="#int8-input"><code>int8</code> input</a></h3>
-<p>Quantized <code>int8</code> vectors are passed directly via <code>Int8Vectors</code>:</p>
-<pre><code class="language-cpp">std::vector&lt;int8_t&gt; data(num_vectors * dim);  // populate with int8 elements
-auto base = vsag::Dataset::Make();
-base-&gt;NumElements(num_vectors)-&gt;Dim(dim)-&gt;Ids(ids)
-    -&gt;Int8Vectors(data.data())-&gt;Owner(false);
-</code></pre>
-<p>Build config (note <code>dtype: "int8"</code>):</p>
-<pre><code class="language-json">{
-    "dtype": "int8",
-    "metric_type": "l2",
-    "dim": 128,
-    "index_param": {
-        "base_quantization_type": "pq",
-        "max_degree": 26,
-        "ef_construction": 100,
-        "alpha": 1.2
-    }
-}
-</code></pre>
-<p>Queries use the same <code>Int8Vectors</code> setter and the same <code>dtype</code>. A runnable example is
-<a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/316_index_int8_hgraph.cpp"><code>316_index_int8_hgraph.cpp</code></a>.</p>
-<h3 id="float16--bfloat16-input"><a class="header" href="#float16--bfloat16-input"><code>float16</code> / <code>bfloat16</code> input</a></h3>
-<p>FP16 and BF16 vectors are both passed through <code>Float16Vectors</code>, which takes a <code>const uint16_t*</code>
-that points at the 16-bit storage of each element. Conversion from <code>float</code> is up to the caller;
-inside the VSAG source tree there are convenience helpers (<code>vsag::generic::FloatToFP16</code> in
-<a href="https://github.com/antgroup/vsag/blob/main/src/simd/fp16_simd.h"><code>src/simd/fp16_simd.h</code></a>
-and <code>vsag::generic::FloatToBF16</code> in
-<a href="https://github.com/antgroup/vsag/blob/main/src/simd/bf16_simd.h"><code>src/simd/bf16_simd.h</code></a>),
-but these are <strong>internal headers</strong> that are not installed under <code>include/vsag/</code>. Application code
-linking against an installed VSAG library should provide its own conversion (for example, copy
-the small helper, use <code>_cvtss_sh</code> / F16C intrinsics, or any FP16 library of choice). The snippet
-below uses the in-tree helper for brevity:</p>
-<pre><code class="language-cpp">// The fp16/bf16 helpers below live in src/simd/ and are not part of the public
-// installed headers. Replace with your own float -&gt; uint16_t conversion when
-// linking against an installed VSAG.
-#include "simd/fp16_simd.h"  // FloatToFP16 (for BF16, use simd/bf16_simd.h / FloatToBF16)
-
-std::vector&lt;uint16_t&gt; data(num_vectors * dim);
-for (size_t i = 0; i &lt; data.size(); ++i) {
-    data[i] = vsag::generic::FloatToFP16(some_float_source());
-}
-auto base = vsag::Dataset::Make();
-base-&gt;NumElements(num_vectors)-&gt;Dim(dim)-&gt;Ids(ids)
-    -&gt;Float16Vectors(data.data())-&gt;Owner(false);
-</code></pre>
-<p>Build config:</p>
-<pre><code class="language-json">{
-    "dtype": "float16",
-    "metric_type": "l2",
-    "dim": 128,
-    "index_param": {
-        "base_quantization_type": "pq",
-        "max_degree": 26,
-        "ef_construction": 100,
-        "alpha": 1.2
-    }
-}
-</code></pre>
-<p>To switch the example to BF16, change <code>dtype</code> to <code>"bfloat16"</code> and replace <code>FloatToFP16</code> with
-<code>FloatToBF16</code>; the <code>Float16Vectors</code> setter and the rest of the build/search flow stay the same.
-A runnable FP16 example is
-<a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/321_index_fp16_hgraph.cpp"><code>321_index_fp16_hgraph.cpp</code></a>.</p>
-<blockquote>
-<p><strong>Note.</strong> The header comment at the top of <code>321_index_fp16_hgraph.cpp</code> currently mentions a
-<code>BFloat16Vectors()</code> setter, but no such setter exists — <code>Float16Vectors</code> is the single entry
-point for both FP16 and BF16. Use it for both <code>dtype: "float16"</code> and <code>dtype: "bfloat16"</code>.</p>
-</blockquote>
-<p>FP16/BF16 input supports the same originally legal FP32 storage-quantizer configurations, not a separate limited quantizer list: <code>fp32</code>, <code>fp16</code>, <code>bf16</code>, ordinary <code>sq4</code>/<code>sq8</code>, <code>sq4_uniform</code>/<code>sq8_uniform</code>, <code>sq4_local</code>/<code>sq8_local</code>, <code>pq</code>, <code>pqfs</code>, <code>rabitq</code>, and eligible <code>tq</code> chains. This applies to base storage and, when enabled, precise storage; it does not make every base/precise combination legal. Existing metric, dimension, training, graph, and IO restrictions still apply. Local SQ4/SQ8 remain prohibited inside TQ chains. Split RaBitQ supports 3+5 bits, including MRLE; a split TQ chain is restricted to <code>"mrle, rabitq"</code>. HGraph fused RaBitQ remains L2/IP-only, requires flat in-memory graph storage and its existing IO constraints, and does not support TQ. Half input does not relax any of these restrictions.</p>
-<h3 id="choosing-an-input-type"><a class="header" href="#choosing-an-input-type">Choosing an input type</a></h3>
-<ul>
-<li>Pick <code>float32</code> when accuracy matters most and memory budget allows; this is the default.</li>
-<li>Pick <code>float16</code> / <code>bfloat16</code> to halve the input storage. FP16 has a smaller exponent range; BF16
-has fewer mantissa bits but the same exponent range as FP32, which is often preferable for
-embedding-style vectors.</li>
-<li>Pick <code>int8</code> when your data is already integer-quantised (e.g. produced by an upstream quantiser
-or by a model with int8 outputs). With <code>int8</code> input you typically still combine a coarse
-quantizer such as <code>pq</code> / <code>sq8</code> for the in-index storage.</li>
-</ul>
-<p>The chosen <code>dtype</code> only constrains the <strong>input</strong> representation. The on-disk / in-memory storage is
-still controlled by <code>base_quantization_type</code> (and optionally <code>precise_quantization_type</code> when
-<code>use_reorder: true</code>), so e.g. <code>dtype: "float16"</code> + <code>base_quantization_type: "sq8"</code> is valid.</p>
-<h2 id="experimental-adaptive-pruning"><a class="header" href="#experimental-adaptive-pruning">Experimental adaptive pruning</a></h2>
-<p>See <a href="adaptive_pruning.html">algorithm details, examples and related work</a>.</p>
-<p>Parameters are flat fields under <code>index_param</code> and <code>adaptive_pruning</code> is a boolean; the former
-experimental nested object and the removed <code>fill_rejected</code> option are rejected. Indexes created
-with that experimental schema must be rebuilt.</p>
-<p><code>index_param.adaptive_pruning</code> enables a multi-pass L2 neighbor selector for NSW bottom-layer
-<strong>new-node forward edges</strong>. It is disabled by default. Ordinary <code>Build</code>, parallel insertion,
-<code>Add</code>, and the NSW optimized build path (including RaBitQ split/fused) use this selector.
-Set <code>adaptive_pruning_apply_to_reverse: true</code> to also prune full bottom-layer reverse neighbor lists adaptively.
-A reverse list with free slots still appends the new edge directly. When full, the existing
-neighbor is the selection center and its old neighbors plus the new node form the candidates;
-the same alpha/step policy applies under the existing neighbor lock. Upper layers and
-update/refinement operations retain their fixed-alpha policy. Enabled ODescent, imported-cache
-builds, inner product/cosine, and <code>adaptive_pruning_apply_to_upper: true</code> remain unsupported.</p>
-<p>The following fields belong inside <code>index_param</code>. This is a GIST reference experiment,
-not a dimension-dependent default or a claim of improved performance:</p>
-<pre><code class="language-json">{
-    "alpha": 1.06,
-    "graph_type": "nsw",
-    "adaptive_pruning": true,
-    "adaptive_pruning_adjust_step": 0.06,
-    "adaptive_pruning_apply_to_reverse": false,
-    "adaptive_pruning_apply_to_upper": false
-}
-</code></pre>
+<h3 id="quantizer-tuning"><a class="header" href="#quantizer-tuning">Quantizer tuning</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Field</th><th>Default</th><th>Meaning</th></tr>
+<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>adaptive_pruning</code></td><td><code>false</code></td><td>Enable the adaptive selector</td></tr>
-<tr><td><code>adaptive_pruning_adjust_step</code></td><td><code>0.06</code></td><td>Alpha adjustment step, delta</td></tr>
-<tr><td><code>adaptive_pruning_apply_to_reverse</code></td><td><code>false</code></td><td>Also use adaptive pruning for full bottom-layer reverse lists; requires <code>adaptive_pruning: true</code></td></tr>
-<tr><td><code>adaptive_pruning_apply_to_upper</code></td><td><code>false</code></td><td>Reserved; <code>true</code> is unsupported when enabled</td></tr>
+<tr><td><code>base_pq_dim</code></td><td>int</td><td><code>1</code></td><td>Number of subspaces for <code>pq</code> and <code>pqfs</code>; set explicitly to a valid divisor of <code>dim</code>.</td></tr>
+<tr><td><code>sq4_uniform_trunc_rate</code></td><td>float</td><td><code>0.05</code></td><td>Tail truncation fraction for <code>sq4_uniform</code>, in <code>[0.0, 0.5]</code>.</td></tr>
+<tr><td><code>tq_chain</code></td><td>string</td><td>unset</td><td>Transform chain (for example <code>"mrle, rabitq"</code>); valid only when <code>base_quantization_type: "tq"</code>.</td></tr>
+<tr><td><code>mrle_dim</code></td><td>int</td><td><code>0</code></td><td>Output dimension for an MRLE stage in <code>tq_chain</code> (<code>[0, dim]</code>; <code>0</code> keeps <code>dim</code>).</td></tr>
+<tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td><code>1</code></td><td>RaBitQ base bits per dimension (<code>[1, 8]</code>), or filter bits <code>x</code> in <a href="../quantization/rabitq_split.html">RaBitQ x+y Split</a>.</td></tr>
+<tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>unset</td><td>Supplement bits <code>y</code> for RaBitQ <code>x+y</code> split (<code>x + y &lt;= 8</code>; requires <code>use_reorder: true</code> and <code>precise_quantization_type: "rabitq"</code>).</td></tr>
+<tr><td><code>rabitq_bits_per_dim_query</code></td><td>int</td><td><code>32</code></td><td>RaBitQ query bits per dimension (<code>4</code> or <code>32</code>; split storage requires <code>32</code>).</td></tr>
+<tr><td><code>rabitq_pca_dim</code></td><td>int</td><td><code>0</code></td><td>RaBitQ PCA dimension (<code>0</code> disables PCA; unsupported with fused RaBitQ).</td></tr>
+<tr><td><code>rabitq_use_fht</code></td><td>bool</td><td><code>false</code></td><td>Apply Fast Hadamard Transform rotation inside RaBitQ.</td></tr>
+<tr><td><code>rabitq_error_rate</code></td><td>float</td><td><code>1.9</code></td><td>Positive lower-bound error multiplier stored in RaBitQ codes; overridable per query.</td></tr>
+<tr><td><code>saq_avg_bits</code></td><td>float</td><td><code>4.0</code></td><td>Average bits per dimension for <code>saq</code>, in <code>[1.0, 8.0]</code>.</td></tr>
+<tr><td><code>saq_segment_count</code></td><td>int</td><td><code>0</code></td><td>Segment count for <code>saq</code> (<code>0</code> picks segment boundaries automatically).</td></tr>
+<tr><td><code>saq_random_rotation</code></td><td>bool</td><td><code>true</code></td><td>Apply an orthogonal random rotation inside each <code>saq</code> segment.</td></tr>
 </tbody>
 </table>
 </div>
-<p>The existing <code>alpha</code> is the baseline. Enabled mode requires finite alpha and delta,
-nonnegative delta, positive <code>alpha - 2*delta</code>, and finite <code>alpha + 3*delta</code>.
-Distances must be finite nonnegative L2 values from the existing build distance provider;
-this setting does not change the build quantizer.</p>
-<p>Candidates are sorted by <code>(distance, internal ID)</code>, deduplicated, and stripped of self edges.
-A candidate c is rejected if any selected s satisfies <code>alpha * d(s,c) &lt; d(center,c)</code>.
-The first pass stops at the graph’s actual maximum degree K, retaining the unscanned tail.</p>
+<p>For <code>fast_encode_rabitq</code>, <code>fast_encode_rabitq_rounds</code>, and <code>rabitq_fused_*</code>, see <a href="#fused-rabitq-with-mci-selectivity-routing">Fused RaBitQ with MCI selectivity routing</a>.</p>
+<h3 id="updates-attributes-and-lifecycle-options"><a class="header" href="#updates-attributes-and-lifecycle-options">Updates, attributes, and lifecycle options</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>use_attribute_filter</code></td><td>bool</td><td><code>false</code></td><td>Build attribute inverted lists for structured filter pushdown; see <a href="../advanced/filtered_search.html">Filtering and Hybrid Search</a>.</td></tr>
+<tr><td><code>support_remove</code></td><td>bool</td><td><code>false</code></td><td>Enable per-node version bits in graph edge records for delete tracking (does not persist <code>MARK_REMOVE</code> tombstones across snapshots).</td></tr>
+<tr><td><code>remove_flag_bit</code></td><td>uint32</td><td><code>8</code></td><td>Bit offset of the delete marker inside graph records; keep unchanged when reloading snapshots.</td></tr>
+<tr><td><code>support_force_remove</code></td><td>bool</td><td><code>false</code></td><td>Enable <code>RemoveMode::FORCE_REMOVE</code> physical deletion and graph repair.</td></tr>
+<tr><td><code>support_duplicate</code></td><td>bool</td><td><code>false</code></td><td>Group identical or near-duplicate vectors under one graph node while preserving distinct IDs.</td></tr>
+<tr><td><code>deduplicate_storage</code></td><td>bool</td><td><code>false</code></td><td>Share one physical vector slot per duplicate group (<code>nsw</code> or <code>pipnn</code> only; requires <code>support_duplicate: true</code>).</td></tr>
+<tr><td><code>duplicate_distance_threshold</code></td><td>float</td><td><code>0.0</code></td><td>Distance cutoff for duplicate grouping (<code>0.0</code> matches identical encoded vectors).</td></tr>
+<tr><td><code>use_elp_optimizer</code></td><td>bool</td><td><code>false</code></td><td>Run runtime prefetch auto-tuning after build; see <a href="../advanced/optimizer.html">Optimizer</a>.</td></tr>
+<tr><td><code>use_conjugate_graph</code></td><td>bool</td><td><code>false</code></td><td>Enable <code>Feedback</code> and <code>Pretrain</code> conjugate-graph enhancement; see <a href="../advanced/enhance_graph.html">Graph Enhancement</a>.</td></tr>
+<tr><td><code>persist_source_id</code></td><td>bool</td><td><code>false</code></td><td>Persist <code>Dataset::SourceID</code> metadata across serialization for <a href="../advanced/build_cache.html">Build Cache</a> export.</td></tr>
+<tr><td><code>label_remap_type</code></td><td>string</td><td><code>"pg"</code></td><td>Internal ID-map structure: <code>"pg"</code> or <code>"robin"</code>; must match when restoring snapshots.</td></tr>
+<tr><td><code>merge_strategy</code></td><td>string</td><td><code>"odescent"</code></td><td><code>Index::Merge</code> algorithm: <code>"odescent"</code> or <code>"fgim"</code> (homogeneous <code>float32</code>/<code>l2</code>/<code>fp32</code> graphs without deletions or attributes).</td></tr>
+<tr><td><code>fgim_refinement_iterations</code></td><td>uint64</td><td><code>4</code></td><td>Refinement iteration budget when <code>merge_strategy: "fgim"</code> (<code>0</code> skips refinement).</td></tr>
+</tbody>
+</table>
+</div>
 <ul>
-<li>If accepted A is below K, keep A and rescan rejects with <code>alpha + k*delta</code>.
-Choose k=3 for <code>K/|A| &gt; 3</code>, k=2 for <code>1.5 &lt; K/|A| &lt;= 3</code>, otherwise k=1.
-Remaining rejected candidates are not appended.</li>
-<li>If A reaches K, clear it and rescan the full sorted candidate list with <code>alpha - k*delta</code>.
-Choose k=0 for <code>|B|/K &gt;= 5</code>, k=1 for <code>2.5 &lt;= |B|/K &lt; 5</code>, otherwise k=2,
-where B contains first-pass rejects. If still below K, rescan the new rejects at baseline
-alpha. This branch never fills unconditionally.</li>
-<li>With zero delta, use one baseline pass without filling. This differs from disabled
-mode, whose original shortcut for fewer than K candidates is preserved.</li>
+<li>Fixed-width per-vector metadata uses the top-level <code>"extra_info_size"</code> integer field (outside <code>index_param</code>); see <a href="../advanced/extra_info.html">Extra Info</a>.</li>
+<li>Enabling <code>deduplicate_storage: true</code> disables <code>support_force_remove</code>, <code>Merge</code>, <code>ImportCache</code>, and <code>UpdateVector</code> on shared duplicate slots.</li>
 </ul>
-<p>The selector holds only per-call scratch data and exposes optional per-call statistics for
-tests and profiling; it does not collect global counters or change graph locking.
-Serialized indexes retain the configuration. Reload using the same enabled state and, when
-enabled, the same alpha, delta and scope settings; mismatches fail compatibility checks.
-Indexes written before this option existed default to disabled mode.</p>
 <h2 id="search-parameters"><a class="header" href="#search-parameters">Search parameters</a></h2>
-<p>Search-time parameters live under the <code>hgraph</code> sub-object:</p>
+<p>Pass search options in a JSON string under <code>"hgraph"</code>. An optional root-level <code>"threshold"</code> float (sibling of <code>"hgraph"</code>) discards <code>KnnSearch</code> results whose distance exceeds that cutoff.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>ef_search</code></td><td>int64</td><td>— (required)</td><td>Positive search-frontier size. Any value up to <code>INT64_MAX</code> is accepted; there is no <code>topk</code>-relative upper bound. Larger values increase recall, latency, and frontier memory. Omit it and parsing fails; the <code>30</code> in the parameter struct is not a usable query default.</td></tr>
-<tr><td><code>hops_limit</code></td><td>int</td><td>unlimited</td><td>Cap on the number of hops the beam search performs before returning the current frontier. A value that is <strong>not greater</strong> than <code>ef_search</code> is not applied: the parser logs a warning and restores the unlimited default, so the hop cap only takes effect above <code>ef_search</code>.</td></tr>
-<tr><td><code>skip_ratio</code></td><td>float</td><td><code>0.2</code></td><td>Performance tuning parameter for filtered search. Controls the ratio of invalid points to skip, in range <code>[0.0, 1.0]</code>. <code>skip_ratio=0.2</code> means skip 20% of invalid points and only check 80%. Higher values improve performance but may reduce recall. Only applies to searches with filters. See <a href="#filter-skip-strategy-skip_ratio-and-skip_strategy">Filter Skip Strategy</a> below.</td></tr>
-<tr><td><code>skip_strategy</code></td><td>string</td><td><code>"deterministic_accumulative"</code></td><td>Strategy for filter skipping. Options: <code>"random"</code> (random skipping) or <code>"deterministic_accumulative"</code> (deterministic cumulative skipping). See <a href="#filter-skip-strategy-skip_ratio-and-skip_strategy">Filter Skip Strategy</a> below.</td></tr>
-<tr><td><code>early_stop</code></td><td>object</td><td>absent (off)</td><td>Distance-based early termination: <code>{"type": "distance", "alpha": &lt;float&gt;}</code>. <code>alpha</code> is at least 1 and optional; when omitted it is chosen from <code>k</code>. See <a href="#distance-based-early-termination">Distance-based early termination</a>.</td></tr>
-<tr><td><code>brute_force_threshold</code></td><td>float</td><td>Ordinary HGraph: <code>0.0</code>; inline fused KNN without MCI routing: <code>0.02</code></td><td>Selectivity-aware brute-force fallback. When <code>&gt; 0</code> and the supplied filter’s <code>ValidRatio()</code> is <code>≤ brute_force_threshold</code>, the search <strong>bypasses the graph traversal entirely</strong> and runs an exact scan over the valid ids using the best available flatten codes (see the section below). Must lie in <code>[0.0, 1.0]</code>; an explicit <code>0.0</code> disables automatic scanning.</td></tr>
-<tr><td><code>rabitq_one_bit_search</code></td><td>bool</td><td><code>false</code></td><td>Enables the RaBitQ filter/lower-bound path. On an x+y split index it uses all x filter bits; see <a href="../quantization/rabitq_split.html">RaBitQ x+y Split</a>.</td></tr>
-<tr><td><code>rabitq_rerank_candidates</code></td><td>integer</td><td>unset</td><td>Optional hard cap on distinct full-code evaluations for external supplements. Must be at least k. By default the kth full distance and candidate lower bounds determine when reranking stops.</td></tr>
-<tr><td><code>rabitq_error_rate</code></td><td>float</td><td>index default</td><td>Positive lower-bound error multiplier for this search. It can be tuned without rebuilding the split index.</td></tr>
-<tr><td><code>enable_reorder</code></td><td>bool</td><td><code>true</code></td><td>Whether to re-rank coarse candidates against the precise codes. Set to <code>false</code> to skip reordering and return the approximate results directly. Use <code>use_reorder: true</code> in <code>index_param</code> to store the precise codes needed for reordering.</td></tr>
-<tr><td><code>factor</code></td><td>float</td><td><code>0.0</code></td><td>Reorder-candidate multiplier. The candidate pool starts at <code>max(ef_search, topk)</code>; when <code>&gt; 1.0</code> it is capped at <code>min(max(ef_search, topk), floor(topk * factor))</code>, so it can end up <strong>below</strong> <code>ef_search</code>. The default <code>0.0</code> keeps the <code>ef_search</code> pool. A conjugate graph raises the final pool to at least its look-at-<code>k</code> floor. Ignored when reorder is not available.</td></tr>
-<tr><td><code>parallelism</code></td><td>int</td><td><code>1</code></td><td>Number of parallel workers for a single HGraph search. Values <code>&lt;= 0</code> are reset to <code>1</code> during parsing; parallel execution requires a configured executor, otherwise the search falls back to sequential execution.</td></tr>
-<tr><td><code>timeout_ms</code></td><td>int</td><td>unlimited</td><td>Per-query wall-clock timeout in milliseconds. Ordinary graph queries start the timer after routing; prepared-filter queries also charge preparation and routing (see below). Once exceeded, the search returns completed results. Best-effort only — it does not preempt a distance-computation batch.</td></tr>
-<tr><td><code>use_extra_info_filter</code></td><td>bool</td><td><code>false</code></td><td>Create the query filter from extra-info rather than plain label membership. Requires matching extra-info columns at build time.</td></tr>
-<tr><td><code>use_conjugate_graph_search</code></td><td>bool</td><td><code>true</code></td><td>Search enhancement pass. When <code>use_conjugate_graph: true</code> was set at build time, the search expands results through the conjugate graph for potentially higher recall; set to <code>false</code> to skip it. Only takes effect when a conjugate graph was built. When an <code>external_supplement</code> index has a conjugate graph, set <code>use_conjugate_graph_search=false</code> on queries to keep full-code reads within the rerank budget.</td></tr>
-<tr><td><code>use_mci</code></td><td>bool</td><td><code>true</code></td><td>Use the built MCI routing phase during traversal. Requires an index built with MCI enabled; otherwise the flag is harmless.</td></tr>
-<tr><td><code>use_pathseer</code></td><td>bool</td><td><code>false</code></td><td>Enable <a href="#pathseer">PathSeer</a> for filtered KNN searches on the ordinary HGraph bottom layer.</td></tr>
-<tr><td><code>use_hybrid_traversal</code></td><td>bool</td><td><code>false</code></td><td>Blend MCI routing with graph traversal instead of choosing one path.</td></tr>
-<tr><td><code>search_no_lock</code></td><td>bool</td><td><code>false</code></td><td>Skip the search-side lock. Requires <code>parallelism</code> to be <code>1</code>; the caller must guarantee no concurrent modification or destruction of the index while the query runs. With <code>external_supplement</code>, first call <code>SetImmutable()</code>.</td></tr>
-<tr><td><code>mci_packed_filter</code></td><td>bool</td><td><code>true</code></td><td>Evaluate MCI filters against packed candidate blocks.</td></tr>
-<tr><td><code>mci_batch_distance</code></td><td>bool</td><td><code>true</code></td><td>Batch MCI distance computations across a candidate batch.</td></tr>
-<tr><td><code>mci_activation_cap</code></td><td>uint32</td><td><code>0</code></td><td>Maximum number of MCI cliques activated per query; <code>0</code> means unlimited.</td></tr>
-<tr><td><code>mci_hops_limit</code></td><td>uint32</td><td><code>4294967295</code></td><td>Hop cap applied to the MCI routing phase specifically.</td></tr>
-<tr><td><code>mci_expansion_idle_window</code></td><td>uint32</td><td><code>0</code></td><td>Stop MCI expansion after this many consecutive candidates without improvement; <code>0</code> disables early stop. The parser limits the value to the <code>uint32</code> range even though the field is <code>uint64</code>.</td></tr>
-<tr><td><code>hybrid_vob</code></td><td>float</td><td><code>0.0</code></td><td>Virtual out-degree budget for hybrid traversal; finite and non-negative.</td></tr>
-<tr><td><code>hybrid_filter_cost_ratio</code></td><td>float</td><td><code>1.0</code></td><td>Relative cost weight of filter evaluation against graph expansion during hybrid traversal; finite and non-negative.</td></tr>
-<tr><td><code>mci_seed_ratio</code></td><td>float</td><td><code>0.1</code></td><td>Multiplier on <code>sqrt(N)</code> that sets the base MCI seed budget; finite and non-negative. Setting it together with <code>mci_seed_coverage</code> to <code>0</code> disables seeding.</td></tr>
-<tr><td><code>mci_seed_coverage</code></td><td>float</td><td><code>1.0</code></td><td>Fraction of the valid set the seed budget is raised to cover. The raised target is used only when it fits <code>mci_seed_max_count</code> and does not exceed the live count; otherwise the coverage term is dropped entirely rather than truncated. Finite and non-negative.</td></tr>
-<tr><td><code>mci_seed_max_count</code></td><td>int64</td><td><code>32768</code></td><td>Cap for the <code>mci_seed_coverage</code> term above; <code>0</code> means unlimited. Replacement for the removed <code>mci_seed_count</code>, which is rejected outright.</td></tr>
-<tr><td><code>hgraph_valid_ratio_threshold</code></td><td>float</td><td><code>0.05</code></td><td>Filter selectivity below which MCI routing may be skipped, in <code>[0, 1]</code>.</td></tr>
+<tr><td><code>ef_search</code></td><td>int64</td><td>required</td><td>Search beam width (<code>&gt;= 1</code>). Higher values raise recall, latency, and per-query memory.</td></tr>
+<tr><td><code>enable_reorder</code></td><td>bool</td><td><code>true</code></td><td>Rescore coarse candidates using precise codes when built with <code>use_reorder: true</code>.</td></tr>
+<tr><td><code>factor</code></td><td>float</td><td><code>0.0</code></td><td>Reorder pool cap multiplier; when <code>&gt; 1.0</code>, caps reranked candidates at <code>floor(topk * factor)</code>.</td></tr>
+<tr><td><code>hops_limit</code></td><td>uint32</td><td>unlimited</td><td>Maximum graph expansion hops; ignored unless set strictly greater than <code>ef_search</code>.</td></tr>
+<tr><td><code>early_stop</code></td><td>object</td><td>unset</td><td>Distance-ratio early stop config: <code>{"type": "distance", "alpha": &lt;float&gt;}</code>.</td></tr>
+<tr><td><code>use_extra_info_filter</code></td><td>bool</td><td><code>false</code></td><td>Evaluate query filter predicates against stored <code>extra_info</code> bytes rather than IDs.</td></tr>
+<tr><td><code>skip_ratio</code></td><td>float</td><td><code>0.2</code></td><td>Fraction of invalid-candidate filter checks skipped during filtered traversal (<code>[0.0, 1.0]</code>).</td></tr>
+<tr><td><code>skip_strategy</code></td><td>string</td><td><code>"deterministic_accumulative"</code></td><td>Filter-skip scheduling mode: <code>"deterministic_accumulative"</code> or <code>"random"</code>.</td></tr>
+<tr><td><code>brute_force_threshold</code></td><td>float</td><td><code>0.0</code></td><td>Filter pass-rate cutoff (<code>[0.0, 1.0]</code>) for exact scan fallback (<code>0.02</code> on inline fused KNN without MCI).</td></tr>
+<tr><td><code>parallelism</code></td><td>int</td><td><code>1</code></td><td>Intra-query worker threads (requires a thread-pool <code>Resource</code>; <code>&lt;= 0</code> resets to <code>1</code>).</td></tr>
+<tr><td><code>timeout_ms</code></td><td>int</td><td>unlimited</td><td>Best-effort per-query wall-clock budget in milliseconds checked between distance batches.</td></tr>
+<tr><td><code>use_conjugate_graph_search</code></td><td>bool</td><td><code>true</code></td><td>Expand final results through the conjugate graph when built with <code>use_conjugate_graph: true</code>.</td></tr>
+<tr><td><code>search_no_lock</code></td><td>bool</td><td><code>false</code></td><td>Skip read locks when <code>parallelism: 1</code> and the caller guarantees zero concurrent mutations.</td></tr>
+<tr><td><code>rabitq_one_bit_search</code></td><td>bool</td><td><code>false</code></td><td>Enable RaBitQ lower-bound screening (uses all <code>x</code> filter bits on <code>x+y</code> split indexes).</td></tr>
+<tr><td><code>rabitq_rerank_candidates</code></td><td>uint32</td><td>unset</td><td>Hard cap (<code>&gt;= topk</code>) on full-code evaluations for <code>external_supplement</code> fused RaBitQ.</td></tr>
+<tr><td><code>rabitq_error_rate</code></td><td>float</td><td>build value</td><td>Per-query override for the positive RaBitQ lower-bound error multiplier.</td></tr>
 </tbody>
 </table>
 </div>
-<p>The root-level <code>threshold</code> key (sibling of <code>hgraph</code>, not a member of it) is also honoured: a
-finite numeric value discards KNN candidates whose distance exceeds it. It is read by
-<code>ParseSearchThreshold</code> before the <code>hgraph</code> object is parsed.</p>
-<pre><code class="language-cpp">auto result = index-&gt;KnnSearch(
-    query, topk, R"({"hgraph": {"ef_search": 200}})").value();
-</code></pre>
-<h3 id="fused-rabitq-with-mci-selectivity-routing"><a class="header" href="#fused-rabitq-with-mci-selectivity-routing">Fused RaBitQ with MCI selectivity routing</a></h3>
-<p>Build the inline fused index with <code>use_mci: true</code> to create its MCI companion. For an ID predicate
-that provides valid IDs or a supported bitset seed source, non-iterator KNN preserves the
-routing rule: <code>p &lt; hgraph_valid_ratio_threshold</code> selects MCI; otherwise the query
-continues through the fused HGraph/scan path. Here <code>p</code> is the filter’s <code>ValidRatio()</code>;
-the threshold defaults to <code>0.05</code>. Queries selected for MCI do not sample the predicate or apply
-the implicit 2% fused scan threshold. When MCI declines a query, the default fused
-selectivity preparation and 2% scan fallback remain available. MCI searches the companion using the best available distance codes;
-it does not use the specialized fused traversal loop.</p>
-<pre><code class="language-json">{"hgraph":{"ef_search":100,"use_mci":true,"hgraph_valid_ratio_threshold":0.05,"rabitq_one_bit_search":true}}
-</code></pre>
-<p>For fused 3+5 on AVX-512, <code>rabitq_one_bit_search: true</code> and <code>mci_batch_distance: true</code>
-enable Batch4 3-bit screening inside MCI. A conservative full-code distance bound decides
-which candidates need the remaining 5-bit score; refinement reuses the 3-bit inner product.
-The result cutoff uses the requested <code>topk</code>, while clique navigation keeps its <code>ef_search</code>
-frontier and complete distances. Candidates are skipped only when they cannot improve either
-frontier or results. When the candidate count does not exceed <code>topk</code>, MCI keeps the full-code
-Batch4 path. Three scalar projection/bound fields reuse existing affine metadata; record sizes
-are unchanged and no full-code cache is added. Codec version 2 persists these fields;
-loading version 1 rebuilds them once, while version 2 loads without rewriting the records.</p>
-<p>An explicit positive <code>brute_force_threshold</code> retains scan priority. An explicit zero disables
-scanning and keeps the MCI/HGraph split. Without a usable MCI companion/seed source, or with
-attribute or SearchRequest bitset predicates, the existing fused HGraph/scan routing remains
-in effect. <code>use_hybrid_traversal</code> is a separate joint-traversal mode and is unchanged. Inspect
-<code>mci_hybrid_route</code> (<code>mci</code>, <code>hgraph</code>, or <code>brute_force</code>) to verify the selected route.</p>
+<p>For experimental filtered-traversal and MCI routing keys (<code>use_pathseer</code>, <code>use_mci</code>, <code>hgraph_valid_ratio_threshold</code>, <code>use_hybrid_traversal</code>, <code>hybrid_*</code>, and <code>mci_*</code>), see <a href="#fused-rabitq-with-mci-selectivity-routing">Fused RaBitQ with MCI selectivity routing</a> and <a href="../advanced/hgraph_mci_companion.html">HGraph MCI Companion</a>.</p>
 <h3 id="distance-based-early-termination"><a class="header" href="#distance-based-early-termination">Distance-based early termination</a></h3>
-<p>For most queries to reach a recall target, a fixed <code>ef_search</code> has to be set for the harder
-ones among them. An optional <code>early_stop</code> object lets a query finish before the fixed-width
-search would end, once the remaining candidates are clearly farther than the results it already
-holds.</p>
-<h4 id="turning-it-on"><a class="header" href="#turning-it-on">Turning It On</a></h4>
-<p>Keep the <code>ef_search</code> you already use and add <code>early_stop</code> with <code>type</code> set to <code>"distance"</code>
-inside the <code>hgraph</code> search parameters. The simplest form omits <code>alpha</code> and uses a default
-chosen from <code>k</code>:</p>
-<pre><code class="language-json">{"hgraph":{"ef_search":600,"early_stop":{"type":"distance"}}}
+<p>When <code>ef_search</code> is sized for hard queries, easy queries waste hops after finding all true neighbors. Adding <code>early_stop</code> ends traversal once <code>k</code> eligible results exist and the nearest unexpanded candidate is at least <code>alpha</code> times as far as the current <code>k</code>-th result:</p>
+<pre><code class="language-json">{"hgraph": {"ef_search": 400, "early_stop": {"type": "distance", "alpha": 1.15}}}
 </code></pre>
-<p>To set <code>alpha</code> yourself, give it inside <code>early_stop</code>:</p>
-<pre><code class="language-json">{"hgraph":{"ef_search":600,"early_stop":{"type":"distance","alpha":1.1}}}
-</code></pre>
-<p><code>alpha</code> must be finite and at least 1; other keys inside <code>early_stop</code> are rejected.</p>
-<h4 id="expected-effect"><a class="header" href="#expected-effect">Expected Effect</a></h4>
-<p>With <code>early_stop</code>, a search can only end earlier than it would under the same <code>ef_search</code>.
-With FP32 base codes, no reordering and no conjugate graph, a query returns either the same
-results as before or misses some of the neighbours it found before.</p>
-<p>The gain in throughput follows the share of distance computations saved, which is large where
-the fixed <code>ef_search</code> is far above what most queries need. On ten public datasets, with
-<code>ef_search</code> calibrated so that 99% of calibration queries reach the recall target and <code>alpha</code>
-calibrated as described below, QPS with 1 or 8 query threads rose by 10% or more at a mean
-recall loss of at most 0.5 points at two or more recall targets on eight of them; the
-measurements are in <a href="https://github.com/antgroup/vsag/pull/3149">#3149</a>. The rule did not help
-when text queries searched image vectors (COCO-T2I), seldom helped on SIFT, and gained little
-where <code>ef_search</code> was close to <code>k</code>. The default <code>alpha</code> saves much less than a calibrated one.</p>
-<p>The slowest queries seldom meet the stopping condition, so P99 latency usually changes
-little. Do not count on the rule to lower P99.</p>
-<h4 id="choosing-alpha"><a class="header" href="#choosing-alpha">Choosing <code>alpha</code></a></h4>
-<p>When <code>alpha</code> is omitted, it is chosen from <code>k</code>: <code>1.5</code> at <code>k = 10</code>, <code>1.15</code> for <code>k &gt;= 100</code>,
-linear in <code>log10(k)</code> in between and rising to <code>1.85</code> at <code>k = 1</code>. A larger <code>k</code> puts the kth
-distance farther out, so the same ratio stops later; this is why the default <code>alpha</code> falls as
-<code>k</code> grows.</p>
-<p>The default is conservative. In the measurements above (<code>ef_search</code> calibrated for 99% of
-queries), values calibrated per configuration ranged from 1.06 to 1.52 at <code>k = 10</code> and from
-1.02 to 1.21 at <code>k = 100</code>; most were below the default and saved more work. To calibrate
-<code>alpha</code> on your own data, use separate queries for calibration and for the check, as those
-measurements did (see #2941):</p>
-<ol>
-<li>Prepare two disjoint sets of queries with ground truth, one for calibration and one for the
-check.</li>
-<li>With <code>early_stop</code> off, find the smallest <code>ef_search</code> your search over widths finds at which
-the required share of calibration queries reaches the recall target.</li>
-<li>Keep that <code>ef_search</code>, turn <code>early_stop</code> on and try <code>alpha</code> on a grid. Keep the values for
-which that value and every larger one on the grid still reach the required share and keep
-the mean recall loss plus two standard errors within your tolerance (0.5 points in our
-measurements). Among them, take the one with the fewest distance computations, which is
-usually the smallest.</li>
-<li>Check recall, query coverage and end-to-end time (or QPS) on the other set.</li>
-</ol>
-<p>How well this transfers to new queries depends on the number of calibration queries. With
-about 5000 calibration queries (six datasets), the <code>alpha</code> chosen this way passed at every
-configuration. With 398 to 1270 calibration queries (DBpedia, Cohere, LAION), it failed at
-3 of the 15 configurations where the fixed search passed. Enlarging <code>alpha - 1</code> by 25% as a
-margin repaired all three, and lowered the distance computations saved over those 15
-configurations from 38.6% to 27.9%. With few calibration queries, add such a margin.</p>
-<p>For the same <code>ef_search</code>, a larger <code>alpha</code> follows the same traversal and stops later, so with
-FP32 base codes, no reordering and no conjugate graph it never returns worse results. With
-quantized base codes the rule compares the traversal’s approximate distances, and with
-reordering or a conjugate graph the later stage receives a different set of candidates, so
-recall need not be monotone in <code>alpha</code>. Calibrate it separately for each of these settings.</p>
-<h4 id="where-it-applies"><a class="header" href="#where-it-applies">Where It Applies</a></h4>
 <ul>
-<li><strong>Supported</strong>: KNN search on <code>l2</code> or <code>cosine</code> with any base quantization, reordering (the
-rule acts on the traversal’s base-code distances and the reorder stage then rescores the
-candidates it kept), conjugate graph search, <code>parallelism</code>, filters, batched queries and
-concurrent requests.</li>
-<li><strong>Rejected with an error</strong>: the inner-product metric (its distances can be negative, so the
-ratio has no meaning; for normalized embeddings, <code>cosine</code> gives the same ranking), custom
-distance callbacks, range search, iterator search, search sessions and fused RaBitQ split
-storage.</li>
-<li><strong>Unaffected</strong>: when an MCI, hybrid-traversal or brute-force route answers the query, the
-rule does not run and the search proceeds as before.</li>
+<li>Omit <code>alpha</code> to use the conservative <code>k</code>-based default (<code>1.85</code> at <code>k = 1</code>, <code>1.5</code> at <code>k = 10</code>, <code>1.15</code> for <code>k &gt;= 100</code>, log-linear in between), or calibrate a smaller <code>alpha &gt;= 1.0</code> on held-out queries for higher QPS.</li>
+<li>Supported for <code>l2</code> and <code>cosine</code> <code>KnnSearch</code> (including filters and <code>use_reorder</code>). Rejected on <code>ip</code>, <code>RangeSearch</code>, iterators, search sessions, custom distance callbacks, and fused RaBitQ.</li>
+<li>Automatically skipped when <code>ef_search &lt;= 1.25 * k</code> or when MCI / brute-force routing handles the query. Queries that run the rule report <code>early_stop_count</code> in search statistics.</li>
 </ul>
-<p>The rule is also skipped when the search width (<code>ef_search</code>, raised to at least <code>k</code>) is at most
-1.25 times <code>k</code>: the search runs as if <code>early_stop</code> were absent, and the index logs a warning
-the first time this happens. That close to <code>k</code> the rule rarely ends a search early, while its
-own top-k state still costs time.</p>
-<h4 id="checking-that-it-runs"><a class="header" href="#checking-that-it-runs">Checking That It Runs</a></h4>
-<p>A search that runs the rule reports <code>early_stop_count</code> in its statistics: 1 if the rule ended
-it and 0 if not; a batch reports how many of its queries the rule ended. The count is absent
-when the rule did not run: not requested, skipped near <code>k</code>, or answered by a route other than
-the graph traversal. In the search reasoning report, a search the rule ended gives
-<code>distance_early_stop</code> as its termination reason.</p>
-<h4 id="the-stopping-rule"><a class="header" href="#the-stopping-rule">The Stopping Rule</a></h4>
-<p>Once the search holds <code>k</code> eligible results, it stops when the nearest candidate still
-waiting to be expanded is at least <code>alpha</code> times as far as the current kth result.
-Candidate admission and the normal fixed-ef termination are unchanged, so a query that never
-meets this condition follows the same traversal and returns the same results as without
-<code>early_stop</code>; keeping the stop state up to date still costs some time. A distance
-<code>threshold</code>, if set, still filters the selected results afterwards and may return fewer than <code>k</code>.</p>
-<p>Distances are VSAG scores: squared distance for <code>l2</code> and <code>1 - cosine</code> for <code>cosine</code>. For
-normalized vectors <code>1 - cosine</code> is half the squared L2 distance, so an <code>alpha</code> means the same
-for both metrics.</p>
-<p>The rule is adapted from <a href="https://arxiv.org/html/2505.15636v1#A2">Distance Adaptive Beam Search, Algorithm 2</a>.
-This implementation keeps VSAG’s fixed-width traversal and distance scores, so the paper’s
-guarantee for metric spaces and navigable graphs does not carry over.</p>
 <h3 id="brute-force-fallback-under-highly-selective-filters-brute_force_threshold"><a class="header" href="#brute-force-fallback-under-highly-selective-filters-brute_force_threshold">Brute-force fallback under highly selective filters (<code>brute_force_threshold</code>)</a></h3>
-<p>Graph traversal is the right strategy when most candidates pass the filter — the
-graph quickly reaches the neighborhood of the query. As filter selectivity
-increases (only a tiny fraction of vectors survive), the beam has to expand far
-more nodes just to fill <code>ef_search</code> with <strong>valid</strong> candidates, and recall drops.
-At low passing rates, scanning only the surviving IDs avoids most graph traversal.</p>
-<p><code>brute_force_threshold</code> lets HGraph make that switch automatically on a
-per-query basis:</p>
-<pre><code class="language-cpp">// Scan the matching IDs when the active filter keeps ≤ 1% of IDs.
-auto params = R"({"hgraph": {"ef_search": 200, "brute_force_threshold": 0.01}})";
-auto result = index-&gt;KnnSearch(query, topk, params, my_filter).value();
+<p>When a filter rejects almost all vectors (for example keeping <code>&lt;= 1%</code>), graph beam search expands many dead-end nodes and loses recall. Setting <code>brute_force_threshold</code> switches low-pass-rate queries directly to a flat scan over matching IDs:</p>
+<pre><code class="language-json">{"hgraph": {"ef_search": 200, "brute_force_threshold": 0.01}}
 </code></pre>
-<p>With <code>external_supplement</code>, filtered KNN traverses the in-memory graph and reads supplements only for eligible rerank candidates. The scan threshold does not change this route, and this layout requires MCI to be disabled.</p>
-<p>Non-iterator inline fused RaBitQ KNN queries enable a <code>0.02</code> threshold by default unless the query is selected for MCI. Set
-<code>brute_force_threshold: 0</code> explicitly to disable it. ID predicates, attribute expressions,
-bitsets and deletion marks are combined with AND. Attribute filtering requires
-<code>use_attribute_filter: true</code> at build time.</p>
-<p>For callback predicates, fused queries sample selectivity and enumerate actual matching IDs when a scan may
-be appropriate. Scan routing uses the exact matching fraction, so inaccurate <code>ValidRatio()</code>
-hints cannot change predicate correctness. Attribute expressions run once per request;
-batch queries reuse preparation. Attribute bitsets enumerate IDs only when the set fits the scan budget,
-then apply the ID, bitset and deletion predicates. Dense and explicitly graph-only queries retain the compact
-predicate. Callback enumeration stops as soon as the set exceeds the scan threshold; preparation avoids
-an N-byte bitmap and moves the sparse ID list instead of copying it. Scans visit matching IDs without graph routing
-or a subsequent reorder pass. Attribute expressions and SearchRequest bitset predicates use the HGraph/scan path; MCI fast paths remain limited to the original ID predicate. Distances use the final codes or raw vectors and retain the
-quantization error of the selected codes. Scans honor <code>timeout_ms</code> between distance batches and return
-completed results with <code>is_timeout=true</code> when the budget expires; an active distance batch is not interrupted. Preparation checks deadlines periodically while sampling and enumerating predicates.
-The first query’s budget includes shared filter preparation and routing; later batch queries start their
-own budgets. If preparation expires before search begins, the query evaluates no distances and reports
-<code>mci_hybrid_route="timeout"</code>. Batch rows keep their <code>-1</code>/infinity padding, and <code>batch_routes.timeout</code>
-counts rows that expired before a search route ran. Scans exclude unfinished Add code slots even when
-out-of-order publication advances the index watermark past them.</p>
-<p>Ordinary HGraph retains at most 1,024 prepared matching IDs (4 KiB). Above that limit it keeps exact selectivity routing and streams predicate matches in batches of 64 instead of retaining the matching set. An explicit threshold of <code>1.0</code> streams immediately without preparing IDs. Fused preparation keeps its existing scan budget.</p>
-<p>How it works (<code>src/algorithm/hgraph/hgraph_search.cpp</code>):</p>
 <ul>
-<li>Ordinary HGraph explicit fallback requires a positive threshold and a predicate. Prepared predicates use their actual selectivity; paths without preparation retain these hint-based conditions:
+<li>Applies to non-iterator <code>KnnSearch</code> (including <code>SearchWithRequest</code>) and <code>RangeSearch</code> when a filter is supplied and the measured or <code>Filter::ValidRatio()</code> pass rate is <code>&lt;= brute_force_threshold</code>.</li>
+<li>Scans compute distances in 64-vector batches using the most accurate stored representation (<code>store_raw_vector</code>, then <code>precise</code> codes, then <code>base</code> codes) and skip redundant post-search reranking.</li>
+<li>Start around <code>0.01</code>–<code>0.05</code> for selective filters. See <a href="../advanced/filtered_search.html">Filtering and Hybrid Search</a> and <code>examples/cpp/322_feature_hgraph_brute_force_threshold.cpp</code>.</li>
+</ul>
+<h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/indexes/hgraph-overview.svg" alt="HGraph overview"><span class="img-wrapper"><img src="../figures/indexes/hgraph-overview.svg" alt="HGraph overview"></span></label></p>
+<p>HGraph arranges vectors in a multi-layer proximity graph where sparse upper layers route queries quickly to the target neighborhood and the dense bottom layer connects every vector up to <code>max_degree</code> neighbors. During build, nodes are linked via incremental <code>nsw</code> insertion (default) or batch <code>odescent</code> refinement. Base vector storage uses <code>base_quantization_type</code> so in-traversal distance checks stay compact and cache-friendly. At query time, greedy routing descends to the bottom layer and expands a frontier of <code>ef_search</code> candidates. When <code>use_reorder: true</code> is configured, HGraph rescores the top candidates against <code>precise_quantization_type</code> before returning the final <code>topk</code> results.</p>
+<h2 id="constraints-and-pitfalls"><a class="header" href="#constraints-and-pitfalls">Constraints and pitfalls</a></h2>
 <ul>
-<li><code>brute_force_threshold &gt; 0.0</code>, <strong>and</strong></li>
-<li>a filter is supplied, <strong>and</strong></li>
-<li><code>filter-&gt;ValidRatio() &lt;= brute_force_threshold</code>.</li>
+<li><strong><code>ef_search</code> is mandatory and should be <code>&gt;= topk</code></strong>: omitting <code>ef_search</code> fails JSON parsing; setting <code>ef_search &lt; topk</code> starves the beam of exploration headroom.</li>
+<li><strong>Degree and build-beam bounds</strong>: <code>max_degree</code> must lie in <code>[4, max(dim, 128)]</code>, and <code>ef_construction</code> must lie in <code>[max_degree, max(1000, 100 * max_degree)]</code>.</li>
+<li><strong>Duplicate IDs are skipped, not overwritten</strong>: <code>Build</code> and <code>Add</code> ignore any ID already in the index (or repeated in the same call) and return it in the failed-IDs list. Use <code>UpdateVector</code> or <code>Remove</code> then <code>Add</code> to replace a vector.</li>
+<li><strong>Freeze read-only indexes with <code>SetImmutable()</code></strong>: calling <code>SetImmutable()</code> permanently disables mutations (<code>Add</code>, <code>Remove</code>, <code>Update*</code>, <code>Tune</code>) and drops per-node search locks; it is required before using <code>search_no_lock: true</code> with <code>external_supplement</code>.</li>
+<li><strong>Marked deletions do not survive snapshots</strong>: in ordinary (non-MCI) HGraph, <code>Remove(..., RemoveMode::MARK_REMOVE)</code> keeps deletion markers in memory only, even with <code>support_remove: true</code>, so saving and reloading can make marked IDs searchable again (and promoted generic <code>lazy</code> HGraph rejects <code>Serialize</code> and <code>Clone</code> with <code>UNSUPPORTED_INDEX_OPERATION</code> when marked deletions exist). Rebuild from live rows before saving, reapply deletions after loading, or use <code>RemoveMode::FORCE_REMOVE</code> (<code>support_force_remove: true</code>).</li>
+<li><strong><code>SerializeStreaming</code> / <code>Index::Load</code> exclusions</strong>: streaming serialization is unsupported when <code>use_mci: true</code> or <code>pipnn_incremental_add: true</code>; use <code>Serialize</code> / <code>Deserialize</code> (or <code>save</code> / <code>load</code> in <code>pyvsag</code>).</li>
+<li><strong>Distinct disk paths</strong>: disk IO backends default to <code>"./default_file_path"</code>; always set unique <code>*_file_path</code> paths per index and component to avoid overwriting files.</li>
 </ul>
-</li>
-<li>On paths using hints without preparation, <code>Filter::ValidRatio()</code> controls routing. See
-<a href="../advanced/filtered_search.html">Filtered Search</a> for the API contract.</li>
-<li>The scan iterates every valid inner id and computes distances in batches of
-64 using the most precise flatten storage available (raw vectors if
-<code>store_raw_vector</code> was set, otherwise the high-precision reorder codes when
-<code>use_reorder=true</code>, otherwise the base quantized codes).</li>
-<li>Because the scan already uses precise codes when present, the post-search
-reorder pass is <strong>skipped</strong> for queries that took the brute-force branch.</li>
-<li>Applies to <code>KnnSearch</code> (the non-iterator overload, which is what
-<code>SearchWithRequest</code> and the standard <code>KnnSearch(query, k, params, filter)</code>
-call) and to <code>RangeSearch</code>. It does <strong>not</strong> apply to the iterator-style
-<code>KnnSearch(..., IteratorContext*&amp;, ...)</code>, because a single sweep cannot be
-paged across multiple iterator calls.</li>
-</ul>
-<p>Picking a value:</p>
-<ul>
-<li>Ordinary HGraph keeps its <code>0.0</code> default; inline fused KNN uses <code>0.02</code> unless the query is selected for MCI.</li>
-<li>For highly selective filters, <code>0.01–0.05</code> is a reasonable starting point.
-Setting it higher than that effectively turns the index into a brute-force
-scanner whenever a filter is present.</li>
-<li>Callback preparation uses a sample of at most 256 records and, when needed, a full pass over N indexed records. Attribute bitsets enumerate IDs only within the scan budget; dense graph queries retain compact predicates. Scanning computes distances only for the M vectors passing every predicate; batch queries reuse preparation.</li>
-</ul>
-<p>See
-<a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/322_feature_hgraph_brute_force_threshold.cpp"><code>322_feature_hgraph_brute_force_threshold.cpp</code></a>
-for a runnable brute-force fallback example.</p>
-<h3 id="pathseer"><a class="header" href="#pathseer">PathSeer</a></h3>
-<p>Set <code>use_pathseer</code> to <code>true</code> to use <a href="https://weaviate.io/blog/pathseer-filtered-vector-search">Weaviate’s PathSeer traversal</a> on an existing HGraph index. Scan and MCI routing take priority. To isolate PathSeer for a filtered KNN query, use these search parameters.</p>
-<pre><code class="language-json">{
-  "hgraph": {
-    "ef_search": 200,
-    "parallelism": 1,
-    "use_pathseer": true,
-    "use_mci": false,
-    "brute_force_threshold": 0.0
-  }
-}
-</code></pre>
-<p>PathSeer replaces <code>skip_ratio</code> and <code>skip_strategy</code> during ordinary single-worker traversal. Unfiltered, range, custom-distance, multi-worker, fused and hybrid searches keep their existing behavior, as do indexes with <code>support_duplicate</code> enabled.</p>
-<ul>
-<li>While the eligible candidate count is below the search width <code>ef</code>, each expansion also checks two-hop neighbors. The bottom layer’s maximum degree limits how many two-hop entries the search inspects per expansion. Only matching two-hop neighbors qualify for distance computation.</li>
-<li>Once the result heap reaches the pruning threshold, the search skips a one-hop edge if both endpoints fail the filter. Skipping an edge leaves the neighbor unvisited, so the search can still score it if it encounters it later from a matching node. The threshold is <code>min(ef, eligible_count)</code> when the exact count is available and <code>ef</code> otherwise. The same threshold applies to the distance-based convergence check.</li>
-</ul>
-<p>A very selective filter can still require extensive traversal. Compare recall and latency against MCI or a scan on your workload.</p>
-<h3 id="filter-skip-strategy-skip_ratio-and-skip_strategy"><a class="header" href="#filter-skip-strategy-skip_ratio-and-skip_strategy">Filter Skip Strategy (skip_ratio and skip_strategy)</a></h3>
-<p>Fused KNN supports these parameters by deferring rejected bridge nodes. When the primary
-frontier is exhausted, deferred nodes are checked against the accepted-candidate boundary. With reorder enabled, rejected bridges use their distance lower bound for traversal so a poor coarse estimate cannot hide an eligible bridge.
-Rejected nodes do not consume the accepted-candidate budget, and filling topk does not
-permanently discard unchecked bridges.</p>
-<p>The following probabilistic behavior describes the ordinary HGraph loop.</p>
-<p>When searching with a filter, HGraph needs to frequently call Filter::CheckValid() during graph traversal to verify whether each candidate point is valid. This check can be expensive (especially for complex filter logic). skip_ratio and skip_strategy provide a probabilistic optimization: they skip some filter checks to speed up the search, but may reduce recall.</p>
-<h4 id="how-it-works-1"><a class="header" href="#how-it-works-1">How It Works</a></h4>
-<p>This is a probabilistic optimization strategy: we don’t know in advance which points are valid, so we decide probabilistically whether to visit each point.</p>
-<ul>
-<li>skip_ratio (default 0.2): Controls the aggressiveness of skipping filter checks. skip_ratio=0.2 means skip 20% of candidate checks and only check 80%. Higher values skip more, making search faster but potentially reducing recall.</li>
-<li>skip_strategy (default “deterministic_accumulative”): Determines how skipping is distributed:
-<ul>
-<li>“random”: Random skipping. Each point is visited independently with probability <code>visit_ratio = valid_ratio + (1 - valid_ratio) * (1 - skip_ratio)</code>, so roughly a <code>1 - skip_ratio</code> fraction of invalid points are skipped.</li>
-<li>“deterministic_accumulative”: Deterministic cumulative skipping. Emits visit decisions at fixed intervals so that the long-run visit ratio matches the target <code>visit_ratio</code>, with lower variance than the random strategy.</li>
-</ul>
-</li>
-</ul>
-<p>The specific formula:</p>
-<ul>
-<li>Let valid_ratio be the filter’s global validity rate (from Filter::ValidRatio())</li>
-<li>Probability of visiting each point = valid_ratio + (1 - valid_ratio) * (1 - skip_ratio)</li>
-<li>In expectation, this targets skipping about skip_ratio of invalid candidate checks when Filter::ValidRatio() is accurate</li>
-</ul>
-<h4 id="usage-examples"><a class="header" href="#usage-examples">Usage Examples</a></h4>
-<pre><code class="language-cpp">// Conservative setting: skip 10% of invalid candidate checks, suitable for high-recall
-// scenarios where latency is less critical
-auto params = R"({"hgraph": {"ef_search": 200, "skip_ratio": 0.1}})";
-auto result = index-&gt;KnnSearch(query, topk, params, my_filter).value();
-
-// Use random strategy
-auto params = R"({"hgraph": {"ef_search": 200, "skip_ratio": 0.2, "skip_strategy": "random"}})";
-auto result = index-&gt;KnnSearch(query, topk, params, my_filter).value();
-
-// Aggressive skipping: skip 50% of invalid candidate checks for lower latency
-auto params = R"({"hgraph": {"ef_search": 200, "skip_ratio": 0.5}})";
-auto result = index-&gt;KnnSearch(query, topk, params, my_filter).value();
-</code></pre>
-<h4 id="choosing-values"><a class="header" href="#choosing-values">Choosing Values</a></h4>
-<ul>
-<li>Default 0.2: Suitable for most scenarios, balancing performance and recall.</li>
-<li>0.1 or lower: Conservative setting, suitable for scenarios with high recall requirements where latency is less critical.</li>
-<li>0.5 or higher: Aggressive skipping, suitable for latency-sensitive scenarios where recall degradation is acceptable (e.g., real-time recommendation systems).</li>
-<li>0.0: Don’t skip any points, equivalent to disabling this optimization (all points will be checked).</li>
-</ul>
-<p>Important notes:</p>
-<ul>
-<li>Only applies to searches with filters. These parameters are ignored when no filter is present.</li>
-<li>Performance optimization works better when Filter::ValidRatio() is accurately estimated.</li>
-<li>Can be used together with brute_force_threshold: when the filter is very strict (ValidRatio is very small), brute_force_threshold will trigger brute-force fallback; otherwise, graph traversal + skip optimization is used.</li>
-</ul>
-<h2 id="when-to-use-hgraph"><a class="header" href="#when-to-use-hgraph">When to use HGraph</a></h2>
-<ul>
-<li>Dense float vectors with dimensions roughly between 64 and 4096.</li>
-<li>Latency-sensitive queries where high recall matters.</li>
-<li>Mixed workloads with incremental insertion (optionally force removal via <code>support_force_remove</code>).</li>
-<li>Memory-constrained deployments that benefit from <code>sq8</code> / <code>sq4_uniform</code> / <code>pq</code> — often
-in combination with <code>use_reorder</code> to recover recall.</li>
-</ul>
-<p>For repeated daily or snapshot builds with stable source identifiers, see
-<a href="../advanced/build_cache.html">HGraph Build Cache</a>. It documents <code>Dataset::SourceID</code>,
-<code>ExportCache</code>/<code>ImportCache</code>, <code>persist_source_id</code>, and cache hit-rate diagnostics.</p>
-<p>If your workload is partition-heavy (coarse-grained buckets scanned per query) or
-strongly I/O-bound on a SSD, compare against <a href="ivf.html">IVF</a> before committing to HGraph.</p>
-<h2 id="fgim-merge-opt-in"><a class="header" href="#fgim-merge-opt-in">FGIM merge (opt-in)</a></h2>
-<p>Set <code>merge_strategy: "fgim"</code> in the destination HGraph parameters to use FGIM
-through the existing <code>Index::Merge(vector&lt;MergeUnit&gt;)</code> API. The default remains
-<code>"odescent"</code>. <code>fgim_refinement_iterations</code> is a non-negative integer (default 4);
-zero disables refinement. This is an iteration budget, not a guarantee of
-convergence. Setting this option alone keeps the default <code>odescent</code>
-strategy; VSAG reports a warning when the option is supplied for another strategy.
-The persistent k-NNG degree bound is the destination
-<code>max_degree</code>; CrossQuery uses <code>ceil(k / (number_of_sources - 1))</code> for both top-k
-and search width.</p>
-<p>The non-empty destination, if present, is the first source. At least two non-empty
-source graphs are required. Sources must have successful builds, homogeneous
-float32/L2/FP32 storage, and no concurrent mutation. This first implementation
-rejects deletion, duplicate tracking/storage, conjugate graphs, MCI, attributes,
-extra information and persisted source IDs. Set <code>support_duplicate: false</code> and
-<code>deduplicate_storage: false</code> explicitly.</p>
-<p>Existing destination labels are retained. Each MergeUnit callback maps external
-labels once; a null callback means identity mapping. Filtering through a false
-callback result and collisions in the resulting labels are rejected before
-destination data is changed. Source indexes are not modified.</p>
-<p>FGIM builds an initial k-NNG, refines it, selects bottom neighbors, adds reverse
-connections and rebuilds upper layers using existing HGraph insertion primitives.
-It does not concatenate old upper layers. Performance and recall depend on the
-data and degree/iteration settings; this option does not guarantee a speedup or
-full graph connectivity. Allocation or storage failures during publication do
-not provide transactional rollback.</p>
-<p>Refinement and reconstruction each use an additional FP32 vector buffer of
-<code>N * dimension * sizeof(float)</code> bytes. These buffers are released between stages;
-peak memory also includes the source indexes and intermediate neighbor lists.
-The destination graph must be writable; read-only <code>reader_io</code> graph storage is
-rejected before destination data is changed. Queries on the destination normally
-wait for its structural lock during Merge. Between the lock scopes around capacity
-growth, readers can still access the unchanged, previously published index.</p>
-<h3 id="pipnn-reservoir-cache"><a class="header" href="#pipnn-reservoir-cache">PiPNN reservoir cache</a></h3>
-<p><code>graph_type: "pipnn"</code> supports versioned reservoir export/import through the same cache APIs.
-Source IDs and FP32 content fingerprints identify reusable rows; incompatible/legacy snapshots
-and duplicate-group graphs cold-build. Pyramid isolates caches by hierarchy and node path.
-See <a href="../advanced/build_cache.html#pipnn-reservoir-cache">PiPNN reservoir cache</a> for the lifecycle,
-compatibility, memory cost, approximate quality and diagnostics.</p>
-<h2 id="see-also"><a class="header" href="#see-also">See also</a></h2>
-<ul>
-<li><a href="../guide/create_index.html">Creating an Index</a></li>
-<li><a href="../advanced/enhance_graph.html">Graph Enhancement</a></li>
-<li><a href="../advanced/optimizer.html">Optimizer (Tune)</a></li>
-<li><a href="../advanced/serialization.html">Serialization</a></li>
-</ul>
+<h2 id="experimental-and-advanced-parameters-tier-3"><a class="header" href="#experimental-and-advanced-parameters-tier-3">Experimental and advanced parameters (Tier 3)</a></h2>
+<blockquote class="blockquote-tag blockquote-tag-note">
+<p class="blockquote-tag-title"><svg viewbox="0 0 16 16" width="18" height="18"><path d="M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8Zm8-6.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM6.5 7.75A.75.75 0 0 1 7.25 7h1a.75.75 0 0 1 .75.75v2.75h.25a.75.75 0 0 1 0 1.5h-2a.75.75 0 0 1 0-1.5h.25v-2h-.25a.75.75 0 0 1-.75-.75ZM8 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"></path></svg>Note</p>
+<p>Everything in this section is <strong><code>[Experimental]</code></strong> (Tier 3). Do not enable these options in standard deployments unless you are benchmarking a specific build, pruning, or low-selectivity routing trade-off.</p>
+</blockquote>
+<h3 id="pipnn-batch-graph-construction"><a class="header" href="#pipnn-batch-graph-construction">PiPNN batch graph construction</a></h3>
+<p><strong>[Experimental]</strong> Set <code>graph_type: "pipnn"</code> in <code>index_param</code> to build the bottom graph with partition-based batch candidate generation. PiPNN accepts dense <code>float32</code>, <code>float16</code>, or <code>bfloat16</code> input (<code>int8</code>, sparse vectors, and <code>ImportCache</code> with storage deduplication are unsupported); <code>ef_construction</code> is unused, and <code>alpha &gt;= 1.0</code> controls final pruning.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>pipnn_leaf_neighbor_count</code></td><td>int</td><td><code>5</code></td><td>Primary build-quality knob: nearest candidates contributed per point in each leaf.</td></tr>
+<tr><td><code>pipnn_fanout</code></td><td>int[]</td><td><code>[10, 2]</code></td><td>Nearest leader partitions joined per listed tree level (<code>1</code> at deeper levels).</td></tr>
+<tr><td><code>pipnn_max_leaf_size</code></td><td>int</td><td><code>1024</code></td><td>Maximum points per partition leaf before splitting.</td></tr>
+<tr><td><code>pipnn_min_leaf_size</code></td><td>int</td><td><code>64</code></td><td>Target leaf floor when merging undersized partitions.</td></tr>
+<tr><td><code>pipnn_leader_sample_rate</code></td><td>float</td><td><code>0.005</code></td><td>Fraction of points sampled as partition leaders (clamped to <code>[2, 1000]</code> per partition).</td></tr>
+<tr><td><code>pipnn_hash_plane_count</code></td><td>int</td><td><code>12</code></td><td>Directional hash bits (<code>[1, 15]</code>; requires <code>max_degree &lt;= 2^pipnn_hash_plane_count</code>).</td></tr>
+<tr><td><code>pipnn_reservoir_size</code></td><td>int</td><td><code>64</code></td><td>Pre-pruning candidate slots per node (effective floor is <code>max_degree</code>).</td></tr>
+<tr><td><code>pipnn_build_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Candidate-generation precision: <code>"fp32"</code>, <code>"sq8_local"</code>, or <code>"rabitq"</code> (quantized modes require <code>dim &lt;= 65535</code> and <code>pipnn_incremental_add: false</code>).</td></tr>
+<tr><td><code>pipnn_cng_reverse</code></td><td>bool</td><td><code>false</code></td><td>Enable L2-only Alpha-CNG pruning and reverse insertion (incompatible with <code>pipnn_adaptive_pruning</code> and <code>pipnn_incremental_add</code>).</td></tr>
+<tr><td><code>pipnn_incremental_add</code></td><td>bool</td><td><code>false</code></td><td>Persist PiPNN partition state for <code>float32</code> incremental <code>Add</code> (disables <code>SerializeStreaming</code>, MCI, fused RaBitQ, and force remove).</td></tr>
+<tr><td><code>pipnn_add_use_codes</code></td><td>bool</td><td><code>false</code></td><td>Use stored symmetric quantized codes instead of retained <code>float32</code> rows during incremental PiPNN <code>Add</code>.</td></tr>
+<tr><td><code>pipnn_adaptive_pruning</code></td><td>bool</td><td><code>false</code></td><td>Enable L2-only per-node adaptive <code>alpha</code> adjustment during initial PiPNN pruning.</td></tr>
+<tr><td><code>pipnn_adaptive_pruning_adjust_step</code></td><td>float</td><td><code>0.06</code></td><td>Step size for <code>pipnn_adaptive_pruning</code> (<code>&gt;= 0</code>, <code>alpha - 2 * step &gt; 0</code>).</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="experimental-adaptive-pruning"><a class="header" href="#experimental-adaptive-pruning">Experimental adaptive pruning</a></h3>
+<p><strong>[Experimental]</strong> Enables a multi-pass L2 neighbor selector for <code>graph_type: "nsw"</code> bottom-layer construction during <code>Build</code> and <code>Add</code> (<code>ip</code>, <code>cosine</code>, <code>odescent</code>, and cache-imported builds are unsupported). Reloading a snapshot requires matching <code>adaptive_pruning*</code> and <code>alpha</code> values. See <a href="adaptive_pruning.html">Adaptive neighbor pruning</a> for the multi-pass schedule.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>adaptive_pruning</code></td><td>bool</td><td><code>false</code></td><td>Enable adaptive L2 forward-edge pruning on the NSW bottom layer.</td></tr>
+<tr><td><code>adaptive_pruning_adjust_step</code></td><td>float</td><td><code>0.06</code></td><td><code>alpha</code> step delta (<code>&gt;= 0</code>, requiring <code>alpha - 2 * delta &gt; 0</code>).</td></tr>
+<tr><td><code>adaptive_pruning_apply_to_reverse</code></td><td>bool</td><td><code>false</code></td><td>Also apply adaptive pruning when full bottom-layer reverse neighbor lists overflow.</td></tr>
+<tr><td><code>adaptive_pruning_apply_to_upper</code></td><td>bool</td><td><code>false</code></td><td>Reserved flag; <code>true</code> is rejected.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="fused-rabitq-with-mci-selectivity-routing"><a class="header" href="#fused-rabitq-with-mci-selectivity-routing">Fused RaBitQ with MCI selectivity routing</a></h3>
+<p><strong>[Experimental]</strong> <code>rabitq_fused_datacell: true</code> packs the flat in-memory bottom graph and RaBitQ <code>x+y</code> split codes (<code>x</code> in <code>[1, 4]</code>, <code>x + y &lt;= 8</code>, <code>rabitq_pca_dim: 0</code>, <code>l2</code> or <code>ip</code> only) into cache-aligned records for read-only indexes (post-build mutations and <code>Tune</code> are unsupported). Pairing inline fused HGraph (or standard HGraph) with <code>use_mci: true</code> builds a Maximal Clique Index companion: ID-filtered KNN queries with <code>ValidRatio() &lt; hgraph_valid_ratio_threshold</code> route to MCI, whereas wider predicates stay on HGraph or the <code>0.02</code> fused scan fallback. See <a href="../quantization/rabitq_split.html">RaBitQ x+y Split</a> and <a href="../advanced/hgraph_mci_companion.html">HGraph MCI Companion</a>.</p>
+<h4 id="fused-rabitq-and-mci-build-parameters-index_param"><a class="header" href="#fused-rabitq-and-mci-build-parameters-index_param">Fused RaBitQ and MCI build parameters (<code>index_param</code>)</a></h4>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rabitq_fused_datacell</code></td><td>bool</td><td><code>false</code></td><td>Fuse flat in-memory bottom-graph neighbors and RaBitQ <code>x+y</code> split codes (<code>l2</code> / <code>ip</code>, read-only).</td></tr>
+<tr><td><code>rabitq_fused_train_type</code></td><td>string</td><td><code>"kmeans"</code></td><td>Fused centroid trainer: <code>"kmeans"</code> or <code>"e_means"</code> (requires <code>rabitq_fused_datacell: true</code>).</td></tr>
+<tr><td><code>rabitq_fused_layout</code></td><td>string</td><td><code>"inline"</code></td><td><code>"inline"</code> or <code>"external_supplement"</code> (keeps graph + filter bits in RAM and supplement codes separate; requires <code>use_mci: false</code>).</td></tr>
+<tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td>Use the fast coordinate-refinement encoder for multi-bit RaBitQ (<code>false</code> uses exact encoding).</td></tr>
+<tr><td><code>fast_encode_rabitq_rounds</code></td><td>int</td><td><code>6</code></td><td>Coordinate-refinement rounds for <code>fast_encode_rabitq</code>, in <code>[1, 32]</code>.</td></tr>
+<tr><td><code>use_mci</code></td><td>bool</td><td><code>false</code></td><td>Build the MCI clique companion (setting any positive <code>mci_*</code> build key also enables MCI).</td></tr>
+<tr><td><code>mci_mcs</code></td><td>uint64</td><td><code>200</code></td><td>Positive candidate neighbor budget used during MCI clique construction.</td></tr>
+<tr><td><code>mci_clique_max</code></td><td>uint64</td><td><code>50</code></td><td>Minimum maximal-clique size retained by full MCI build (<code>&gt;= 1</code>).</td></tr>
+<tr><td><code>mci_alpha</code></td><td>float</td><td><code>1.2</code></td><td>MCI clique expansion pruning factor (<code>&gt;= 1.0</code>).</td></tr>
+<tr><td><code>mci_knng_source</code></td><td>string</td><td><code>"hgraph"</code></td><td>Source KNN graph for MCI cliques: <code>"hgraph"</code> or <code>"odescent"</code>.</td></tr>
+<tr><td><code>mci_clique_activation_order</code></td><td>bool</td><td><code>false</code></td><td>Traverse MCI cliques in activation order instead of index order during build.</td></tr>
+<tr><td><code>mci_clique_retirement_interval</code></td><td>uint64</td><td><code>0</code></td><td>Retire redundant cliques every N single-row <code>Add</code> calls (<code>0</code> disables periodic retirement).</td></tr>
+<tr><td><code>mci_incremental_join_ratio_threshold</code></td><td>float</td><td><code>0.6</code></td><td>Candidate-overlap ratio required to join an existing clique during <code>Add</code>, in <code>[0.0, 1.0]</code>.</td></tr>
+<tr><td><code>mci_incremental_degree_min</code></td><td>uint64</td><td><code>50</code></td><td>Positive floor on the target MCI neighbor union size during incremental <code>Add</code>.</td></tr>
+<tr><td><code>mci_incremental_degree_n_divisor</code></td><td>uint64</td><td><code>10000</code></td><td>Positive point-count divisor <code>N / divisor</code> in the incremental MCI degree target.</td></tr>
+<tr><td><code>mci_incremental_degree_mcs_divisor</code></td><td>uint64</td><td><code>2</code></td><td>Positive cluster-size divisor <code>mci_mcs / divisor</code> in the incremental MCI degree target.</td></tr>
+<tr><td><code>mci_incremental_clique_max</code></td><td>uint64</td><td><code>50</code></td><td>Maximum clique size created during incremental MCI maintenance (<code>&gt;= 2</code>).</td></tr>
+<tr><td><code>mci_delete_clique_size_threshold</code></td><td>uint64</td><td><code>30</code></td><td>Positive clique-size threshold triggering MCI delete-repair bookkeeping.</td></tr>
+<tr><td><code>mci_delete_node_mct_threshold</code></td><td>uint64</td><td><code>3</code></td><td>Positive per-node clique-membership threshold for MCI delete-repair bookkeeping.</td></tr>
+</tbody>
+</table>
+</div>
+<h4 id="experimental-filtered-search-mci-and-hybrid-traversal-parameters-hgraph"><a class="header" href="#experimental-filtered-search-mci-and-hybrid-traversal-parameters-hgraph">Experimental filtered-search, MCI, and hybrid-traversal parameters (<code>"hgraph"</code>)</a></h4>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>use_pathseer</code></td><td>bool</td><td><code>false</code></td><td><code>[Experimental]</code> Enable two-hop PathSeer filtered KNN traversal on ordinary HGraph (<code>parallelism: 1</code>, when neither MCI nor <code>brute_force_threshold</code> scan runs; replaces <code>skip_ratio</code> / <code>skip_strategy</code>).</td></tr>
+<tr><td><code>use_mci</code></td><td>bool</td><td><code>true</code></td><td>Enable MCI companion routing on indexes built with MCI.</td></tr>
+<tr><td><code>hgraph_valid_ratio_threshold</code></td><td>float</td><td><code>0.05</code></td><td>Selectivity cutoff (<code>[0.0, 1.0]</code>): ID filters with <code>ValidRatio()</code> below this route to MCI.</td></tr>
+<tr><td><code>use_hybrid_traversal</code></td><td>bool</td><td><code>false</code></td><td>Jointly expand HGraph edges and MCI cliques instead of picking one route.</td></tr>
+<tr><td><code>hybrid_vob</code></td><td>float</td><td><code>0.0</code></td><td>Non-negative virtual out-degree budget bounding MCI expansion in hybrid traversal.</td></tr>
+<tr><td><code>hybrid_filter_cost_ratio</code></td><td>float</td><td><code>1.0</code></td><td>Non-negative cost weight of one filter evaluation relative to one distance check.</td></tr>
+<tr><td><code>mci_packed_filter</code></td><td>bool</td><td><code>true</code></td><td>Evaluate MCI filter predicates over packed candidate blocks.</td></tr>
+<tr><td><code>mci_batch_distance</code></td><td>bool</td><td><code>true</code></td><td>Compute MCI distances in multi-candidate SIMD batches.</td></tr>
+<tr><td><code>mci_activation_cap</code></td><td>uint32</td><td><code>0</code></td><td>Maximum MCI cliques activated per query (<code>0</code> means unlimited).</td></tr>
+<tr><td><code>mci_hops_limit</code></td><td>uint32</td><td><code>4294967295</code></td><td>Maximum hop count during the MCI routing phase.</td></tr>
+<tr><td><code>mci_expansion_idle_window</code></td><td>uint32</td><td><code>0</code></td><td>Stop MCI expansion after N consecutive non-improving candidates (<code>0</code> disables idle stop).</td></tr>
+<tr><td><code>mci_seed_ratio</code></td><td>float</td><td><code>0.1</code></td><td>Non-negative multiplier on <code>sqrt(N)</code> for the baseline MCI seed budget.</td></tr>
+<tr><td><code>mci_seed_coverage</code></td><td>float</td><td><code>1.0</code></td><td>Non-negative fraction of valid IDs targeted during MCI seeding when within <code>mci_seed_max_count</code>.</td></tr>
+<tr><td><code>mci_seed_max_count</code></td><td>int64</td><td><code>32768</code></td><td>Maximum valid-set size eligible for <code>mci_seed_coverage</code> (<code>0</code> means unlimited).</td></tr>
+</tbody>
+</table>
+</div>
 
                     </main>
 

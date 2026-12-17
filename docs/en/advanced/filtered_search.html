@@ -3,7 +3,7 @@
     <head>
         <!-- Book generated using mdBook -->
         <meta charset="UTF-8">
-        <title>Filtered Search - VSAG Documentation</title>
+        <title>Filtering and Hybrid Search - VSAG Documentation</title>
 
 
         <!-- Custom HTML head -->
@@ -165,10 +165,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-2e6a753e.js";
+            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-00662e8e.js"></script>
+        <script src="../toc-a10f28cc.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,202 +304,333 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="filtered-search"><a class="header" href="#filtered-search">Filtered Search</a></h1>
-<p>Filtered search restricts the result set of a <code>KnnSearch</code> or <code>RangeSearch</code> to vectors that
-satisfy an application-defined predicate. VSAG applies the predicate <strong>during</strong> index
-traversal whenever the underlying algorithm supports it, so you avoid the recall loss and
-extra latency of post-filtering top-<code>k</code> results.</p>
-<p>This page covers the three id-based filter APIs:</p>
-<ul>
-<li><strong>Bitset filter</strong> — a compact bit array indexed by vector id.</li>
-<li><strong>Function-callback filter</strong> — a <code>std::function&lt;bool(int64_t)&gt;</code>.</li>
-<li><strong><code>Filter</code> object</strong> — a <code>vsag::Filter</code> subclass that can also expose hints (valid ratio,
-distribution) to the search algorithm.</li>
-</ul>
-<p>For attribute / “hybrid” search where the predicate is an SQL-like expression over typed
-fields, see <a href="attribute_filter.html">Attribute Filter (Hybrid Search)</a>. For filtering against an
-opaque per-vector byte payload during graph traversal, see <a href="extra_info.html">Extra Info</a>.</p>
-<h2 id="truth-value-conventions"><a class="header" href="#truth-value-conventions">Truth-value Conventions</a></h2>
-<p>The three APIs disagree on how to spell “exclude this id”. Read this table carefully before
-mixing them.</p>
+                        <!-- vsag-doc
+tier: 1
+category: guide
+status: recommended
+languages: cpp, python
+-->
+<h1 id="filtering-and-hybrid-search"><a class="header" href="#filtering-and-hybrid-search">Filtering and Hybrid Search</a></h1>
+<p>Filtered search restricts <code>KnnSearch</code> and <code>RangeSearch</code> results to vectors that satisfy a caller-supplied predicate. VSAG evaluates predicates during index traversal rather than post-filtering top-<code>k</code> results, avoiding recall loss and extra candidate fetches.</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>API</th><th>Method</th><th>Returning <code>true</code> means …</th></tr>
+<tr><th>At a glance</th><th>Summary</th></tr>
 </thead>
 <tbody>
-<tr><td><code>Bitset</code></td><td><code>Test(id)</code></td><td>id is <strong>filtered out</strong></td></tr>
-<tr><td><code>std::function</code></td><td><code>f(id)</code></td><td>id is <strong>filtered out</strong></td></tr>
-<tr><td><code>Filter::CheckValid</code></td><td><code>CheckValid(id)</code></td><td>id is <strong>kept</strong></td></tr>
+<tr><td>Approaches</td><td>ID filters (<code>Bitset</code>, callback, <code>vsag::Filter</code>) and structured <code>Attribute Filter</code> (<code>use_attribute_filter</code>)</td></tr>
+<tr><td>Languages</td><td>C++ (ID and attribute filters); C API (ID filters); Python <code>pyvsag</code> (<code>supports()</code> checks only)</td></tr>
+<tr><td>Public headers</td><td><code>include/vsag/bitset.h</code>, <code>include/vsag/filter.h</code>, <code>include/vsag/attribute.h</code>, <code>include/vsag/search_request.h</code></td></tr>
+<tr><td>Related</td><td><a href="extra_info.html">Extra Info</a>, <a href="hgraph_mci_companion.html">HGraph MCI Companion</a>, <a href="iterator_search.html">Iterator Search</a>, <a href="../guide/c_api.html">C API</a></td></tr>
 </tbody>
 </table>
 </div>
-<p>The bitset and <code>std::function</code> overloads are wrapped internally as a <code>BlackListFilter</code>
-(<code>src/impl/filter/black_list_filter.cpp</code>): the bit being set, or the callback returning
-<code>true</code>, marks the id as excluded. The <code>Filter::CheckValid</code> API inverts that polarity — <code>true</code>
-keeps the id. If you maintain your own deletion bitmap, the bitset/function APIs are a
-natural fit. If you want predicate logic with hints, the <code>Filter</code> form is clearer.</p>
-<h2 id="bitset-filter"><a class="header" href="#bitset-filter">Bitset Filter</a></h2>
-<p><code>vsag::Bitset</code> (<code>include/vsag/bitset.h</code>) is a growable, ordinal-indexed bit array.</p>
-<pre><code class="language-cpp">auto invalid = vsag::Bitset::Make();
-for (int64_t i = 0; i &lt; num_vectors; ++i) {
-    if (ids[i] % 2 == 0) {
-        invalid-&gt;Set(ids[i]);    // even ids are excluded
-    }
-}
+<h2 id="when-to-use-which-filter"><a class="header" href="#when-to-use-which-filter">When to use which filter</a></h2>
+<p>Pick the narrowest filter mechanism that matches your metadata layout:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Approach</th><th>Input shape</th><th>Best when</th></tr>
+</thead>
+<tbody>
+<tr><td><code>vsag::Bitset</code></td><td>Excluded-ID bitmap (<code>0 &lt;= id &lt; 2^32</code>)</td><td>You maintain a deletion bitmap or blocklist over 32-bit IDs and want single-bit lookups.</td></tr>
+<tr><td>Function callback</td><td><code>std::function&lt;bool(int64_t)&gt;</code></td><td>You need inline exclusion logic over arbitrary signed 64-bit IDs without defining a class.</td></tr>
+<tr><td><code>vsag::Filter</code> subclass</td><td><code>CheckValid(int64_t)</code> + <code>ValidRatio()</code></td><td>You want inclusion polarity and selectivity hints for graph buffer sizing or fallback routing.</td></tr>
+<tr><td><code>Attribute Filter</code></td><td><code>AttributeSet</code> + SQL-like string or <code>ExprPtr</code></td><td>You filter on named integer or string fields (<code>AND</code>, <code>OR</code>, <code>!(...)</code>, <code>IN</code>, ranges) via inverted lists.</td></tr>
+<tr><td><a href="extra_info.html">Extra Info</a></td><td>Fixed-size per-vector byte payload</td><td>You evaluate custom binary metadata (<code>CheckValid(const char*)</code>) in place during traversal.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="index-support-matrix"><a class="header" href="#index-support-matrix">Index support matrix</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Index</th><th style="text-align: center">ID filter (<code>KnnSearch</code> / <code>RangeSearch</code>)</th><th style="text-align: center">Iterator ID filter</th><th style="text-align: center">Attribute filter</th><th style="text-align: center">Extra Info filter</th></tr>
+</thead>
+<tbody>
+<tr><td><a href="../indexes/hgraph.html">HGraph</a> (<code>"hgraph"</code>)</td><td style="text-align: center">Yes (1)</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td></tr>
+<tr><td><a href="../indexes/lazy_hgraph.html">LazyHGraph</a> (<code>"lazy_hgraph"</code>)</td><td style="text-align: center">Yes (1)</td><td style="text-align: center">No</td><td style="text-align: center">No</td><td style="text-align: center">Yes</td></tr>
+<tr><td><a href="../indexes/ivf.html">IVF</a> (<code>"ivf"</code>)</td><td style="text-align: center">Yes (1)</td><td style="text-align: center">No</td><td style="text-align: center">Yes</td><td style="text-align: center">No</td></tr>
+<tr><td><a href="../indexes/sindi_v2.html">SINDI_V2</a> (<code>"sindi_v2"</code>)</td><td style="text-align: center">Yes</td><td style="text-align: center">No</td><td style="text-align: center">No</td><td style="text-align: center">No</td></tr>
+<tr><td><a href="../indexes/sindi.html">SINDI</a> (<code>"sindi"</code>)</td><td style="text-align: center">Yes</td><td style="text-align: center">No</td><td style="text-align: center">No</td><td style="text-align: center">No</td></tr>
+<tr><td><a href="../indexes/simq.html">SIMQ</a> (<code>"simq"</code>)</td><td style="text-align: center">Yes</td><td style="text-align: center">No</td><td style="text-align: center">No</td><td style="text-align: center">No</td></tr>
+<tr><td><a href="../indexes/pyramid.html">Pyramid</a> (<code>"pyramid"</code>)</td><td style="text-align: center">Yes</td><td style="text-align: center">No</td><td style="text-align: center">No</td><td style="text-align: center">No</td></tr>
+<tr><td><a href="../indexes/brute_force.html">BruteForce</a> (<code>"brute_force"</code>)</td><td style="text-align: center">Yes (1)</td><td style="text-align: center">No</td><td style="text-align: center">Yes (2)</td><td style="text-align: center">Yes</td></tr>
+<tr><td><a href="../indexes/warp.html">WARP</a> (<code>"warp"</code>)</td><td style="text-align: center">Yes (1)</td><td style="text-align: center">No</td><td style="text-align: center">No</td><td style="text-align: center">No</td></tr>
+</tbody>
+</table>
+</div>
+<ol>
+<li><code>CheckFeature(vsag::SUPPORT_RANGE_SEARCH_WITH_ID_FILTER)</code> (and <code>index.supports("range_search_with_id_filter")</code>) is advertised for base quantizers <code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8_local</code>, or <code>sq4_local</code> on HGraph; <code>fp32</code>, <code>fp16</code>, or <code>bf16</code> on IVF and BruteForce; <code>fp32</code> or <code>bf16</code> on WARP; and always on LazyHGraph. Query filter capabilities at runtime via <code>index-&gt;CheckFeature(...)</code> (<code>SUPPORT_KNN_SEARCH_WITH_ID_FILTER</code>, <code>SUPPORT_RANGE_SEARCH_WITH_ID_FILTER</code>, <code>SUPPORT_KNN_ITERATOR_FILTER_SEARCH</code>, <code>SUPPORT_KNN_SEARCH_WITH_EX_FILTER</code>).</li>
+<li><code>BruteForce</code> rejects <code>Remove</code> calls when built with <code>"use_attribute_filter": true</code>.</li>
+</ol>
+<h2 id="truth-value-polarity-warning"><a class="header" href="#truth-value-polarity-warning">Truth-value polarity warning</a></h2>
+<p>VSAG’s ID filter APIs do <strong>not</strong> share the same boolean polarity. Verify whether <code>true</code> drops or keeps an ID before mixing overloads:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>API</th><th>Entry point</th><th><code>true</code> / non-zero means</th><th>Notes</th></tr>
+</thead>
+<tbody>
+<tr><td>C++ <code>vsag::Bitset</code></td><td><code>bitset-&gt;Set(id)</code> / <code>Test(id)</code></td><td><strong>Excludes</strong> <code>id</code></td><td>Blocklist semantics; IDs are masked with <code>0xFFFFFFFF</code>.</td></tr>
+<tr><td>C++ function callback</td><td><code>callback(id)</code></td><td><strong>Excludes</strong> <code>id</code></td><td>Blocklist semantics over full <code>int64_t</code> IDs.</td></tr>
+<tr><td>C++ <code>vsag::Filter</code></td><td><code>filter-&gt;CheckValid(id)</code></td><td><strong>Keeps</strong> <code>id</code></td><td>Allowlist semantics; also exposes <code>ValidRatio()</code>.</td></tr>
+<tr><td>C API (<code>libvsag_c</code>)</td><td><code>vsag_filter_create_bitmap</code> / <code>vsag_filter_fn</code></td><td><strong>Keeps</strong> <code>id</code></td><td><code>vsag_filter_create_id_list</code> takes <code>VSAG_FILTER_ALLOW</code> or <code>VSAG_FILTER_DENY</code>.</td></tr>
+<tr><td>Python <code>pyvsag</code></td><td>Not yet exposed on <code>pyvsag.Index</code></td><td>N/A</td><td><code>knn_search</code> / <code>range_search</code> omit <code>filter</code>; <code>analyze</code> requires <code>filter=None</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="id-based-filtering"><a class="header" href="#id-based-filtering">ID-based filtering</a></h2>
+<p><code>KnnSearch</code> and <code>RangeSearch</code> (<code>include/vsag/index.h</code>) accept <code>BitsetPtr</code>, <code>std::function&lt;bool(int64_t)&gt;</code>, or <code>FilterPtr</code>. The example below builds an <code>hgraph</code> index and runs all three ID filter forms to keep only odd IDs (see <code>examples/cpp/301_feature_filter.cpp</code>):</p>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
-auto search_params = R"({ "hgraph": { "ef_search": 100 } })";
-auto result = index-&gt;KnnSearch(query, /*topk=*/10, search_params, invalid).value();
-</code></pre>
-<p>The bitset is indexed by vector id, but ids are masked to their low 32 bits before lookup
-(<code>bit_index = id &amp; ROW_ID_MASK</code> in <code>src/impl/filter/black_list_filter.cpp</code>, where
-<code>ROW_ID_MASK = 0xFFFFFFFFLL</code>). Two ids that share the same low 32 bits will collide in the
-bitset, so keep ids within <code>[0, 2^32)</code> if you rely on this filter; otherwise switch to the
-<code>Filter</code> form. The bitset is indexed by id, not by insertion order, so reused/recycled ids
-must be handled by your application.</p>
-<h2 id="function-callback-filter"><a class="header" href="#function-callback-filter">Function-callback Filter</a></h2>
-<p>A plain lambda or <code>std::function&lt;bool(int64_t)&gt;</code> works directly. The callback must return
-<code>true</code> for ids that should be <strong>excluded</strong> (it is wrapped as a <code>BlackListFilter</code>):</p>
-<pre><code class="language-cpp">// Drop even ids: return true to exclude.
-std::function&lt;bool(int64_t)&gt; drop_even = [](int64_t id) { return id % 2 == 0; };
-auto result = index-&gt;KnnSearch(query, 10, search_params, drop_even).value();
-</code></pre>
-<p>This is the easiest way to drop in a small amount of custom logic without subclassing. If
-you prefer the “return true to keep” polarity, use the <code>Filter</code> object instead.</p>
-<h2 id="filter-object"><a class="header" href="#filter-object"><code>Filter</code> Object</a></h2>
-<p>The richest API is <code>vsag::Filter</code> (<code>include/vsag/filter.h</code>). Subclass it when the search
-algorithm can benefit from hints about the predicate:</p>
-<pre><code class="language-cpp">class MyFilter : public vsag::Filter {
+#include &lt;cstdint&gt;
+#include &lt;functional&gt;
+#include &lt;iostream&gt;
+#include &lt;memory&gt;
+#include &lt;vector&gt;
+
+class OddIdFilter : public vsag::Filter {
 public:
-    bool CheckValid(int64_t id) const override {
-        return id % 2 == 1;
+    [[nodiscard]] bool CheckValid(int64_t id) const override {
+        return id % 2 != 0;  // true keeps the ID
     }
-
-    // Approximate fraction of ids that pass the predicate. The search uses this to
-    // size internal candidate buffers; an accurate estimate improves latency and recall.
-    float ValidRatio() const override { return 0.5F; }
-
-    // Hint whether passing ids cluster spatially. NONE means "no correlation"; use
-    // RELATED_TO_VECTOR if the predicate correlates with vector position (e.g. region tags).
-    Distribution FilterDistribution() const override { return Distribution::NONE; }
+    [[nodiscard]] float ValidRatio() const override {
+        return 0.5F;         // ~50% of vectors pass
+    }
 };
 
-auto filter = std::make_shared&lt;MyFilter&gt;();
-auto result = index-&gt;KnnSearch(query, 10, search_params, filter).value();
-</code></pre>
-<p>Important methods:</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Method</th><th>Default</th><th>Purpose</th></tr>
-</thead>
-<tbody>
-<tr><td><code>CheckValid(int64_t id)</code></td><td>pure virtual</td><td>Required. <code>true</code> keeps the id.</td></tr>
-<tr><td><code>CheckValid(const char* data)</code></td><td>returns <code>true</code></td><td>Used for in-graph filtering against the per-vector byte payload; see <a href="extra_info.html">Extra Info</a>.</td></tr>
-<tr><td><code>ValidRatio()</code></td><td><code>1.0F</code></td><td>Hint, in <code>[0, 1]</code>, of the fraction of ids that pass.</td></tr>
-<tr><td><code>FilterDistribution()</code></td><td><code>NONE</code></td><td><code>NONE</code> or <code>RELATED_TO_VECTOR</code>.</td></tr>
-<tr><td><code>GetValidIds(...)</code></td><td>empty</td><td>Optional whitelist for very selective filters.</td></tr>
-</tbody>
-</table>
-</div>
-<p>Passing the wrong <code>ValidRatio</code> is not a correctness bug, but a poor estimate may either
-inflate latency (overestimate) or hurt recall (underestimate).</p>
-<h2 id="available-overloads"><a class="header" href="#available-overloads">Available Overloads</a></h2>
-<p><code>KnnSearch</code> and <code>RangeSearch</code> both expose four filter shapes (<code>include/vsag/index.h</code>):</p>
-<pre><code class="language-cpp">// KnnSearch
-index-&gt;KnnSearch(query, topk, params);                                    // no filter
-index-&gt;KnnSearch(query, topk, params, BitsetPtr invalid);
-index-&gt;KnnSearch(query, topk, params, std::function&lt;bool(int64_t)&gt; f);
-index-&gt;KnnSearch(query, topk, params, FilterPtr filter);
+int main() {
+    vsag::init();
+    constexpr int64_t kNumVectors = 1000;
+    constexpr int64_t kDim = 32;
+    std::vector&lt;int64_t&gt; ids(kNumVectors);
+    std::vector&lt;float&gt; vectors(kNumVectors * kDim, 0.1F);
+    for (int64_t i = 0; i &lt; kNumVectors; ++i) {
+        ids[i] = i;
+        vectors[i * kDim] = static_cast&lt;float&gt;(i) * 0.01F;
+    }
 
-// RangeSearch
-index-&gt;RangeSearch(query, radius, params, limited_size);                  // no filter
-index-&gt;RangeSearch(query, radius, params, BitsetPtr invalid, limited_size);
-index-&gt;RangeSearch(query, radius, params, std::function&lt;bool(int64_t)&gt; f, limited_size);
-index-&gt;RangeSearch(query, radius, params, FilterPtr filter, limited_size);
+    const char* build_params = R"({
+        "dtype": "float32", "metric_type": "l2", "dim": 32,
+        "index_param": {"base_quantization_type": "fp16", "max_degree": 16, "ef_construction": 100}
+    })";
+    auto index = vsag::Factory::CreateIndex("hgraph", build_params).value();
+
+    auto base = vsag::Dataset::Make();
+    base-&gt;NumElements(kNumVectors)-&gt;Dim(kDim)-&gt;Ids(ids.data())
+        -&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    index-&gt;Build(base).value();
+
+    std::vector&lt;float&gt; qvec(kDim, 0.25F);
+    auto query = vsag::Dataset::Make();
+    query-&gt;NumElements(1)-&gt;Dim(kDim)-&gt;Float32Vectors(qvec.data())-&gt;Owner(false);
+    const char* search_params = R"({"hgraph": {"ef_search": 64}})";
+
+    // 1. Bitset filter: Set(id) marks the ID as excluded (0 &lt;= id &lt; 2^32).
+    auto excluded = vsag::Bitset::Make();
+    for (int64_t id : ids) {
+        if (id % 2 == 0) {
+            excluded-&gt;Set(id);
+        }
+    }
+    auto r1 = index-&gt;KnnSearch(query, 5, search_params, excluded).value();
+
+    // 2. Callback filter: returning true excludes the ID.
+    std::function&lt;bool(int64_t)&gt; drop_even = [](int64_t id) { return id % 2 == 0; };
+    auto r2 = index-&gt;KnnSearch(query, 5, search_params, drop_even).value();
+
+    // 3. Filter subclass: CheckValid returning true keeps the ID.
+    auto odd_filter = std::make_shared&lt;OddIdFilter&gt;();
+    auto r3 = index-&gt;KnnSearch(query, 5, search_params, odd_filter).value();
+    auto r_range = index-&gt;RangeSearch(query, /*radius=*/2.0F, search_params,
+                                      odd_filter, /*limited_size=*/20).value();
+
+    std::cout &lt;&lt; "KNN hits: " &lt;&lt; r3-&gt;GetDim()
+              &lt;&lt; ", Range hits: " &lt;&lt; r_range-&gt;GetDim() &lt;&lt; "\n";
+    return 0;
+}
 </code></pre>
-<p><code>limited_size</code> is the maximum number of results returned by <code>RangeSearch</code>:</p>
+<p>Key <code>vsag::Filter</code> hooks (<code>include/vsag/filter.h</code>):</p>
 <ul>
-<li><code>limited_size &lt; 0</code>: no limit (the default <code>-1</code>).</li>
-<li><code>limited_size == 0</code>: rejected explicitly by the API
-(<code>CHECK_ARGUMENT(limited_size != 0, ...)</code>); pass <code>-1</code> for “no limit”.</li>
-<li><code>limited_size &gt; 0</code>: cap the result list at this many entries.</li>
+<li><code>CheckValid(int64_t id)</code> (required): return <code>true</code> to keep <code>id</code>. Keep this method fast because traversal calls it per visited candidate.</li>
+<li><code>ValidRatio()</code> (default <code>1.0F</code>): estimated fraction in <code>[0.0F, 1.0F]</code> of vectors that pass. Used to size candidate queues and trigger selectivity routing.</li>
+<li><code>CheckValid(const char* data)</code> (default <code>true</code>): evaluates per-vector extra-info bytes when <code>"use_extra_info_filter": true</code> is set; see <a href="extra_info.html">Extra Info</a> and <code>examples/cpp/320_feature_extra_info.cpp</code>.</li>
+<li><code>GetValidIds(...)</code> / <code>GetValidBitmap(...)</code>: optional dense allowlist or byte-per-ID bitmap hooks that let supported searchers avoid per-candidate virtual calls.</li>
 </ul>
-<p>A filtered iterator-style search is also exposed:</p>
-<pre><code class="language-cpp">vsag::IteratorContext* ctx = nullptr;
-index-&gt;KnnSearch(query, topk, params, filter, ctx, /*is_last_search=*/false);
-// repeat with the same ctx; pass true on the final call to release resources
+<p>For incremental paging over filtered results on HGraph, pass an <code>IteratorContext*</code> or use <code>SearchSession</code>; see <a href="iterator_search.html">Iterator Search</a>.</p>
+<h3 id="python-pyvsag-status-and-c-api-filters"><a class="header" href="#python-pyvsag-status-and-c-api-filters">Python (<code>pyvsag</code>) status and C API filters</a></h3>
+<p><code>pyvsag.Index.knn_search</code> and <code>range_search</code> do not yet accept a <code>filter</code> argument (<code>pyvsag</code> omits per-candidate Python callbacks to avoid acquiring the GIL during graph traversal). You can query filter capability flags from Python with <code>index.supports(...)</code>:</p>
+<pre><code class="language-python">import json
+import numpy as np
+import pyvsag
+
+dim = 32
+index = pyvsag.Index("hgraph", json.dumps({
+    "dtype": "float32",
+    "metric_type": "l2",
+    "dim": dim,
+    "index_param": {"base_quantization_type": "fp16", "max_degree": 16, "ef_construction": 100},
+}))
+vectors = np.random.default_rng(7).random((200, dim), dtype=np.float32)
+ids = np.arange(200, dtype=np.int64)
+index.build(vectors=vectors, ids=ids, num_elements=200, dim=dim)
+
+assert index.supports("knn_search_with_id_filter")
+assert index.supports("range_search_with_id_filter")
 </code></pre>
-<h2 id="index-support-matrix"><a class="header" href="#index-support-matrix">Index Support Matrix</a></h2>
-<p>All index types accept the bitset, function, and <code>FilterPtr</code> overloads — the inner
-implementation wraps bitsets and lambdas into a <code>FilterPtr</code> automatically. The columns below
-reflect the <strong>capability flags</strong> each index registers (see <code>include/vsag/index_features.h</code>),
-which is what runtime feature checks return.</p>
+<p>To execute filtered searches today, use the C++ API above or the data-only filter handles in the <a href="../guide/c_api.html">C API</a> (<code>vsag_filter_create_id_list</code>, <code>vsag_filter_create_bitmap</code>, <code>vsag_filter_create_id_range</code>).</p>
+<h2 id="attribute-filtering-structured-hybrid-search"><a class="header" href="#attribute-filtering-structured-hybrid-search">Attribute filtering (structured hybrid search)</a></h2>
+<p>Attribute filtering builds an inverted index over typed per-vector fields so <code>SearchWithRequest</code> can prune non-matching candidates during traversal. This feature is available in C++ on <code>hgraph</code>, <code>ivf</code>, and <code>brute_force</code> (<code>pyvsag</code> and the C API do not bind <code>AttributeSet</code> or <code>SearchRequest</code>).</p>
+<h3 id="end-to-end-c-workflow"><a class="header" href="#end-to-end-c-workflow">End-to-end C++ workflow</a></h3>
+<ol>
+<li>Enable <code>"use_attribute_filter": true</code> inside <code>index_param</code> when creating the index (do not pass <code>attr_params</code>).</li>
+<li>Populate one <code>vsag::AttributeSet</code> per vector using <code>vsag::AttributeValue&lt;T&gt;</code> (<code>include/vsag/attribute.h</code>), attach the contiguous array via <code>Dataset::AttributeSets(...)</code>, and call <code>Build</code> or <code>Add</code>. Update attributes in place with <code>UpdateAttribute</code>.</li>
+<li>Query through <code>SearchWithRequest</code> (<code>include/vsag/search_request.h</code>) using either <code>attribute_filter_str_</code> or a pre-parsed <code>vsag::AstParse(..., index-&gt;GetAttrTypeSchema())</code> expression in <code>request.expression_</code>.</li>
+</ol>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;memory&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+static vsag::AttributeSet MakeRowAttrs(const std::string&amp; category,
+                                       int32_t price,
+                                       const std::vector&lt;std::string&gt;&amp; tags) {
+    auto* cat = new vsag::AttributeValue&lt;std::string&gt;();
+    cat-&gt;name_ = "category";
+    cat-&gt;GetValue() = {category};
+
+    auto* pr = new vsag::AttributeValue&lt;int32_t&gt;();
+    pr-&gt;name_ = "price";
+    pr-&gt;GetValue() = {price};
+
+    auto* tg = new vsag::AttributeValue&lt;std::string&gt;();
+    tg-&gt;name_ = "tag";
+    tg-&gt;GetValue() = tags;  // multi-value field
+
+    vsag::AttributeSet set;
+    set.attrs_ = {cat, pr, tg};
+    return set;
+}
+
+static void FreeRowAttrs(vsag::AttributeSet&amp; set) {
+    for (auto* attr : set.attrs_) {
+        delete attr;
+    }
+    set.attrs_.clear();
+}
+
+int main() {
+    vsag::init();
+    constexpr int64_t kRows = 4;
+    constexpr int64_t kDim = 8;
+
+    const char* build_params = R"({
+        "dtype": "float32", "metric_type": "l2", "dim": 8,
+        "index_param": {"use_attribute_filter": true, "max_degree": 16, "ef_construction": 100}
+    })";
+    auto index = vsag::Factory::CreateIndex("hgraph", build_params).value();
+
+    std::vector&lt;int64_t&gt; ids = {10, 11, 12, 13};
+    std::vector&lt;float&gt; vectors(kRows * kDim, 0.2F);
+    std::vector&lt;vsag::AttributeSet&gt; sets = {
+        MakeRowAttrs("electronics", 899, {"promo", "new"}),
+        MakeRowAttrs("electronics", 1499, {"pro"}),
+        MakeRowAttrs("books", 49, {"promo"}),
+        MakeRowAttrs("electronics", 699, {"clearance"}),
+    };
+
+    auto base = vsag::Dataset::Make();
+    base-&gt;NumElements(kRows)-&gt;Dim(kDim)-&gt;Ids(ids.data())
+        -&gt;Float32Vectors(vectors.data())-&gt;AttributeSets(sets.data())-&gt;Owner(false);
+    index-&gt;Build(base).value();
+    for (auto&amp; s : sets) {
+        FreeRowAttrs(s);  // Owner(false): caller frees Attribute* entries after Build
+    }
+
+    // Update row 13's attributes in place without re-inserting its vector.
+    vsag::AttributeSet updated = MakeRowAttrs("electronics", 699, {"promo"});
+    if (auto up = index-&gt;UpdateAttribute(/*id=*/13, updated); !up.has_value()) {
+        std::cerr &lt;&lt; up.error().message &lt;&lt; "\n";
+        FreeRowAttrs(updated);
+        return 1;
+    }
+    FreeRowAttrs(updated);
+
+    std::vector&lt;float&gt; qvec(kDim, 0.2F);
+    auto query = vsag::Dataset::Make();
+    query-&gt;NumElements(1)-&gt;Dim(kDim)-&gt;Float32Vectors(qvec.data())-&gt;Owner(false);
+
+    // Pre-parse once against the index schema and reuse across requests.
+    auto expr = vsag::AstParse(
+        R"(category = "electronics" AND price &lt;= 1000 AND multi_in(tag, "promo|new", "|"))",
+        index-&gt;GetAttrTypeSchema());
+
+    vsag::SearchRequest req;
+    req.query_ = query;
+    req.mode_ = vsag::SearchMode::KNN_SEARCH;
+    req.topk_ = 5;
+    req.params_str_ = R"({"hgraph": {"ef_search": 64}})";
+    req.enable_attribute_filter_ = true;
+    req.expression_ = expr;  // or set req.attribute_filter_str_ directly
+
+    auto res = index-&gt;SearchWithRequest(req).value();
+    for (int64_t i = 0; i &lt; res-&gt;GetDim(); ++i) {
+        std::cout &lt;&lt; "id=" &lt;&lt; res-&gt;GetIds()[i] &lt;&lt; " dist=" &lt;&lt; res-&gt;GetDistances()[i] &lt;&lt; "\n";
+    }
+    return 0;
+}
+</code></pre>
+<h3 id="attribute-types-and-expression-syntax"><a class="header" href="#attribute-types-and-expression-syntax">Attribute types and expression syntax</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Index</th><th style="text-align: center"><code>_KNN_SEARCH_WITH_ID_FILTER</code></th><th style="text-align: center"><code>_RANGE_SEARCH_WITH_ID_FILTER</code></th><th style="text-align: center"><code>_KNN_ITERATOR_FILTER_SEARCH</code></th></tr>
+<tr><th>Element</th><th>Supported forms</th><th>Rules and examples</th></tr>
 </thead>
 <tbody>
-<tr><td>HGraph</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td></tr>
-<tr><td>IVF</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td><td style="text-align: center">—</td></tr>
-<tr><td>BruteForce</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td><td style="text-align: center">—</td></tr>
-<tr><td>Pyramid</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td><td style="text-align: center">—</td></tr>
-<tr><td>SINDI / WARP</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td><td style="text-align: center">—</td></tr>
+<tr><td>Field value types</td><td><code>int8_t</code>, <code>int16_t</code>, <code>int32_t</code>, <code>int64_t</code>, <code>uint8_t</code>, <code>uint16_t</code>, <code>uint32_t</code>, <code>uint64_t</code>, <code>std::string</code></td><td>Every <code>AttributeValue&lt;T&gt;</code> stores a <code>std::vector&lt;T&gt;</code> (scalar or multi-value). Float fields are not supported, though numeric comparisons accept float literals.</td></tr>
+<tr><td>Numeric comparison</td><td><code>=</code>, <code>!=</code>, <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>, <code>&gt;=</code> (with <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>)</td><td><code>price &lt;= 999.5</code>, <code>(end_ts - start_ts) &gt; 3600</code>.</td></tr>
+<tr><td>String comparison</td><td><code>=</code>, <code>!=</code></td><td>Always use double quotes: <code>category = "electronics"</code>. Single quotes are rejected.</td></tr>
+<tr><td>Logical &amp; grouping</td><td><code>AND</code> (<code>and</code>, <code>&amp;&amp;</code>), <code>OR</code> (<code>or</code>, <code>||</code>), <code>!(expr)</code>, <code>(...)</code></td><td>Negation requires prefix <code>!(...)</code>, for example <code>!(status = "archived")</code>.</td></tr>
+<tr><td>Bracket set predicates</td><td><code>field IN [...]</code>, <code>field NOT_IN [...]</code></td><td>Integer or double-quoted lists: <code>id IN [1, 2, 3]</code>, <code>tag NOT_IN ["old", "draft"]</code>.</td></tr>
+<tr><td>Pipe-string predicates</td><td><code>multi_in(field, "a|b", "|")</code>, <code>multi_notin(...)</code></td><td>Pipe-delimited literal string (<code>"|"</code> argument optional). Matches if any value in a multi-value field is listed.</td></tr>
 </tbody>
 </table>
 </div>
-<p>For id-based filtering, query support at runtime via
-<code>index-&gt;CheckFeature(vsag::SUPPORT_KNN_SEARCH_WITH_ID_FILTER)</code>,
-<code>SUPPORT_RANGE_SEARCH_WITH_ID_FILTER</code>, and <code>SUPPORT_KNN_ITERATOR_FILTER_SEARCH</code>. The flag
-<code>SUPPORT_KNN_SEARCH_WITH_EX_FILTER</code> is unrelated — it covers extra-info (byte-payload)
-filtering, see <a href="extra_info.html">Extra Info</a>.</p>
-<h2 id="performance-notes"><a class="header" href="#performance-notes">Performance Notes</a></h2>
-<ul>
-<li>The more selective the filter (smaller <code>ValidRatio</code>), the more candidates the search has
-to expand. For graph indexes, increase <code>ef_search</code> proportionally when the filter is very
-selective; otherwise recall will drop sharply below ~1% selectivity.</li>
-<li><strong>HGraph also offers a selectivity-aware brute-force fallback</strong>: set
-<code>brute_force_threshold</code> (e.g. <code>0.01–0.05</code>) in the search params so that, when
-<code>Filter::ValidRatio()</code> is small enough, HGraph automatically skips graph
-traversal and runs an exact scan over the surviving ids. This is often a
-better choice than chasing recall by raising <code>ef_search</code> to very large values.
-See the <a href="../indexes/hgraph.html#brute-force-fallback-under-highly-selective-filters-brute_force_threshold">HGraph index page</a>
-and example <a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/322_feature_hgraph_brute_force_threshold.cpp"><code>322_feature_hgraph_brute_force_threshold.cpp</code></a>.</li>
-<li>Bitset filters are fastest because <code>Test()</code> is a single bit lookup. A <code>Filter</code> object that
-performs heavy work in <code>CheckValid</code> will be called many times per query.</li>
-<li>For <code>RangeSearch</code>, set a finite <code>limited_size</code> when filters can let through millions of
-ids — otherwise the result set may grow unbounded.</li>
-<li>Filters compose cheaply with <a href="attribute_filter.html">Attribute Filter</a> when using
-<code>SearchRequest</code>: all enabled filters are combined with logical AND.</li>
-</ul>
-<h2 id="combining-filters-via-searchrequest"><a class="header" href="#combining-filters-via-searchrequest">Combining Filters via <code>SearchRequest</code></a></h2>
-<p><code>SearchRequest</code> (<code>include/vsag/search_request.h</code>) is the unified entry point used by
-<code>SearchWithRequest</code>. It can carry a bitset filter, a <code>Filter</code> object, and an attribute
-expression simultaneously; all are ANDed together.</p>
+<p>Keywords <code>IN</code> / <code>in</code> / <code>MULTI_IN</code> / <code>multi_in</code> and <code>NOT_IN</code> / <code>not_in</code> / <code>NOTIN</code> / <code>notin</code> / <code>MULTI_NOTIN</code> / <code>multi_notin</code> are interchangeable aliases within their respective bracket or function syntax. FastBitset-backed attribute indexes also accept the specialized integer predicate <code>region_filter(type_field, region_field, residence_field, "10|20", "30", "40")</code>.</p>
+<h3 id="combining-id-and-attribute-filters"><a class="header" href="#combining-id-and-attribute-filters">Combining ID and attribute filters</a></h3>
+<p><code>SearchRequest</code> combines all enabled filters with logical <code>AND</code>:</p>
 <pre><code class="language-cpp">vsag::SearchRequest req;
-req.query_                = query;
-req.mode_                 = vsag::SearchMode::KNN_SEARCH;
-req.topk_                 = 10;
-req.params_str_           = R"({ "hgraph": { "ef_search": 200 } })";
-req.enable_filter_        = true;
-req.filter_               = std::make_shared&lt;MyFilter&gt;();
-req.enable_bitset_filter_ = true;
-req.bitset_filter_        = invalid;
-auto result = index-&gt;SearchWithRequest(req).value();
+req.query_ = query;
+req.mode_ = vsag::SearchMode::KNN_SEARCH;
+req.topk_ = 10;
+req.params_str_ = R"({"hgraph": {"ef_search": 200}})";
+req.enable_attribute_filter_ = true;
+req.attribute_filter_str_ = R"(category = "electronics" AND price &lt;= 1000)";
+req.enable_filter_ = true;
+req.filter_ = std::make_shared&lt;OddIdFilter&gt;();
+// On HGraph and Pyramid, req.enable_bitset_filter_ / req.bitset_filter_ can also be combined.
+auto res = index-&gt;SearchWithRequest(req).value();
 </code></pre>
-<p>See <a href="attribute_filter.html">Attribute Filter</a> for the <code>attribute_filter_str_</code> field.</p>
-<h2 id="examples"><a class="header" href="#examples">Examples</a></h2>
+<p>On <code>ivf</code> and <code>brute_force</code>, pass ID predicates inside <code>SearchRequest</code> through <code>req.filter_</code> (<code>req.bitset_filter_</code> is consumed only by <code>hgraph</code> and <code>pyramid</code>).</p>
+<h2 id="high-selectivity-tuning-and-constraints"><a class="header" href="#high-selectivity-tuning-and-constraints">High-selectivity tuning and constraints</a></h2>
+<p>When a filter keeps less than ~5% of the index, standard graph beam search expands many disqualified neighbors and recall drops unless you tune traversal:</p>
 <ul>
-<li>C++: <a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/301_feature_filter.cpp"><code>examples/cpp/301_feature_filter.cpp</code></a>
-— bitset, function, and <code>Filter</code>-object styles.</li>
-<li>C++: <a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/320_feature_extra_info.cpp"><code>examples/cpp/320_feature_extra_info.cpp</code></a>
-— in-graph filtering using the <code>CheckValid(const char*)</code> byte-buffer overload.</li>
+<li><strong>Raise <code>ef_search</code> moderately</strong> when pass rates stay above ~2–5%.</li>
+<li><strong>Enable HGraph <code>brute_force_threshold</code></strong> for selective <code>vsag::Filter</code> queries: set <code>"brute_force_threshold"</code> (for example <code>0.01</code> to <code>0.05</code>) inside <code>"hgraph"</code> search parameters. Whenever <code>Filter::ValidRatio() &lt;= brute_force_threshold</code>, HGraph skips graph traversal and runs an exact scan over valid vectors. See <a href="../indexes/hgraph.html#brute-force-fallback-under-highly-selective-filters-brute_force_threshold">HGraph</a> and <code>examples/cpp/322_feature_hgraph_brute_force_threshold.cpp</code>.</li>
+<li><strong>Evaluate <a href="hgraph_mci_companion.html">HGraph MCI Companion</a> (Experimental, Tier 3)</strong> only for heavy, sustained low-selectivity ID-filter workloads on HGraph (<code>"use_mci": true</code>, routed below <code>"hgraph_valid_ratio_threshold"</code>). Benchmark build memory and mutation overhead before adopting MCI in production (<code>examples/cpp/324_feature_hgraph_mci_companion.cpp</code>).</li>
 </ul>
-<h2 id="python-status"><a class="header" href="#python-status">Python Status</a></h2>
-<p>Python bindings for the filter APIs are not yet exposed; the placeholder at
-<code>examples/python/todo_examples/301_feature_filter.py</code> is intentionally empty. Use the C++
-API for filtered search today.</p>
+<h3 id="hard-constraints-and-pitfalls"><a class="header" href="#hard-constraints-and-pitfalls">Hard constraints and pitfalls</a></h3>
+<ul>
+<li><strong><code>Bitset</code> low-32-bit ID mask</strong>: When used as a search filter, <code>vsag::Bitset</code> masks each vector ID with <code>0xFFFFFFFF</code>. Any two IDs sharing the same low 32 bits (including IDs <code>&gt;= 2^32</code>) collide. Keep IDs in <code>[0, 2^32)</code> for <code>Bitset</code>, or use <code>std::function&lt;bool(int64_t)&gt;</code> / <code>vsag::Filter</code>.</li>
+<li><strong><code>BruteForce</code> deletion with <code>use_attribute_filter</code></strong>: <code>BruteForce</code> does not support <code>Remove</code> when <code>"use_attribute_filter": true</code> is enabled. Rebuild the index to purge deleted rows, or use <code>HGraph</code> / <code>IVF</code>.</li>
+<li><strong><code>AstParse</code> schema lifetime</strong>: <code>index-&gt;GetAttrTypeSchema()</code> returns a pointer borrowed from <code>index</code> (<code>nullptr</code> when attribute filtering is off). Do not retain the schema pointer past the <code>Index</code> lifetime, and treat shared <code>ExprPtr</code> instances as immutable during concurrent searches.</li>
+<li><strong>Attribute schema locking and <code>Dataset::Owner</code></strong>: Field <code>(name, type)</code> pairs lock on first insert (only IVF’s three-argument <code>UpdateAttribute(id, new_attrs, origin_attrs)</code> can add unseen fields later). With <code>Dataset::Owner(true)</code> (default), <code>Dataset</code> deletes both the <code>AttributeSet[]</code> array and each <code>Attribute*</code>; with <code>Owner(false)</code>, the caller must free them after <code>Build</code> or <code>Add</code>.</li>
+<li><strong>Result count and <code>RangeSearch</code> limits</strong>: Single-query <code>result-&gt;GetDim()</code> can be smaller than <code>topk</code> when fewer vectors match (batched <code>HGraph</code>/<code>IVF</code> <code>KnnSearch</code> pads missing slots with <code>id = -1</code> and <code>distance = +inf</code>). In <code>RangeSearch</code>, <code>limited_size == 0</code> returns an error; pass <code>-1</code> for no cap or a positive integer to bound memory. HGraph iterator search (<code>enable_iterator_search_ = true</code>) supports ID filters only and rejects <code>enable_attribute_filter_ = true</code>.</li>
+</ul>
 
                     </main>
 
