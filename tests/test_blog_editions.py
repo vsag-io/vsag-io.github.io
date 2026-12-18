@@ -49,6 +49,8 @@ class EditionTest(unittest.TestCase):
             self.assertIn(zh_only, chinese)
             self.assertNotIn(zh_only, english)
             article = (root / "site" / en_url.lstrip("/")).read_text()
+            self.assertTrue((root / "site/blogs/en/2026-01-01-pair/pair_en.md").is_file())
+            self.assertTrue((root / "site/blogs/zh/2026-01-01-pair/pair_zh.md").is_file())
             self.assertIn(f'class="lang" href="{zh_url}"', article)
             self.assertIn('class="back-link" href="/blogs/en/"', article)
             untranslated = (root / "site" / single.lstrip("/")).read_text()
