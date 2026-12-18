@@ -160,7 +160,7 @@ print(hit_ids, hit_dists)
 | `store_raw_vector` | bool | `false` | 在量化编码之外额外保留未量化的原始输入向量。 |
 | `train_sample_count` | int | `65536` | 量化器训练的最大采样条数（显式设置时须 `>= 512`）。 |
 | `base_io_type`, `precise_io_type`, `graph_io_type`, `raw_vector_io_type` | string | `"block_memory_io"` | 各组件 IO 后端：`block_memory_io`、`memory_io`、`buffer_io`、`async_io`、`uring_io` 或 `mmap_io`（`precise_io_type` 还支持 `user_defined_io`）。 |
-| `base_file_path`, `precise_file_path`, `graph_file_path`, `raw_vector_file_path` | string | `"./default_file_path"` | 对应 `*_io_type` 使用磁盘后端时的落盘路径；详见[磁盘索引指南](../resources/disk_index.md)。 |
+| `base_file_path`, `precise_file_path`, `graph_file_path`, `raw_vector_file_path` | string | `"./default_file_path"` | 对应 `*_io_type` 使用磁盘后端时的落盘路径；详见[磁盘与低内存检索](../scenarios/disk_search.md)。 |
 | `base_direct_read`, `precise_direct_read` | bool | `false` | 使用 `uring_io` 时开启 Direct I/O，绕过操作系统页缓存。 |
 | `base_enable_read_cache`, `precise_enable_read_cache`, `graph_enable_read_cache`, `raw_vector_enable_read_cache` | bool | `false` | 为对应组件的块式磁盘 IO 后端启用内存块读缓存。 |
 | `base_cache_total_size`, `precise_cache_total_size`, `graph_cache_total_size`, `raw_vector_cache_total_size` | uint64 | `268435456` | 对应组件的块读缓存字节上限（默认 256 MiB）。 |
@@ -199,9 +199,9 @@ print(hit_ids, hit_dists)
 | `support_duplicate` | bool | `false` | 将相同或近似重复向量合并到同一图节点，同时保留各自独立的 ID。 |
 | `deduplicate_storage` | bool | `false` | 同一重复向量组共享物理存储槽位（仅支持 `nsw` 或 `pipnn`，须同时开启 `support_duplicate: true`）。 |
 | `duplicate_distance_threshold` | float | `0.0` | 重复向量合并的距离阈值（`0.0` 表示按编码完全一致判重）。 |
-| `use_elp_optimizer` | bool | `false` | 构建完成后自动搜索预取等运行时参数；详见[优化器](../advanced/optimizer.md)。 |
-| `use_conjugate_graph` | bool | `false` | 启用 `Feedback` 与 `Pretrain` 共轭图召回增强；详见[图索引增强](../advanced/enhance_graph.md)。 |
-| `persist_source_id` | bool | `false` | 序列化时持久化 `Dataset::SourceID` 元数据，供[构建缓存](../advanced/build_cache.md)导出复用。 |
+| `use_elp_optimizer` | bool | `false` | 构建完成后自动搜索预取等运行时参数；详见[在线调优](../tuning/diagnostics.md#在线调优)。 |
+| `use_conjugate_graph` | bool | `false` | 启用 `Feedback` 与 `Pretrain` 共轭图召回增强；详见[图索引增强](enhance_graph.md)。 |
+| `persist_source_id` | bool | `false` | 序列化时持久化 `Dataset::SourceID` 元数据，供[构建缓存](../scenarios/index_lifecycle.md#构建缓存)导出复用。 |
 | `label_remap_type` | string | `"pg"` | 外部 ID 到内部槽位的哈希表实现：`"pg"` 或 `"robin"`；恢复快照时须一致。 |
 | `merge_strategy` | string | `"odescent"` | `Index::Merge` 合并策略：`"odescent"` 或 `"fgim"`（要求同构 `float32`/`l2`/`fp32` 且无删除与属性）。 |
 | `fgim_refinement_iterations` | uint64 | `4` | `merge_strategy: "fgim"` 时的图细化迭代轮数预算（`0` 表示跳过细化）。 |
@@ -232,7 +232,7 @@ print(hit_ids, hit_dists)
 | `rabitq_rerank_candidates` | uint32 | 未设置 | `external_supplement` 布局下读取完整补充码的最大候选数硬上限（须 `>= topk`）。 |
 | `rabitq_error_rate` | float | 构建值 | 按查询覆盖构建时写入的 RaBitQ 正数下界误差倍率。 |
 
-实验性过滤遍历与 MCI 按通过率路由相关的检索键（`use_pathseer`、`use_mci`、`hgraph_valid_ratio_threshold`、`use_hybrid_traversal`、`hybrid_*` 与 `mci_*`）见下文 [Fused RaBitQ 与 MCI 按通过率路由](#fused-rabitq-与-mci-按通过率路由) 及 [HGraph MCI 伴随索引](../advanced/hgraph_mci_companion.md)。
+实验性过滤遍历与 MCI 按通过率路由相关的检索键（`use_pathseer`、`use_mci`、`hgraph_valid_ratio_threshold`、`use_hybrid_traversal`、`hybrid_*` 与 `mci_*`）见下文 [Fused RaBitQ 与 MCI 按通过率路由](#fused-rabitq-与-mci-按通过率路由) 及 [HGraph MCI 伴随索引](hgraph_mci_companion.md)。
 
 ### 基于距离比的早停
 
@@ -312,7 +312,7 @@ HGraph 将向量组织为多层近邻图：稀疏的上层充当快速路由通�
 
 ### Fused RaBitQ 与 MCI 按通过率路由
 
-**[Experimental]** `rabitq_fused_datacell: true` 将内存 `flat` 底层图邻接表与 RaBitQ `x+y` 拆分编码（`x` 位于 `[1, 4]`、`x + y <= 8`、`rabitq_pca_dim: 0`，仅限 `l2` 或 `ip`）融合进同一条缓存对齐记录，仅面向只读索引（构建后不支持增删改与 `Tune`）。在内联 fused HGraph 或普通 HGraph 上设置 `use_mci: true` 可额外构建最大团伴随索引（MCI）：携带 ID 过滤且 `ValidRatio() < hgraph_valid_ratio_threshold` 的非迭代 KNN 查询自动路由至 MCI，其余查询继续走 HGraph 或内联 fused 默认的 `0.02` 扫描回退。详见 [RaBitQ x+y 拆分](../quantization/rabitq_split.md) 与 [HGraph MCI 伴随索引](../advanced/hgraph_mci_companion.md)。
+**[Experimental]** `rabitq_fused_datacell: true` 将内存 `flat` 底层图邻接表与 RaBitQ `x+y` 拆分编码（`x` 位于 `[1, 4]`、`x + y <= 8`、`rabitq_pca_dim: 0`，仅限 `l2` 或 `ip`）融合进同一条缓存对齐记录，仅面向只读索引（构建后不支持增删改与 `Tune`）。在内联 fused HGraph 或普通 HGraph 上设置 `use_mci: true` 可额外构建最大团伴随索引（MCI）：携带 ID 过滤且 `ValidRatio() < hgraph_valid_ratio_threshold` 的非迭代 KNN 查询自动路由至 MCI，其余查询继续走 HGraph 或内联 fused 默认的 `0.02` 扫描回退。详见 [RaBitQ x+y 拆分](../quantization/rabitq_split.md) 与 [HGraph MCI 伴随索引](hgraph_mci_companion.md)。
 
 #### Fused RaBitQ 与 MCI 构建参数（`index_param`）
 
