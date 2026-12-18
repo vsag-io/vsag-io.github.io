@@ -10,6 +10,7 @@ STATUS_ARCHIVE ?= $(ROOT)/status/history
 build: blog status
 	mdbook build docs/zh -d "$(BOOK)/docs/zh"
 	mdbook build docs/en -d "$(BOOK)/docs/en"
+	python3 scripts/stage_ai_assets.py docs "$(BOOK)"
 	cp assets/docs-index.html "$(BOOK)/docs/index.html"
 	cp CNAME "$(BOOK)/CNAME"
 
@@ -21,6 +22,7 @@ $(BLOG_VENV)/.installed: requirements-blog.txt
 blog: $(BLOG_VENV)/.installed
 	"$(BLOG_PYTHON)" -B scripts/build_blog.py "$(BOOK)"
 	cp landing/index.html landing/style.css landing/favicon.svg "$(BOOK)/"
+	python3 scripts/stage_ai_assets.py landing "$(BOOK)"
 
 status:
 	python3 scripts/status/build.py "$(STATUS_ARCHIVE)" "$(BOOK)/status"

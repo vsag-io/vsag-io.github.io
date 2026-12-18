@@ -190,6 +190,11 @@ def render_site(destination: Path) -> None:
         if target.is_absolute() or ".." in target.parts:
             raise ValueError(f"Unexpected blog destination: {post.url}")
         (destination / target).write_text(page, encoding="utf-8")
+        raw_source = source / post.language / "src" / post.source_path
+        raw_target = destination / post.language / post.source_path
+        if raw_source.is_file():
+            raw_target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(raw_source, raw_target)
 
 
 def build(book: Path) -> None:
