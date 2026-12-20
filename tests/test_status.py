@@ -212,6 +212,10 @@ class StatusTests(unittest.TestCase):
             build.build(p, p / "site")
             index = json.loads((p / "site/summary.json").read_text())
             self.assertEqual(len(index["dates"]), 90)
+            self.assertTrue((p / "site/data.js").is_file())
+            for date in index["dates"]:
+                evidence = json.loads((p / "site/days" / f"{date}.json").read_text())
+                self.assertEqual(evidence["version"], index["versions"][date])
             self.assertEqual(index["headers"]["team"]["value"], "0.0% under 15 min")
             self.assertEqual(len(list((p / "site/days").glob("*.json"))), 90)
             self.assertEqual(index["history"]["team"][-1][0], "pending")

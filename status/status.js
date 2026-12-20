@@ -1,4 +1,10 @@
-"use strict";
+import { loadDay, loadSummaries } from "./data.js";
+
+const sources = ["./"];
+if (["vsag.io", "vsag-io.github.io"].includes(location.hostname))
+  sources.unshift(
+    "https://raw.githubusercontent.com/vsag-io/vsag-io.github.io/status-data/",
+  );
 const metrics = {
   main: [
     "Main Branch CI",
@@ -206,9 +212,7 @@ async function showDay(key, date, trigger, focus = true) {
   $("runs").replaceChildren(element("li", "Loading run evidence…"));
   if (focus) $("detail-title").focus();
   try {
-    const res = await fetch("./days/" + date + ".json", { cache: "no-cache" });
-    if (!res.ok) throw Error();
-    const entries = (await res.json())[key];
+    const entries = await loadDay(sources, data, date, key);
     if (version !== detailRequest) return;
     $("runs").replaceChildren();
     for (const r of entries) {
@@ -228,35 +232,32 @@ async function showDay(key, date, trigger, focus = true) {
   }
 }
 async function refresh() {
-  try {
-    const res = await fetch("./summary.json", { cache: "no-cache" });
-    if (!res.ok) throw Error();
-    const next = await res.json();
-    if (next.checked !== data?.checked) {
-      data = next;
-      $("metrics").replaceChildren(...Object.keys(metrics).map(card));
-      $("range").textContent =
-        "Past 90 days · " + data.dates[0] + " – " + data.dates.at(-1);
-      $("day").replaceChildren(
-        ...[...data.dates].reverse().map((d) => new Option(d, d)),
-      );
-      if (selected && data.dates.includes(selected.date)) {
-        const panel = $("metrics").children[Object.keys(metrics).indexOf(selected.key)];
-        const trigger = panel.querySelector(".bars").children[data.dates.indexOf(selected.date)];
-        showDay(selected.key, selected.date, trigger, false);
-      } else {
-        selected = null;
-        detailRequest++;
-        $("detail").hidden = true;
-      }
+  await loadSummaries(sources, Object.keys(metrics), data, (next) => {
+    data = next;
+    $("metrics").replaceChildren(...Object.keys(metrics).map(card));
+    $("range").textContent =
+      "Past 90 days · " + data.dates[0] + " – " + data.dates.at(-1);
+    $("day").replaceChildren(
+      ...[...data.dates].reverse().map((d) => new Option(d, d)),
+    );
+    if (selected && data.dates.includes(selected.date)) {
+      const panel =
+        $("metrics").children[Object.keys(metrics).indexOf(selected.key)];
+      const trigger =
+        panel.querySelector(".bars").children[
+          data.dates.indexOf(selected.date)
+        ];
+      showDay(selected.key, selected.date, trigger, false);
+    } else {
+      selected = null;
+      detailRequest++;
+      $("detail").hidden = true;
     }
     freshness();
-  } catch {
-    if (data) freshness();
-    else
-      $("banner").textContent =
-        "CI history could not be loaded. Refresh to retry.";
-  }
+  });
+  if (!data)
+    $("banner").textContent =
+      "CI history could not be loaded. Refresh to retry.";
 }
 $("day").onchange = () =>
   showDay(selected.key, $("day").value, selected.trigger, false);
