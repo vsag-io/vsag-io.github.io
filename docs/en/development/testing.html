@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,105 +524,77 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="running-tests"><a class="header" href="#running-tests">Running Tests</a></h1>
-<p>VSAG uses <a href="https://github.com/catchorg/Catch2">Catch2</a> for testing, organized in two layers:</p>
+                        <!-- vsag-doc
+tier: 3
+category: project
+status: specialized
+-->
+<h1 id="running-tests"><a class="header" href="#running-tests">Running Tests</a></h1>
+<p>VSAG uses <a href="https://github.com/catchorg/Catch2">Catch2</a> for C++ tests, organized in two layers:</p>
 <ul>
-<li><strong>Unit tests</strong> live next to source files under <code>src/</code>.</li>
-<li><strong>Functional tests</strong> live under <code>tests/</code> and cover cross-module, end-to-end behavior. Typical
-files include <code>tests/index/</code> scenario files for HGraph, IVF, Pyramid, SINDI and BruteForce, plus <code>tests/regression/test_memleak.cpp</code>.</li>
+<li><strong>Unit tests</strong> live next to the source files under <code>src/</code>.</li>
+<li><strong>Functional tests</strong> live under <code>tests/</code> and cover cross-module, end-to-end behavior, such as the <code>tests/index/</code> scenario files and <code>tests/regression/test_memleak.cpp</code>.</li>
 </ul>
-<h2 id="run-the-full-suite"><a class="header" href="#run-the-full-suite">Run the Full Suite</a></h2>
-<p><code>make test</code> configures a Debug build with tests enabled and runs the full unit + functional
-suite:</p>
+<h2 id="run-the-full-suite"><a class="header" href="#run-the-full-suite">Run the full suite</a></h2>
+<p><code>make test</code> configures a Debug build with tests enabled and runs all unit and functional tests:</p>
 <pre><code class="language-bash">make test
 </code></pre>
-<h2 id="build-and-run-one-unit-test-module"><a class="header" href="#build-and-run-one-unit-test-module">Build and Run One Unit-Test Module</a></h2>
-<p>For a shorter edit-build-test cycle, build and run one maintained unit-test subsystem:</p>
+<p>Run it before every PR. It does not enable coverage instrumentation.</p>
+<h2 id="build-and-run-one-unit-test-module"><a class="header" href="#build-and-run-one-unit-test-module">Build and run one unit-test module</a></h2>
+<p>For a shorter edit-build-test loop, build and run one unit-test module:</p>
 <pre><code class="language-bash">make test-module MODULE=datacell
 make test-module MODULE=algorithm CASE='[ut][sample_train_data]'
 </code></pre>
-<p>The available module names are <code>simd</code>, <code>common</code>, <code>algorithm</code>, <code>factory</code>, <code>attr</code>, <code>datacell</code>,
-<code>layout</code>, <code>quantization</code>, <code>storage</code>, <code>io</code>, <code>utils</code>, and <code>impl</code>. Each command builds the shared
-production and fixture dependencies plus only the selected module’s test sources. The corresponding
-CMake target and executable are named <code>unittests_&lt;module&gt;</code>:</p>
+<p>Modules: <code>simd</code>, <code>common</code>, <code>algorithm</code>, <code>factory</code>, <code>attr</code>, <code>datacell</code>, <code>layout</code>, <code>quantization</code>, <code>storage</code>, <code>io</code>, <code>utils</code>, and <code>impl</code>. Each command builds the shared dependencies plus only that module’s tests. The CMake target and executable are named <code>unittests_&lt;module&gt;</code>:</p>
 <pre><code class="language-bash">cmake -S . -B build -DENABLE_TESTS=ON
 cmake --build build --target unittests_datacell
 ./build/tests/unittests_datacell '[ut][AttributeInvertedInterfaceParameter]'
 </code></pre>
-<p>These module targets are a local acceleration path. Continue to run <code>make test</code>, whose aggregate
-<code>unittests</code> executable contains every module, for full validation.</p>
-<p>Note: <code>make test</code> does not enable coverage instrumentation. To produce a coverage report, use
-<code>make cov</code> — it configures the build with <code>ENABLE_COVERAGE=ON</code>; then run the same non-daily unit
-and functional suites as coverage CI with its fixed seed before collecting the trace:</p>
+<p>Module targets only speed up local work. Use <code>make test</code> for full validation; its aggregate <code>unittests</code> executable contains every module.</p>
+<h2 id="run-a-single-binary"><a class="header" href="#run-a-single-binary">Run a single binary</a></h2>
+<pre><code class="language-bash">./build/tests/functests "[hgraph]"
+./build/tests/functests "[hgraph][concurrent]"
+</code></pre>
+<p>Catch2 filters by name, tag, and wildcard; see <code>--help</code>.</p>
+<h2 id="coverage"><a class="header" href="#coverage">Coverage</a></h2>
+<p>Contributions must keep C++ line coverage over <code>src/</code> and <code>include/</code> at <strong>90%</strong> or higher. To reproduce the coverage CI locally, build with <code>ENABLE_COVERAGE=ON</code>, run the non-daily suites with the fixed seed, and collect the trace:</p>
 <pre><code class="language-bash">make cov
 VSAG_TEST_SEED=424242 bash scripts/testing/test_parallel_bg.sh
 bash scripts/coverage/collect_cpp_coverage.sh
 bash scripts/coverage/check_cov.sh
 </code></pre>
-<p>The collector writes <code>coverage/coverage.info</code> with repository-relative paths and branch data.
-It measures maintained production sources under <code>src/</code> and public headers under <code>include/</code>,
-excluding the generated <code>version.h</code> header in <code>src/</code> (created at build time from the tracked
-template <code>src/version.h.in</code> by <code>cmake/GenerateVersionHeader.cmake</code>) and vendored
-<code>include/vsag/expected.hpp</code>. Code compiled only
-on another platform is explicitly outside the Linux x86 report and must be measured by a
-platform-specific coverage job rather than treated as covered.</p>
+<p>The collector writes <code>coverage/coverage.info</code> with repository-relative paths and branch data. It measures maintained sources under <code>src/</code> and public headers under <code>include/</code>. It excludes the generated <code>version.h</code> (built from <code>src/version.h.in</code>) and the vendored <code>include/vsag/expected.hpp</code>. Code compiled only on other platforms is outside the Linux x86 report and needs its own platform job.</p>
 <h3 id="pre-merge-simd-stage"><a class="header" href="#pre-merge-simd-stage">Pre-merge SIMD stage</a></h3>
-<p><code>PR SIMD Coverage</code> runs for pull requests targeting <code>main</code> when SIMD sources/tests or their build and coverage infrastructure change.
-This rollout is intentionally limited to <code>main</code>. Release branches retain their existing PR CI, but do not receive this new SIMD coverage check; extending it to release branches requires a separate rollout.
-It builds the PR base and GitHub merge candidate sequentially on one Linux x86 runner, using
-four build jobs, OpenBLAS, <code>[simd]~[!benchmark]</code>, Catch2 seed <code>424242</code>, and lexical order.
-Each test run has a 15-minute limit; the job has a 90-minute limit. It still builds the aggregate
-test executable. Full post-merge/manual unit and functional coverage is unchanged.</p>
-<p>The Actions summary and artifact report <strong>only maintained <code>src/simd/</code> line coverage</strong>.
-Measured added executable lines must reach 80%; scoped line coverage cannot decrease against
-the fresh base measurement, using unrounded ratios. New files enter head and patch totals
-without an invented per-file baseline. Missing traces, SHA/profile mismatches, unmeasured
-changed files, or disappearing non-deleted source records fail. No measured added executable
-lines means N/A, not 100%.</p>
-<p>This is a bounded first stage, not full-project regression protection. Other changed C++ paths
-are listed as unsupported when the job runs; PRs outside its trigger paths do not receive this
-measurement. Conditional paths remain limited to this runner. Some tests use <code>random_device</code>,
-so the Catch2 seed does not control every input. Partial traces are never uploaded to Codecov
-or compared with full-suite coverage. The job uses read-only PR permissions, no secrets,
-no persistent checkout credentials, and no restored/saved build caches.
-Changes to dependency definitions report an unavailable comparison because the two builds
-cannot safely share one prepared dependency checkout when its pins differ.</p>
-<p>To compare collected traces, put <code>base.info</code>, <code>head.info</code>, and JSON metadata files
-<code>base.json</code>/<code>head.json</code> in a report directory. Each metadata file contains <code>sha</code> and <code>profile</code>
-(the exact <code>PROFILE</code> constant in <code>scripts/coverage/compare_simd_coverage.py</code>). Then run:</p>
+<p><code>PR SIMD Coverage</code> runs on pull requests to <code>main</code> that change SIMD sources, SIMD tests, or their build and coverage infrastructure. Release branches do not run it.</p>
+<ul>
+<li>It builds the PR base and the merge candidate in sequence on one Linux x86 runner, with four build jobs, OpenBLAS, <code>[simd]~[!benchmark]</code>, seed <code>424242</code>, and lexical order.</li>
+<li>Each test run has a 15-minute limit; the job has a 90-minute limit.</li>
+<li>It reports <strong>only maintained <code>src/simd/</code> line coverage</strong>. Added executable lines must reach 80%, and scoped coverage must not drop below the fresh base measurement.</li>
+<li>Missing traces, SHA or profile mismatches, unmeasured changed files, or vanished source records fail the job. No added executable lines means N/A, not 100%.</li>
+<li>Changes to dependency definitions report the comparison as unavailable.</li>
+<li>It uses read-only permissions, no secrets, and no build caches. Partial traces are never uploaded to Codecov.</li>
+</ul>
+<p>This is a limited first stage, not full-project regression protection. Some tests use <code>random_device</code>, so the seed does not control every input.</p>
+<p>To compare collected traces, put <code>base.info</code>, <code>head.info</code>, <code>base.json</code>, and <code>head.json</code> in a report directory. Each JSON file holds <code>sha</code> and <code>profile</code>, which must equal the <code>PROFILE</code> constant in <code>scripts/coverage/compare_simd_coverage.py</code>:</p>
 <pre><code class="language-bash">python3 scripts/coverage/compare_simd_coverage.py --root . \
   --base "$BASE_SHA" --head "$MERGE_SHA" --reports simd-coverage
 </code></pre>
-<h2 id="run-a-single-binary"><a class="header" href="#run-a-single-binary">Run a Single Binary</a></h2>
-<pre><code class="language-bash">./build/tests/functests "[hgraph]"
-./build/tests/functests "[hgraph][concurrent]"
-</code></pre>
-<p>Catch2 supports filtering by name, tag, and wildcards — see <code>--help</code>.</p>
-<h2 id="coverage-expectations"><a class="header" href="#coverage-expectations">Coverage Expectations</a></h2>
-<p>Contributions are expected to keep the C++ line coverage over <code>src/</code> and <code>include/</code> at <strong>90%</strong> or
-higher, as measured by the <code>make cov</code> flow and the CI coverage job.</p>
 <h2 id="memory--concurrency"><a class="header" href="#memory--concurrency">Memory &amp; Concurrency</a></h2>
 <ul>
-<li><code>tests/regression/test_memleak.cpp</code>: run under AddressSanitizer / LeakSanitizer to verify construction and
-destruction paths.</li>
-<li><code>test_index/test_index_concurrent.cpp</code>: shared concurrent add and search correctness for
-maintained indexes that advertise the corresponding feature flags.</li>
+<li><code>tests/regression/test_memleak.cpp</code> runs under AddressSanitizer / LeakSanitizer to check construction and destruction paths.</li>
+<li><code>tests/test_index/test_index_concurrent.cpp</code> checks concurrent add and search for indexes that advertise the matching feature flags.</li>
+<li>Use <code>make test_asan</code> or <code>make test_tsan</code> when you suspect a memory or threading bug.</li>
 </ul>
-<h2 id="python-tests"><a class="header" href="#python-tests">Python Tests</a></h2>
+<h2 id="python-tests"><a class="header" href="#python-tests">Python tests</a></h2>
+<p>Test the built wheel, not the source tree:</p>
 <pre><code class="language-bash">make pyvsag
 python -m venv .venv-test &amp;&amp; . .venv-test/bin/activate
 pip install wheelhouse/pyvsag-*.whl pytest
 cd tests/python &amp;&amp; pytest -q
 </code></pre>
-<p>Test the built wheel, not the source tree. <code>make pyvsag</code> itself runs only part of <code>tests/python</code>
-inside the build container (with Docker), or installs the wheel into the active environment and
-runs the suite there (without Docker). To run the full suite against the built wheel without
-depending on the state of your current environment, install it into a clean virtual environment as
-above before running pytest. To run against an in-tree build instead, see <a href="../guide/pyvsag.html#build-from-source">pyvsag</a>. <code>test_openmp_coexistence.py</code>
-needs <code>torch</code> and <code>scikit-learn</code> and is skipped when they are missing.</p>
-<h2 id="report-testcase-budgets-and-time"><a class="header" href="#report-testcase-budgets-and-time">Report Testcase Budgets and Time</a></h2>
-<p><code>scripts/testing/test_budget_report.py</code> reads saved test listings, results and cost records
-without running tests. It works without Team CI inventory tooling:</p>
+<p><code>make pyvsag</code> runs only part of <code>tests/python</code>. A clean virtual environment, as above, runs the full suite without depending on your current environment. To test an in-tree build, see <a href="../guide/pyvsag.html#build-from-source">pyvsag</a>. <code>test_openmp_coexistence.py</code> needs <code>torch</code> and <code>scikit-learn</code> and is skipped without them.</p>
+<h2 id="report-testcase-budgets-and-time"><a class="header" href="#report-testcase-budgets-and-time">Report testcase budgets and time</a></h2>
+<p><code>scripts/testing/test_budget_report.py</code> reads saved test listings, results, and cost records. It never runs tests:</p>
 <pre><code class="language-bash">build/tests/functests '~[daily]' --list-tests --reporter xml &gt; functests-list.xml
 build/tests/unittests '~[daily]' --list-tests --reporter xml &gt; unittests-list.xml
 python3 scripts/testing/test_budget_report.py \
@@ -410,22 +602,13 @@ python3 scripts/testing/test_budget_report.py \
   --list-tests tests/unittests=unittests-list.xml \
   --source-root "$PWD" --output budget-report.md
 </code></pre>
-<p><code>--list-tests</code> consumes Catch2 listing XML, not execution XML. The listing commands enumerate
-tests without executing them. All listed cases are retained, including template expansions;
-the report applies no extra daily exclusions. Add <code>--xml tests/functests=report.xml</code> for an
-existing Catch2 execution report, and <code>--cost tests/functests=cost.log</code> for budget logs from
-the same source revision. List XML hashes identify the input listings, not binary contents.</p>
-<p>Catch2’s XML reporter captures budget messages in <code>StdOut</code>. Import the same saved execution
-XML explicitly for both measurements; <code>--xml</code> imports time only, while <code>--cost</code> decodes XML
-escaping and reads only <code>[test-budget]</code> lines from <code>StdOut</code>:</p>
+<p>To add time and cost from one saved Catch2 execution XML, pass it to both <code>--xml</code> (time) and <code>--cost</code> (<code>[test-budget]</code> lines in <code>StdOut</code>):</p>
 <pre><code class="language-bash">python3 scripts/testing/test_budget_report.py \
   --list-tests tests/functests=functests-list.xml \
   --xml tests/functests=report.xml --cost tests/functests=report.xml \
   --source-root "$PWD" --output budget-report.md
 </code></pre>
-<p>An XML report without marked budget records leaves costs <strong>unknown</strong>; malformed marked
-records fail rather than silently disappearing.</p>
-<p>Existing Team CI artifacts can instead supply the frozen inventory and execution results:</p>
+<p>Team CI artifacts can supply the inventory and results instead:</p>
 <pre><code class="language-bash">python3 scripts/testing/test_budget_report.py \
   --inventory team-plan-RUN-ATTEMPT.zip \
   --result team-results-0-RUN-ATTEMPT.zip \
@@ -434,58 +617,32 @@ records fail rather than silently disappearing.</p>
   --result team-results-3-RUN-ATTEMPT.zip \
   --output budget-report.md
 </code></pre>
-<p>The inventory can also be schema 3 inventory/plan JSON, and each result can be a shard
-<code>result.json</code>. For Catch2 XML use <code>--xml tests/functests=report.xml</code> instead of duplicating
-those cases through <code>--result</code>. Add <code>--binary tests/functests</code> for the functional subset,
-<code>--group-by family</code> for index families, or <code>--format json</code> for per-case assignments.</p>
-<p>Counts retain binary identity: a case compiled into both unit and functional binaries counts
-twice. The ordered, mutually exclusive categories are Tune, recovery, serialization,
-mutation/concurrency, search/filter, build/train, data/quantization/SIMD, and Other. They are
-name/tag/source heuristics, not assertion coverage measurements.</p>
-<p>Optional <code>--cost tests/functests=cost.jsonl</code> adds schema 1 complete-case cost records. Each
-record has <code>model_version</code>, <code>unit</code>, <code>policy</code>, <code>case</code> (<code>name</code>, <code>tags</code>, <code>source_file</code>,
-<code>source_line</code>), <code>cap_points</code>, and <code>total_points</code>. Test logs may prefix records with
-<code>[test-budget]</code>; in that mode unrelated log lines are ignored. Only the top-level cap and
-estimated cost count, not nested <code>runs</code>. Identical complete plans emitted again by Catch
-generator re-entry count once and expose <code>identical_plan_repetitions</code>; differing plans for
-one case fail. A bridge record with empty tags and <code>source_line: 0</code> must match exactly one
-inventory case by binary, name, and full source identity. Catch’s original absolute or
-parent-relative paths are identity strings, never paths the report opens. Exact full-path
-matching is preferred; use <code>--source-root /absolute/checkout</code> only when an absolute path must
-map to a repository-relative identity. Basename matching is forbidden, and frozen inventory
-IDs and digests remain unchanged.</p>
-<p>Case-count shares, cap shares, estimated-cost shares, and measured case-second shares have
-separate denominators. Models, units, and policies are never combined. Missing measurements
-remain <strong>unknown</strong>, not zero; a timing-only baseline is valid when cost data is unavailable.
-Case-second sums are <strong>neither elapsed CI time nor CPU time</strong>. Failed cases and over-budget
-records remain visible; this reporting command does not replace CI’s completion checks.</p>
-<p>Run the report’s local fixture tests with <code>python3 tests/scripts/test_test_budget_report.py</code>.</p>
-<h2 id="budget-policy"><a class="header" href="#budget-policy">Budget Policy</a></h2>
-<p><code>tests/fixtures/core/test_budget.h</code> models logical work using N, D, Q and declared counts
-for data preparation, training, building, searching, reference-oracle calculations,
-serialization and mutations. A testcase plans its complete configuration matrix under one
-cap. Each candidate retains the required configurations and legal minimum sizes; if no legal
-candidate fits, planning fails. Catch generator re-entry shares that complete plan rather
-than granting a fresh cap. <code>CurrentPolicy</code> takes its seed from Catch’s <code>--rng-seed</code>, so resource
-selection is reproducible for the same testcase and seed.</p>
-<p>The first integration covers randomized resource families in HGraph, IVF, BruteForce, Warp
-and Dataset tests, not every static testcase. Uninstrumented cases remain unmodeled in reports.
-PR HGraph Tune keeps four representative transitions with Q=20 and N≤400; PiPNN uses one
-transition with Q=10 and N=256. Daily keeps all ten transitions with Q=100.</p>
-<p>Logical points and declared upper bounds are neither elapsed seconds nor a universal runtime
-limit. The budget does not replace assertions or timeouts, and exhausting it cannot silently
-skip a testcase or turn an incomplete run into a pass.</p>
-<h2 id="references"><a class="header" href="#references">References</a></h2>
+<p>Report rules:</p>
 <ul>
-<li><code>tests/</code> directory</li>
-<li>Makefile entries: <code>test</code>, <code>cov</code>, <code>asan</code></li>
+<li><code>--list-tests</code> takes Catch2 listing XML, not execution XML. All listed cases count, including template expansions.</li>
+<li>Other options: <code>--binary tests/functests</code> (functional subset), <code>--group-by family</code> (index families), and <code>--format json</code> (per-case assignments).</li>
+<li>A case compiled into two binaries counts twice. Categories are name, tag, and source heuristics, not assertion coverage.</li>
+<li>Cost records use schema 1 with <code>model_version</code>, <code>unit</code>, <code>policy</code>, <code>case</code>, <code>cap_points</code>, and <code>total_points</code>. Malformed records fail.</li>
+<li>Missing data stays <strong>unknown</strong>, never zero. Case-second sums are <strong>neither elapsed CI time nor CPU time</strong>.</li>
+<li>Source paths match by exact identity, never by basename. Use <code>--source-root</code> only to map absolute paths.</li>
 </ul>
+<p>Run the report’s fixture tests with <code>python3 tests/scripts/test_test_budget_report.py</code>.</p>
+<h2 id="budget-policy"><a class="header" href="#budget-policy">Budget policy</a></h2>
+<p><code>tests/fixtures/core/test_budget.h</code> models logical work from N, D, Q and declared counts for data preparation, training, building, searching, reference-oracle work, serialization, and mutations.</p>
+<ul>
+<li>A testcase plans its whole configuration matrix under one cap. If no legal candidate fits, planning fails.</li>
+<li>Catch generator re-entry shares the same plan instead of getting a fresh cap.</li>
+<li><code>CurrentPolicy</code> takes its seed from <code>--rng-seed</code>, so resource selection is reproducible.</li>
+<li>Instrumented families: randomized resources in HGraph, IVF, BruteForce, Warp, and Dataset tests.</li>
+<li>PR HGraph Tune keeps four transitions with Q=20 and N≤400; PiPNN uses one with Q=10 and N=256. Daily keeps all ten with Q=100.</li>
+</ul>
+<p>Logical points are not seconds. The budget does not replace assertions or timeouts, and it never silently skips a testcase or turns an incomplete run into a pass.</p>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../development/offline_build.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../development/new_index_checklist.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
@@ -499,7 +656,7 @@ skip a testcase or turn an incomplete run into a pass.</p>
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../development/offline_build.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../development/new_index_checklist.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 

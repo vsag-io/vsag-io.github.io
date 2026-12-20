@@ -3,7 +3,7 @@
     <head>
         <!-- Book generated using mdBook -->
         <meta charset="UTF-8">
-        <title>Overview - VSAG Documentation</title>
+        <title>Quantization - VSAG Documentation</title>
 
 
         <!-- Custom HTML head -->
@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,172 +524,148 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="quantization"><a class="header" href="#quantization">Quantization</a></h1>
-<p>Vector quantization is the central memory/recall lever in VSAG. Every index
-type stores vectors through a <strong>base quantizer</strong> (configured by
-<code>base_quantization_type</code>), and may keep a second <strong>precise quantizer</strong> for
-re-ranking (<code>precise_quantization_type</code> + <code>use_reorder: true</code>). This chapter
-documents each supported quantizer: what it does, what JSON parameters it
-takes, when it needs training, which metrics it supports, and when to choose
-it.</p>
+                        <!-- vsag-doc
+tier: 1
+category: quantizer
+status: recommended
+languages: cpp, python
+-->
+<h1 id="quantization"><a class="header" href="#quantization">Quantization</a></h1>
+<p>Vector quantization controls the tradeoff among memory footprint, distance throughput, and recall across dense indexes in VSAG. Every dense index encodes vectors with a <strong>base quantizer</strong> (<code>base_quantization_type</code>) for graph traversal or bucket scanning, and can keep a second <strong>precise quantizer</strong> (<code>precise_quantization_type</code> with <code>use_reorder: true</code>) to rerank top candidates.</p>
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/quantization/quantization-overview.svg" alt="Quantization decision tree: pick a quantizer by memory budget"><span class="img-wrapper"><img src="../figures/quantization/quantization-overview.svg" alt="Quantization decision tree: pick a quantizer by memory budget"></span></label></p>
+<p>For end-to-end workload matching and memory sizing across index families, see the <a href="../tuning/selection_guide.html">Index and Quantizer Selection Guide</a>.</p>
 <h2 id="storage-and-search-pipeline"><a class="header" href="#storage-and-search-pipeline">Storage and search pipeline</a></h2>
-<pre><code>                 +---------------------+
+<pre><code class="language-text">                 +---------------------+
    raw vector --&gt;|  optional transform |   (TQ chain: pca / rom / fht / mrle)
                  +----------+----------+
                             |
                             v
                  +---------------------+
-                 |   base quantizer    |   fp32 / fp16 / bf16 /
-                 |                     |   sq8 / sq4 / sq8_uniform /
-                 |                     |   sq4_uniform / pq / pqfs /
-                 |                     |   rabitq / saq
+                 |   base quantizer    |   Tier 1: fp32 / fp16 / sq8 /
+                 |                     |           sq8_uniform / rabitq (x+y)
+                 |                     |   Tier 2: bf16 / sq4_uniform /
+                 |                     |           pq / pqfs / saq
                  +----------+----------+
                             |
                             v
                   +-------------------+
-                  |   index storage   |   (HGraph / IVF / Pyramid /
-                  |                   |    BruteForce / SINDI)
+                  |   index storage   |   (HGraph / IVF / LazyHGraph /
+                  |                   |    Pyramid / BruteForce)
                   +---------+---------+
                             |
                             v
-                   graph / list walk
+                   graph / bucket scan
                             |
             +---------------+-----------------+
             |                                 |
    use_reorder: false                use_reorder: true
             |                                 |
             v                                 v
-       top-K result               +---------------------+
-                                  | precise quantizer   |  re-rank
-                                  | (fp32 default;      |
-                                  |  fp16/bf16/sq8 OK)  |
+       top-k result               +---------------------+
+                                  | precise quantizer   |  rerank candidates
+                                  | (fp32 / fp16 / bf16 |
+                                  |  or rabitq y-bits)  |
                                   +----------+----------+
                                              |
                                              v
-                                        top-K result
+                                        top-k result
 </code></pre>
-<p><code>use_reorder</code> and <code>precise_quantization_type</code> are not specific to any single
-quantizer — they apply whenever the index supports reordering (see
-<a href="../indexes/hgraph.html">HGraph</a>, <a href="../indexes/ivf.html">IVF</a>,
-<a href="../indexes/pyramid.html">Pyramid</a>).</p>
-<h2 id="supported-quantizers-at-a-glance"><a class="header" href="#supported-quantizers-at-a-glance">Supported quantizers at a glance</a></h2>
-<p>The factory in <code>src/datacell/flatten_datacell_factory_impl.h</code> dispatches to
-the concrete quantizer based on the JSON <code>type</code> field.</p>
+<p><code>use_reorder</code> and <code>precise_quantization_type</code> apply across all reorder-capable dense indexes (<a href="../indexes/hgraph.html">HGraph</a>, <a href="../indexes/ivf.html">IVF</a>, <a href="../indexes/lazy_hgraph.html">LazyHGraph</a>, and <a href="../indexes/pyramid.html">Pyramid</a>). You can keep precise codes in RAM or place them on SSD (<code>precise_io_type</code>); see <a href="../scenarios/disk_search.html">Disk-Backed and Low-Memory Search</a>.</p>
+<h2 id="quantizer-catalog-by-tier"><a class="header" href="#quantizer-catalog-by-tier">Quantizer catalog by tier</a></h2>
+<h3 id="tier-1--recommended-defaults"><a class="header" href="#tier-1--recommended-defaults">Tier 1 — Recommended defaults</a></h3>
+<p>Start new dense deployments with a Tier 1 quantizer matched to your memory budget:</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th><code>base_quantization_type</code></th><th>Bits / dim (approx.)</th><th>Needs training</th><th>Lossless</th><th>Typical use</th></tr>
+<tr><th><code>base_quantization_type</code></th><th>Bits / dim</th><th>Needs training</th><th>Lossless</th><th>Primary role and reference</th></tr>
 </thead>
 <tbody>
-<tr><td><code>fp32</code></td><td>32</td><td>no</td><td>yes</td><td>Reference / precise reorder store</td></tr>
-<tr><td><code>fp16</code></td><td>16</td><td>no</td><td>near-lossless</td><td>Half-precision storage; good default for high-dim float vectors</td></tr>
-<tr><td><code>bf16</code></td><td>16</td><td>no</td><td>near-lossless</td><td>Same memory as <code>fp16</code>, wider dynamic range</td></tr>
-<tr><td><code>sq8</code></td><td>8</td><td><strong>yes</strong></td><td>no</td><td>General memory-saving baseline</td></tr>
-<tr><td><code>sq4</code></td><td>4</td><td><strong>yes</strong></td><td>no</td><td>Aggressive memory saving, expect recall drop without reorder</td></tr>
-<tr><td><code>sq8_uniform</code></td><td>8</td><td><strong>yes</strong></td><td>no</td><td>SIMD-friendly SQ8 with global min/max</td></tr>
-<tr><td><code>sq4_uniform</code></td><td>4</td><td><strong>yes</strong></td><td>no</td><td>SIMD-friendly SQ4; supports <code>sq4_uniform_trunc_rate</code></td></tr>
-<tr><td><code>pq</code></td><td>~<code>pq_bits</code> × <code>pq_dim</code> / <code>dim</code></td><td><strong>yes</strong></td><td>no</td><td>Codebook-based, very compact</td></tr>
-<tr><td><code>pqfs</code></td><td>4 × <code>pq_dim</code> / <code>dim</code></td><td><strong>yes</strong></td><td>no</td><td>PQ FastScan — SIMD-accelerated PQ</td></tr>
-<tr><td><code>rabitq</code></td><td>1 or HGraph x+y</td><td><strong>yes</strong></td><td>no</td><td>1-bit / low-bit split binary quantization, strongest compression</td></tr>
-<tr><td><code>saq</code></td><td>configurable 1–8</td><td><strong>yes</strong></td><td>no</td><td>PCA + variance-aware segmented CAQ for high-accuracy low-bit search</td></tr>
-<tr><td><code>tq</code></td><td>depends on chain</td><td>depends on terminal quantizer</td><td>no</td><td><a href="../advanced/quantization_transform.html">Transform Quantizer</a>: prepend rotations / PCA before another quantizer</td></tr>
+<tr><td><a href="fp32.html"><code>"fp32"</code></a></td><td><code>32</code></td><td>No</td><td>Yes</td><td>Exact 32-bit float baseline and default <code>precise_quantization_type</code> reranking store.</td></tr>
+<tr><td><a href="fp16_bf16.html"><code>"fp16"</code></a></td><td><code>16</code></td><td>No</td><td>Near-lossless</td><td>Drop-in 2x memory reduction and compact reranking store for normalized or bounded embeddings.</td></tr>
+<tr><td><a href="sq.html"><code>"sq8"</code></a></td><td><code>8</code></td><td>Yes</td><td>No</td><td>Per-dimension 8-bit scalar quantization (~4x compression) for general unrotated float vectors.</td></tr>
+<tr><td><a href="sq_uniform.html"><code>"sq8_uniform"</code></a></td><td><code>8</code></td><td>Yes</td><td>No</td><td>Global-range 8-bit scalar quantization with integer-domain SIMD dot products for normalized or rotated vectors.</td></tr>
+<tr><td><a href="rabitq.html"><code>"rabitq"</code></a></td><td><code>1</code> or <a href="rabitq_split.html"><code>x+y</code></a></td><td>Yes</td><td>No</td><td>1-bit binary compression (32x code reduction) or <a href="rabitq_split.html"><code>x+y</code> split</a> filter-plus-supplement search.</td></tr>
 </tbody>
 </table>
 </div>
-<p><code>int8</code> and <code>sparse</code> are not exposed as general-purpose
-<code>base_quantization_type</code> values:</p>
+<h3 id="tier-2--specialized-quantizers"><a class="header" href="#tier-2--specialized-quantizers">Tier 2 — Specialized quantizers</a></h3>
+<p>Choose a Tier 2 quantizer when wide dynamic ranges, 4-bit scalar budgets, subspace codebooks, variance segmentation, or preprocessing transforms fit better than Tier 1 defaults:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th><code>base_quantization_type</code></th><th>Bits / dim</th><th>Needs training</th><th>When to choose over Tier 1</th></tr>
+</thead>
+<tbody>
+<tr><td><a href="fp16_bf16.html"><code>"bf16"</code></a></td><td><code>16</code></td><td>No</td><td>Unnormalized features whose magnitudes exceed the <code>fp16</code> range (<code>±6.55e4</code>) and need full <code>fp32</code> exponent width.</td></tr>
+<tr><td><a href="sq_uniform.html"><code>"sq4_uniform"</code></a></td><td><code>4</code></td><td>Yes</td><td>Tight-RAM graph traversal (~8x compression) with <code>sq4_uniform_trunc_rate</code> outlier clipping and precise reranking.</td></tr>
+<tr><td><a href="pq.html"><code>"pq"</code></a></td><td><code>8 * pq_dim / dim</code></td><td>Yes</td><td>Subspace codebook compression when memory budget sits below 4 bits per dimension.</td></tr>
+<tr><td><a href="pqfs.html"><code>"pqfs"</code></a></td><td><code>4 * pq_dim / dim</code></td><td>Yes</td><td>4-bit SIMD-transposed Product Quantization (FastScan) for high-throughput coarse scans.</td></tr>
+<tr><td><a href="saq.html"><code>"saq"</code></a></td><td><code>1–8</code> (<code>saq_avg_bits</code>)</td><td>Yes</td><td>PCA plus variance-aware segmented coordinate-adjustment quantization for high-recall 2–8 bit budgets.</td></tr>
+<tr><td><a href="quantization_transform.html"><code>"tq"</code></a></td><td>Depends on chain</td><td>Depends on chain</td><td>Prepend <code>pca</code>, <code>rom</code>, <code>fht</code>, or <code>mrle</code> transforms before a terminal quantizer (<code>tq_chain</code>).</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="tier-3--experimental-and-legacy-variants"><a class="header" href="#tier-3--experimental-and-legacy-variants">Tier 3 — Experimental and legacy variants</a></h3>
+<p>Tier 3 covers experimental low-bit variants and specialized fused storage layouts. Do not enable these for standard production workloads without dataset-specific validation:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Variant or knob</th><th>Marker</th><th>Supported indexes</th><th>Role and guidance</th></tr>
+</thead>
+<tbody>
+<tr><td><a href="sq.html#experimental-and-legacy-variants-tier-3"><code>"sq4"</code></a></td><td><code>[Experimental]</code></td><td><code>hgraph</code>, <code>ivf</code>, <code>lazy_hgraph</code>, <code>pyramid</code>, <code>brute_force</code></td><td>Per-dimension 4-bit scalar quantizer without outlier clipping; prefer Tier 2 <a href="sq_uniform.html"><code>"sq4_uniform"</code></a> with reorder.</td></tr>
+<tr><td><a href="sq.html#local-sq4--sq8-float32-l2-ip-and-cosine"><code>"sq8_local"</code> / <code>"sq4_local"</code></a></td><td><code>[Experimental]</code></td><td><code>hgraph</code>, <code>lazy_hgraph</code>, <code>pyramid</code>, <code>brute_force</code> (<code>float32</code>)</td><td>Training-free per-vector <code>[min, max]</code> scalar codes for direct storage or compact lossy reranking.</td></tr>
+<tr><td><a href="rabitq_split.html#experimental-and-legacy-variants-tier-3"><code>rabitq_fused_*</code></a></td><td><code>[Experimental]</code></td><td><code>hgraph</code>, <code>pyramid</code> (<code>l2</code>, <code>ip</code>)</td><td>Fuses graph adjacency and <code>x+y</code> split RaBitQ codes (<code>rabitq_fused_datacell</code>, <code>rabitq_fused_layout</code>, <code>rabitq_fused_train_type</code>).</td></tr>
+</tbody>
+</table>
+</div>
+<p>Two additional internal encodings are bound automatically to specific data representations rather than selected as general dense compression modes:</p>
 <ul>
-<li><code>int8</code> is selected automatically when <code>dtype: "int8"</code> is used; it is not a
-compression mode.</li>
-<li><code>sparse</code> backs the inverted lists of <a href="../indexes/sindi.html">SINDI</a> and is
-not selectable on dense indexes.</li>
-</ul>
-<h2 id="training-requirement"><a class="header" href="#training-requirement">Training requirement</a></h2>
-<p>Quantizers marked <strong>yes</strong> above implement the <code>NEED_TRAIN</code> flag and require
-either <code>Build</code> (which trains internally on the input vectors) or an explicit
-<code>Train</code> call before <code>Add</code>. See <a href="../advanced/build_and_train.html">Build and Train</a>
-for the full lifecycle.</p>
-<p>For HGraph the training data is the base vectors passed to <code>Build</code>; for IVF
-the centroids are trained first and the residuals fed to the configured
-base quantizer.</p>
-<h2 id="metric-compatibility"><a class="header" href="#metric-compatibility">Metric compatibility</a></h2>
-<p>All quantizers documented here support the three dense metrics
-(<code>l2</code> / <code>ip</code> / <code>cosine</code>). For <code>cosine</code>, the index normalizes vectors before
-quantization, so the underlying quantizer never sees the original magnitude.
-A few practical notes:</p>
-<ul>
-<li><code>pq</code> / <code>pqfs</code> perform their distance lookup tables per subspace; very low
-<code>pq_dim</code> (≤ 4) on <code>ip</code> / <code>cosine</code> is more sensitive to anisotropy than <code>l2</code>.</li>
-<li><code>rabitq</code> works best when input vectors are decorrelated — either turn on
-<code>rabitq_use_fht</code> / <code>rabitq_pca_dim</code>, or wrap with a <code>tq</code> chain like
-<code>"pca, rom, rabitq"</code>.</li>
+<li><code>"int8"</code> is selected automatically when <code>dtype: "int8"</code> on <a href="../indexes/hgraph.html">HGraph</a>, or passed as <code>quantization_type</code> / <code>base_quantization_type</code> on <a href="../indexes/simq.html">SIMQ</a> and <a href="../indexes/warp.html">WARP</a>.</li>
+<li><code>"sparse"</code> and <code>"sparse_fp16"</code> back posting lists inside <a href="../indexes/sindi_v2.html">SINDI_V2</a> and legacy <a href="../indexes/sindi.html">SINDI</a>.</li>
 </ul>
 <h2 id="choosing-a-quantizer"><a class="header" href="#choosing-a-quantizer">Choosing a quantizer</a></h2>
-<p>A pragmatic decision tree:</p>
 <ol>
-<li><strong>Need exact distances or a precise reorder store?</strong> Use <code>fp32</code>.</li>
-<li><strong>Just want to halve memory with negligible recall loss?</strong> Use <code>fp16</code>
-(or <code>bf16</code> if the data has a wide dynamic range, e.g. unnormalized
-embeddings).</li>
-<li><strong>Want ~4× memory saving and willing to enable reorder?</strong> Use <code>sq8</code> (or
-<code>sq8_uniform</code> for better SIMD throughput on <code>l2</code> / <code>ip</code>).</li>
-<li><strong>Memory-tight and willing to lose more recall before reorder?</strong> Use
-<code>sq4_uniform</code>.</li>
-<li><strong>High-dim vectors, want strong compression with codebooks?</strong> Use <code>pq</code>,
-or <code>pqfs</code> when the platform supports the SIMD path.</li>
-<li><strong>Maximum compression (1-bit) and willing to pay reorder cost?</strong> Use
-<code>rabitq</code>, ideally with <code>rabitq_use_fht: true</code> or a <code>tq</code> chain.</li>
-<li><strong>Need a stronger 2–8 bit accuracy/encoding trade-off?</strong> Use <code>saq</code>; start
-with <code>saq_avg_bits: 4</code> and automatic segmentation.</li>
+<li><strong>Exact distances or high-precision reranking store:</strong> use <a href="fp32.html"><code>fp32</code></a>.</li>
+<li><strong>2x memory cut with no training step and minimal recall loss:</strong> use <a href="fp16_bf16.html"><code>fp16</code></a> for normalized or bounded embeddings, or <a href="fp16_bf16.html"><code>bf16</code></a> for wide-range unnormalized features.</li>
+<li><strong>4x memory cut (<code>1</code> byte/dim) for general dense search:</strong> use <a href="sq.html"><code>sq8</code></a> on raw heterogeneous features, or <a href="sq_uniform.html"><code>sq8_uniform</code></a> on <code>cosine</code>-normalized or rotated vectors for faster integer SIMD kernels. Pair with <code>use_reorder: true</code> and <code>precise_quantization_type: "fp16"</code> or <code>"fp32"</code> when top-k recall must match <code>fp32</code>.</li>
+<li><strong>8x memory cut (<code>0.5</code> bytes/dim):</strong> use <a href="sq_uniform.html"><code>sq4_uniform</code></a> (or <a href="saq.html"><code>saq</code></a> with <code>saq_avg_bits: 4</code>) paired with <code>use_reorder: true</code>.</li>
+<li><strong>Sub-byte codebook or 1-bit compression (<code>&lt;= 0.5</code> bytes/dim):</strong> use <a href="pqfs.html"><code>pqfs</code></a> / <a href="pq.html"><code>pq</code></a> for subspace codebooks, 1-bit <a href="rabitq.html"><code>rabitq</code></a> (<code>rabitq_use_fht: true</code>) with an <code>fp16</code>/<code>fp32</code> reorder store, or <a href="rabitq_split.html"><code>rabitq</code> <code>x+y</code> split</a> (such as <code>3+5</code> or <code>2+6</code>) to avoid storing a separate float copy.</li>
 </ol>
-<p>For every lossy quantizer above, enabling <code>use_reorder: true</code> with
-<code>precise_quantization_type: "fp32"</code> is the standard way to recover recall at
-the cost of extra memory; see the <a href="../indexes/hgraph.html#build-parameters">HGraph build-parameter table</a>
-for the exact behavior.</p>
-<h2 id="where-quantization-is-exposed"><a class="header" href="#where-quantization-is-exposed">Where quantization is exposed</a></h2>
-<p>Not every index exposes every parameter as an external key. As of today:</p>
+<h2 id="training-and-metric-compatibility"><a class="header" href="#training-and-metric-compatibility">Training and metric compatibility</a></h2>
+<p>Quantizers marked <strong>Yes</strong> under <strong>Needs training</strong> advertise <code>NEED_TRAIN</code>. Calling <code>Build</code> trains the quantizer automatically on the input batch; if you populate an empty index incrementally via <code>Add</code>, call <code>Train</code> first. On <a href="../indexes/hgraph.html">HGraph</a> and <a href="../indexes/pyramid.html">Pyramid</a>, training samples the input vectors directly; on residual <a href="../indexes/ivf.html">IVF</a>, centroids are trained first and residuals are passed to the base quantizer. See <a href="../scenarios/index_lifecycle.html#build-and-train">Build vs. Train and Add</a>.</p>
+<p>All Tier 1 and Tier 2 quantizers support <code>"l2"</code>, <code>"ip"</code>, and <code>"cosine"</code>:</p>
 <ul>
-<li><strong>HGraph</strong> exposes the richest set: <code>base_quantization_type</code>,
-<code>precise_quantization_type</code>, <code>use_reorder</code>, <code>base_pq_dim</code>,
-<code>rabitq_pca_dim</code>, <code>rabitq_bits_per_dim_query</code>,
-<code>rabitq_bits_per_dim_base</code>, <code>rabitq_bits_per_dim_precise</code>,
-<code>rabitq_error_rate</code>, <code>rabitq_use_fht</code>, <code>saq_avg_bits</code>, <code>saq_segment_count</code>,
-<code>saq_random_rotation</code>,
-<code>sq4_uniform_trunc_rate</code>, <code>tq_chain</code>
-(see <code>src/algorithm/hgraph/hgraph_param_mapping.cpp</code>).</li>
-<li><strong>IVF</strong> exposes <code>base_quantization_type</code>, <code>base_pq_dim</code>, the common reorder
-keys, and the RabitQ tuning keys <code>rabitq_pca_dim</code>,
-<code>rabitq_bits_per_dim_query</code>, <code>rabitq_bits_per_dim_base</code>,
-<code>rabitq_bits_per_dim_precise</code>, <code>rabitq_version</code>,
-<code>rabitq_error_rate</code>, and <code>rabitq_use_fht</code>, plus all three <code>saq_*</code> keys.</li>
-<li><strong>Pyramid</strong> exposes <code>base_quantization_type</code>, <code>base_pq_dim</code>, the common
-reorder keys, the RabitQ PCA, base/query bit, and FHT keys, and all five
-<code>saq_*</code> keys.</li>
-<li><strong>BruteForce</strong> exposes <code>base_quantization_type</code> and the common reorder keys;
-some tunables (e.g. <code>tq_chain</code>) are wired internally but not exposed as
-external keys today.</li>
+<li>Under <code>"cosine"</code>, VSAG normalizes input and query vectors to unit length before quantization, so original vector magnitudes are not preserved unless <code>store_raw_vector: true</code> is configured on supported indexes.</li>
+<li><a href="rabitq.html"><code>rabitq</code></a> and <a href="sq_uniform.html"><code>sq8_uniform</code></a> reach highest accuracy when coordinate variance is balanced across dimensions — enable <code>rabitq_use_fht: true</code> on RaBitQ or wrap the quantizer in a <a href="quantization_transform.html"><code>tq</code></a> rotation chain such as <code>"rom, sq8_uniform"</code>.</li>
 </ul>
-<p>Refer to each index page for its full parameter list.</p>
-<h2 id="in-this-chapter"><a class="header" href="#in-this-chapter">In this chapter</a></h2>
+<h2 id="parameter-exposure-by-index"><a class="header" href="#parameter-exposure-by-index">Parameter exposure by index</a></h2>
+<p>Dense indexes expose quantizer selection and tuning keys directly inside <code>index_param</code>:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Index</th><th>Exposed quantization keys in <code>index_param</code></th></tr>
+</thead>
+<tbody>
+<tr><td><a href="../indexes/hgraph.html">HGraph</a>, <a href="../indexes/lazy_hgraph.html">LazyHGraph</a> (<code>hgraph</code> sub-object)</td><td><code>base_quantization_type</code>, <code>precise_quantization_type</code>, <code>use_reorder</code>, <code>sq4_uniform_trunc_rate</code>, <code>base_pq_dim</code>, <code>rabitq_pca_dim</code>, <code>rabitq_bits_per_dim_query</code>, <code>rabitq_bits_per_dim_base</code>, <code>rabitq_bits_per_dim_precise</code>, <code>rabitq_error_rate</code>, <code>rabitq_use_fht</code>, <code>fast_encode_rabitq</code>, <code>fast_encode_rabitq_rounds</code>, <code>saq_avg_bits</code>, <code>saq_segment_count</code>, <code>saq_random_rotation</code>, <code>tq_chain</code>, <code>mrle_dim</code>, plus Tier 3 <code>rabitq_fused_*</code></td></tr>
+<tr><td><a href="../indexes/ivf.html">IVF</a></td><td><code>base_quantization_type</code>, <code>precise_quantization_type</code>, <code>use_reorder</code>, <code>base_pq_dim</code>, <code>rabitq_pca_dim</code>, <code>rabitq_bits_per_dim_query</code>, <code>rabitq_bits_per_dim_base</code>, <code>rabitq_bits_per_dim_precise</code>, <code>rabitq_version</code>, <code>rabitq_error_rate</code>, <code>rabitq_use_fht</code>, <code>fast_encode_rabitq</code>, <code>fast_encode_rabitq_rounds</code>, <code>saq_avg_bits</code>, <code>saq_segment_count</code>, <code>saq_random_rotation</code></td></tr>
+<tr><td><a href="../indexes/pyramid.html">Pyramid</a></td><td><code>base_quantization_type</code>, <code>precise_quantization_type</code>, <code>use_reorder</code>, <code>base_pq_dim</code>, <code>rabitq_pca_dim</code>, <code>rabitq_bits_per_dim_query</code>, <code>rabitq_bits_per_dim_base</code>, <code>rabitq_bits_per_dim_precise</code>, <code>rabitq_error_rate</code>, <code>rabitq_use_fht</code>, <code>fast_encode_rabitq</code>, <code>fast_encode_rabitq_rounds</code>, <code>saq_avg_bits</code>, <code>saq_segment_count</code>, <code>saq_random_rotation</code>, <code>tq_chain</code>, <code>mrle_dim</code>, plus Tier 3 <code>rabitq_fused_*</code></td></tr>
+<tr><td><a href="../indexes/brute_force.html">BruteForce</a></td><td><code>base_quantization_type</code>, <code>precise_quantization_type</code>, <code>base_pq_dim</code> (other quantizers run with their built-in parameter defaults)</td></tr>
+<tr><td><a href="../indexes/simq.html">SIMQ</a>, <a href="../indexes/warp.html">WARP</a></td><td>SIMQ: <code>quantization_type</code> (<code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8_uniform</code>, <code>int8</code>) and <code>rerank_quantization_type</code> (<code>fp32</code>, <code>rabitq_split</code>); WARP: <code>base_quantization_type</code> (<code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8_uniform</code>, <code>int8</code>)</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="pages-in-this-section"><a class="header" href="#pages-in-this-section">Pages in this section</a></h2>
 <ul>
-<li><a href="fp32.html">FP32 (Baseline)</a></li>
-<li><a href="fp16_bf16.html">Half-Precision (FP16 / BF16)</a></li>
-<li><a href="sq.html">Scalar Quantization (SQ4 / SQ8)</a></li>
-<li><a href="sq_uniform.html">Scalar Uniform (SQ4 / SQ8 Uniform)</a></li>
-<li><a href="pq.html">Product Quantization (PQ)</a></li>
-<li><a href="pqfs.html">PQ FastScan</a></li>
-<li><a href="rabitq.html">RaBitQ</a></li>
-<li><a href="saq.html">SAQ</a></li>
-<li><a href="rabitq_split.html">RaBitQ x+y Split</a></li>
-<li><a href="../advanced/quantization_transform.html">Transform Quantizer (TQ)</a></li>
+<li><strong>Tier 1 (Core):</strong> <a href="fp32.html">FP32</a> · <a href="fp16_bf16.html">Half-Precision (FP16 / BF16)</a> · <a href="sq.html">Scalar Quantization (SQ8)</a> · <a href="sq_uniform.html">Scalar Uniform (SQ8 / SQ4 Uniform)</a> · <a href="rabitq.html">RaBitQ</a> · <a href="rabitq_split.html">RaBitQ x+y Split</a></li>
+<li><strong>Tier 2 (Specialized):</strong> <a href="pq.html">Product Quantization (PQ)</a> · <a href="pqfs.html">PQ FastScan (PQFS)</a> · <a href="saq.html">SAQ</a> · <a href="quantization_transform.html">Transform Quantizer (TQ)</a></li>
 </ul>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../indexes/warp.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../indexes/rpt_partition.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
@@ -483,7 +679,7 @@ external keys today.</li>
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../indexes/warp.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../indexes/rpt_partition.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 

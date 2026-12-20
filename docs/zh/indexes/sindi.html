@@ -3,7 +3,7 @@
     <head>
         <!-- Book generated using mdBook -->
         <meta charset="UTF-8">
-        <title>SINDI - VSAG文档</title>
+        <title>SINDI（旧版） - VSAG文档</title>
 
 
         <!-- Custom HTML head -->
@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-74594e1f.js";
+            window.path_to_searchindex_js = "../searchindex-3c07eac1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba16e64.js"></script>
+        <script src="../toc-1a5699f5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,350 +524,254 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="sindi"><a class="header" href="#sindi">SINDI</a></h1>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/indexes/sindi-overview.svg" alt="SINDI：按窗口维护的每词项倒排表，只对查询非零词项对应的列表做遍历并累加进 n_candidate 候选堆"><span class="img-wrapper"><img src="../figures/indexes/sindi-overview.svg" alt="SINDI：按窗口维护的每词项倒排表，只对查询非零词项对应的列表做遍历并累加进 n_candidate 候选堆"></span></label></p>
-<p>SINDI（<strong>S</strong>parse <strong>IN</strong>verted <strong>D</strong>ense <strong>I</strong>ndex）是 VSAG 面向 <strong>稀疏向量</strong> 的索引——
-例如 BM25、SPLADE 以及其他学习稀疏（learned sparse）编码器产出的向量。与稠密索引
-（HGraph、IVF）不同，SINDI 直接在“词项-权重”对上工作，是 VSAG 中接受
-<code>dtype: "sparse"</code> 的索引之一。</p>
+                        <!-- vsag-doc
+tier: 3
+category: index
+status: legacy
+languages: cpp, python
+-->
+<h1 id="sindi旧版"><a class="header" href="#sindi旧版">SINDI（旧版）</a></h1>
+<p>SINDI（<strong>S</strong>parse <strong>IN</strong>verted <strong>D</strong>ense <strong>I</strong>ndex）是 VSAG 早期的纯内存、按窗口优先组织的稀疏向量倒排索引（固定 <code>dtype: "sparse"</code>、<code>metric_type: "ip"</code>）。所有新建稀疏检索业务请直接使用 <strong><a href="sindi_v2.html">SINDI_V2</a></strong>（<code>"sindi_v2"</code>）；<code>"sindi"</code> 仅保留用于兼容存量持久化快照。</p>
+<blockquote class="blockquote-tag blockquote-tag-important">
+<p class="blockquote-tag-title"><svg viewbox="0 0 16 16" width="18" height="18"><path d="M0 1.75C0 .784.784 0 1.75 0h12.5C15.216 0 16 .784 16 1.75v9.5A1.75 1.75 0 0 1 14.25 13H8.06l-2.573 2.573A1.458 1.458 0 0 1 3 14.543V13H1.75A1.75 1.75 0 0 1 0 11.25Zm1.75-.25a.25.25 0 0 0-.25.25v9.5c0 .138.112.25.25.25h2a.75.75 0 0 1 .75.75v2.19l2.72-2.72a.749.749 0 0 1 .53-.22h6.5a.25.25 0 0 0 .25-.25v-9.5a.25.25 0 0 0-.25-.25Zm7 2.25v2.5a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0ZM9 9a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"></path></svg>Important</p>
+<p><strong><code>[Legacy]</code> — 新建稀疏索引请一律使用 <a href="sindi_v2.html">SINDI_V2</a>（<code>"sindi_v2"</code>）。</strong> 无论人工开发还是 AI 编程助手，默认均应选用 <code>"sindi_v2"</code>：它采用按词项优先的倒排布局，支持磁盘 <code>term_io</code> 与 <code>rerank_io</code> 分级存储，并支持 <code>extra_info_size &gt; 0</code>。仅在不重新建库、直接加载既有窗口优先 <code>"sindi"</code> 快照时保留使用 <code>"sindi"</code>；<code>"sindi"</code> 与 <code>"sindi_v2"</code> 的序列化文件格式互不兼容。</p>
+</blockquote>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>能力项</th><th>取值</th></tr>
+</thead>
+<tbody>
+<tr><td>工厂名称</td><td><code>"sindi"</code></td></tr>
+<tr><td>层级 / 状态</td><td>Tier 3 — <code>[Legacy]</code>（新业务请改用 <code>"sindi_v2"</code>）</td></tr>
+<tr><td>支持的 <code>dtype</code></td><td><code>sparse</code></td></tr>
+<tr><td>支持的 <code>metric_type</code></td><td><code>ip</code>（返回距离 <code>1 - inner_product</code>）</td></tr>
+<tr><td>倒排权重格式</td><td><code>false</code>（FP32）、<code>"fp16"</code>（FP16）、<code>true</code>（SQ8）</td></tr>
+<tr><td>支持的操作</td><td><code>Build</code>、<code>Add</code>（可变且非 DMQ8 模式）、<code>Remove</code>（<code>MARK_REMOVE</code>）、<code>UpdateId</code>、<code>KnnSearch</code>、<code>RangeSearch</code>、<code>CalcDistanceById</code>、<code>SetImmutable</code></td></tr>
+<tr><td>持久化接口</td><td><code>SerializeStreaming</code> / <code>Index::Load</code> 与 <code>Serialize</code> / <code>Deserialize</code>（与 <code>"sindi_v2"</code> 快照不互通）</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="适用场景与选型边界"><a class="header" href="#适用场景与选型边界">适用场景与选型边界</a></h2>
 <ul>
-<li>源码：<code>src/algorithm/sindi/</code></li>
-<li>示例：<a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/109_index_sindi.cpp"><code>examples/cpp/109_index_sindi.cpp</code></a></li>
+<li><strong>优先选择 <a href="sindi_v2.html">SINDI_V2</a>（<code>"sindi_v2"</code>）</strong>：所有新建 BM25、SPLADE、BGE-M3 稀疏检索场景，需要磁盘倒排或正排卸载，或需要绑定 <code>extra_info</code> 附加元数据时；详见<a href="../scenarios/sparse_search.html">稀疏向量检索</a>。</li>
+<li><strong>仅在存量兼容时保留 SINDI（<code>"sindi"</code>）</strong>：线上已有 <code>"sindi"</code> 持久化快照且暂不重刷索引时用于加载与维护。</li>
+<li><strong>改选其他索引</strong>：稠密单向量检索选 <strong><a href="hgraph.html">HGraph</a></strong> 或 <strong><a href="ivf.html">IVF</a></strong>；多向量集合 MaxSim 检索选 <strong><a href="simq.html">SIMQ</a></strong>。</li>
 </ul>
-<h2 id="工作原理"><a class="header" href="#工作原理">工作原理</a></h2>
-<ol>
-<li><strong>基于窗口的倒排表。</strong> 文档按固定窗口大小（<code>window_size</code>）分组，每个窗口独立维护一套
-倒排表——即“词项 → <code>(doc_id, value)</code> 列表”的映射。</li>
-<li><strong>可选的剪枝与量化。</strong> 构建时可通过 <code>doc_prune_ratio</code> 按文档粒度丢弃权重最低的词项；
-<code>use_quantization: true</code> 使用 SQ8，<code>use_quantization: "fp16"</code> 使用半精度值。</li>
-<li><strong>打分。</strong> 检索时，SINDI 遍历查询向量的非零项，按窗口访问对应的倒排表，使用大小为
-<code>n_candidate</code> 的大顶堆聚合得分，最后取 top-k。启用 <code>use_reorder</code> 时，候选会在正排
-存储上重打分。默认正排存储保留 FP32 值；设置 <code>rerank_type: "fp16"</code> 时以半精度
-保存 value、打分时转为 FP32；设置 <code>rerank_type: "dmq8"</code> 时使用压缩的 DMQ 正排，
-进一步降低重排内存。</li>
-</ol>
-<p>返回的距离为 <code>1 - inner_product</code>，使结果与稠密索引一样按升序排序。</p>
-<p>需要同时支持内存与磁盘 I/O 时，请选择 <a href="sindi_v2.html">SINDI_V2</a>。</p>
-<h2 id="快速开始"><a class="header" href="#快速开始">快速开始</a></h2>
+<h2 id="快速示例"><a class="header" href="#快速示例">快速示例</a></h2>
+<h3 id="c"><a class="header" href="#c">C++</a></h3>
 <pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
-std::string params = R"({
-    "dtype": "sparse",
-    "metric_type": "ip",
-    "dim": 1024,
-    "index_param": {
-        "term_id_limit": 30000,
-        "window_size": 50000,
-        "doc_prune_ratio": 0.0,
-        "use_quantization": false,
-        "use_reorder": false,
-        "remap_term_ids": false
-    }
-})";
-auto index = vsag::Factory::CreateIndex("sindi", params).value();
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
 
-// 使用 SparseVector 构建数据集。
-auto base = vsag::Dataset::Make();
-base-&gt;NumElements(n)
-    -&gt;SparseVectors(sparse_vectors)  // vsag::SparseVector*
-    -&gt;Ids(ids)
-    -&gt;Owner(false);
-index-&gt;Build(base);
+int main() {
+    vsag::init();
 
-// 执行检索。
-auto query = vsag::Dataset::Make();
-query-&gt;NumElements(1)-&gt;SparseVectors(&amp;query_vec)-&gt;Owner(false);
-auto result = index-&gt;KnnSearch(
-    query, /*topk=*/10,
-    R"({"sindi": {"n_candidate": 100}})").value();
+    std::vector&lt;int64_t&gt; ids = {101, 102};
+    std::vector&lt;uint32_t&gt; doc0_ids = {0, 3, 12};
+    std::vector&lt;float&gt; doc0_vals = {1.0F, 2.0F, 0.4F};
+    std::vector&lt;uint32_t&gt; doc1_ids = {1, 3, 25};
+    std::vector&lt;float&gt; doc1_vals = {1.5F, 0.8F, 3.0F};
+    std::vector&lt;vsag::SparseVector&gt; docs = {
+        {static_cast&lt;uint32_t&gt;(doc0_ids.size()), doc0_ids.data(), doc0_vals.data()},
+        {static_cast&lt;uint32_t&gt;(doc1_ids.size()), doc1_ids.data(), doc1_vals.data()},
+    };
+
+    const std::string build_params = R"({
+        "dtype": "sparse",
+        "metric_type": "ip",
+        "dim": 128,
+        "index_param": {
+            "term_id_limit": 30000,
+            "window_size": 50000,
+            "use_quantization": "fp16",
+            "use_reorder": true,
+            "rerank_type": "fp32"
+        }
+    })";
+    auto index = vsag::Factory::CreateIndex("sindi", build_params).value();
+
+    auto base = vsag::Dataset::Make()
+                    -&gt;NumElements(static_cast&lt;int64_t&gt;(docs.size()))
+                    -&gt;Ids(ids.data())
+                    -&gt;SparseVectors(docs.data())
+                    -&gt;Owner(false);
+    index-&gt;Build(base);
+
+    std::vector&lt;uint32_t&gt; q_ids = {0, 3};
+    std::vector&lt;float&gt; q_vals = {1.0F, 1.5F};
+    vsag::SparseVector q_vec{static_cast&lt;uint32_t&gt;(q_ids.size()), q_ids.data(), q_vals.data()};
+    auto query = vsag::Dataset::Make()-&gt;NumElements(1)-&gt;SparseVectors(&amp;q_vec)-&gt;Owner(false);
+    auto result = index-&gt;KnnSearch(
+        query, /*k=*/2, R"({"sindi": {"n_candidate": 50}})").value();
+    std::cout &lt;&lt; "top-1 id=" &lt;&lt; result-&gt;GetIds()[0]
+              &lt;&lt; " dist=" &lt;&lt; result-&gt;GetDistances()[0] &lt;&lt; "\n";
+    return 0;
+}
 </code></pre>
-<h2 id="构建参数"><a class="header" href="#构建参数">构建参数</a></h2>
-<p>构建参数放在 <code>index_param</code> 下。<code>dtype</code> <strong>必须</strong> 为 <code>"sparse"</code>，<code>metric_type</code> <strong>必须</strong>
-为 <code>"ip"</code>。<code>dim</code> 是<strong>顶层</strong>字段，不属于 <code>index_param</code>：稀疏数据可以省略，省略后取默认值
-<code>4096</code>（<code>MAX_DIM_SPARSE</code>），因此应按词表显式设置 <code>term_id_limit</code> 而不是依赖 <code>dim</code>。</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
-</thead>
-<tbody>
-<tr><td><code>term_id_limit</code></td><td>int</td><td><code>1000000</code></td><td>词项 ID 的上界（应 ≥ 最大词项 ID + 1，最高 50 000 000）</td></tr>
-<tr><td><code>window_size</code></td><td>int</td><td><code>50000</code></td><td>每个窗口容纳的文档数（取值范围 10 000 – 60 000）</td></tr>
-<tr><td><code>doc_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td>构建阶段按文档丢弃权重最低词项的比例，取值范围为 <code>[0.0, 1.0)</code></td></tr>
-<tr><td><code>term_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td><code>Build</code> 时每个窗口内各 term 永久裁剪的低权重 postings 比例，范围 <code>[0, 1)</code>，默认关闭。</td></tr>
-<tr><td><code>term_retain_threshold</code></td><td>integer</td><td><code>0</code></td><td>构建时每个 term 的 postings 数量上限，平均分配到各窗口；<code>0</code> 表示不限制。</td></tr>
-<tr><td><code>use_quantization</code></td><td>bool 或 string</td><td><code>false</code></td><td><code>false</code> 存 FP32，<code>true</code> 存 SQ8，<code>"fp16"</code> 存 FP16</td></tr>
-<tr><td><code>use_reorder</code></td><td>bool</td><td><code>false</code></td><td>是否保留一份正排存储，在 SINDI 粗排后对候选做精排</td></tr>
-<tr><td><code>rerank_type</code></td><td>string</td><td><code>"fp32"</code></td><td><code>use_reorder</code> 开启时使用的正排存储类型。<code>fp32</code> 保留精确值；<code>fp16</code> 以半精度保存、以 FP32 打分；<code>dmq8</code> 使用压缩的 8-bit DMQ 编码</td></tr>
-<tr><td><code>dmq_shared_codebook_threshold</code></td><td>int</td><td><code>1024</code></td><td><code>rerank_type: "dmq8"</code> 时，出现次数不超过该值的 term 共用一个 codebook；更高频的 term 保持独立 codebook。设为 <code>0</code> 可关闭共享</td></tr>
-<tr><td><code>remap_term_ids</code></td><td>bool</td><td><code>false</code></td><td>是否在建索引前重映射词项 ID，适用于词项 ID 很稀疏或存在大量空洞的词表</td></tr>
-<tr><td><code>avg_doc_term_length</code></td><td>int</td><td><code>100</code></td><td>仅用于内存估算</td></tr>
-<tr><td><code>immutable</code></td><td>bool</td><td><code>false</code></td><td>构建或加载紧凑的只读运行态；<code>Build()</code> 会逐窗口压缩以降低峰值内存，增量 <code>Add()</code> 会被拒绝</td></tr>
-<tr><td><code>deserialize_without_footer</code></td><td>bool</td><td><code>false</code></td><td>加载时跳过读取尾部 footer；仅用于 footer 出现之前写入的旧版快照。没有 footer 时，倒排链是否有序以及是否为 DMQ 精排格式只能按约定假定，不再自动探测</td></tr>
-<tr><td><code>deserialize_without_buffer</code></td><td>bool</td><td><code>false</code></td><td>加载时直接从调用方传入的 <code>Reader</code> 反序列化，而不先整体流入内存缓冲；用更多 IO 换取更低的加载峰值内存。以 <code>immutable: true</code> 构建的索引始终从 reader 读取，此参数无效</td></tr>
-</tbody>
-</table>
-</div>
-<blockquote>
-<p><strong><code>dim</code> 与 <code>term_id_limit</code> 的区别。</strong> 对于稀疏向量 <code>{0:0.1, 2:0.5, 177:0.8}</code>，
-<code>dim</code> 为 <code>3</code>（三个非零项），而 <code>term_id_limit</code> 至少应为 <code>178</code>（最大词项 ID + 1）。
-<code>term_id_limit</code> 要按词表大小估计，这是使用时最常见的坑。</p>
-</blockquote>
-<h3 id="稀疏值格式"><a class="header" href="#稀疏值格式">稀疏值格式</a></h3>
-<p><code>use_quantization</code> 保留原有 bool 行为，同时新增一个字符串取值：</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>取值</th><th>存储格式</th><th>取舍</th></tr>
-</thead>
-<tbody>
-<tr><td><code>false</code></td><td>FP32</td><td>词项权重精度最高，posting payload 最大</td></tr>
-<tr><td><code>true</code></td><td>SQ8</td><td>权重存储最小；首次构建时学习量化范围</td></tr>
-<tr><td><code>"fp16"</code></td><td>FP16</td><td>权重字节数为 FP32 的一半，不需要 SQ8 范围校准</td></tr>
-</tbody>
-</table>
-</div>
-<p>使用 <code>false</code> 或 <code>true</code> 构建的索引仍保留旧版序列化表示。旧版本 VSAG 无法解析使用新
-<code>"fp16"</code> 格式的 SINDI 索引；部署 FP16 产物前应先升级读取端。</p>
-<h3 id="重排值格式"><a class="header" href="#重排值格式">重排值格式</a></h3>
-<p><code>rerank_type</code> 控制 <code>use_reorder: true</code> 创建的独立正排存储，与倒排表的
-<code>use_quantization</code> 无关。<code>fp16</code> 保持查询 value 和累加为 FP32，只把文档 value 存成
-FP16。由于 term ID 仍为 32-bit，在不计记录与块开销时，每个正排非零项的核心存储从
-8 字节降到 6 字节。FP16 转换会增加计算指令，因此受内存带宽限制时延迟可能下降，短向量
-或已在缓存中的数据也可能变慢，应使用代表性数据实测。</p>
-<p><code>fp16</code> 和 <code>dmq8</code> 都要求设置 <code>use_reorder: true</code>。旧版本 VSAG 无法读取 FP16 重排 payload。</p>
-<h3 id="不可变低内存构建"><a class="header" href="#不可变低内存构建">不可变低内存构建</a></h3>
-<p>完成后的 SINDI 只读时，可以设置 <code>immutable: true</code>：</p>
-<pre><code class="language-json">{
+<h3 id="python-pyvsag"><a class="header" href="#python-pyvsag">Python (<code>pyvsag</code>)</a></h3>
+<pre><code class="language-python">import json
+import numpy as np
+import pyvsag
+
+index_pointers = np.array([0, 3, 6], dtype=np.uint32)
+indices = np.array([0, 3, 12, 1, 3, 25], dtype=np.uint32)
+values = np.array([1.0, 2.0, 0.4, 1.5, 0.8, 3.0], dtype=np.float32)
+ids = np.array([101, 102], dtype=np.int64)
+
+build_params = json.dumps({
     "dtype": "sparse",
     "metric_type": "ip",
-    "dim": 1024,
+    "dim": 128,
     "index_param": {
         "term_id_limit": 30000,
         "window_size": 50000,
         "use_quantization": "fp16",
-        "remap_term_ids": true,
-        "immutable": true
-    }
-}
-</code></pre>
-<p><code>Build()</code> 会把每个完成的可变窗口压缩成不可变 payload，并在继续构建前释放临时窗口。该功能
-提交时的 Sparse4M FP16 实测中，构建峰值内存从 27.03 GB 降到 6.08 GB（降低 77.51%），
-构建时间则从约 330 秒增加到 599 秒。这些数字是特定负载的实测证据，不是容量保证。</p>
-<p>不可变运行态支持 KNN、范围搜索以及旧版 <code>Serialize</code>/<code>Deserialize</code>。它不支持增量
-<code>Add</code> 与 <code>GetSparseVectorByInnerId</code>。支持单 ID <code>CalcDistanceById</code> 和批量
-<code>CalcDistancesById</code>（包括旧名 <code>CalDistanceById</code>），详见<a href="../advanced/calc_distance_by_id.html">按 ID 计算距离</a>。
-mutable 和 immutable 运行态均支持 <code>SerializeStreaming</code>、<code>DeserializeStreaming</code> 与
-<code>Index::Load</code>。
-反序列化时，新建 SINDI 的 <code>immutable</code> 设置必须与存储格式一致。
-新索引会记录有序倒排链格式版本，加载时可跳过归一化排序；缺少该标记的旧索引仍保持兼容，
-并在加载时完成排序归一化。</p>
-<h3 id="host-过滤"><a class="header" href="#host-过滤">Host 过滤</a></h3>
-<p>mutable 和 immutable SINDI 及 <a href="sindi_v2.html">SINDI_V2</a> 索引都可以按来源 host 对文档
-分组，避免返回其他 host 的文档。host-aware <code>Build()</code> 或 mutable <code>Add()</code> 批次需要提供完整的
-字符串 <code>host</code> 数组；没有 host 的文档使用空字符串：</p>
-<pre><code class="language-cpp">base-&gt;NumElements(n)
-    -&gt;SparseVectors(sparse_vectors)
-    -&gt;Ids(ids)
-    -&gt;StringMetadata("host", base_hosts)
-    -&gt;Owner(false);
-index-&gt;Build(base);
+        "use_reorder": True,
+    },
+})
 
-std::string query_host = "example.com";
-query-&gt;NumElements(1)
-    -&gt;SparseVectors(&amp;query_vec)
-    -&gt;StringMetadata("host", &amp;query_host)
-    -&gt;Owner(false);
-</code></pre>
-<p>每个 <code>Build()</code> 或 mutable <code>Add()</code> 批次都会按 host 对 inner ID 分组，同时保持 external label
-不变。host 查询统一扫描相关 posting window，并在该 host 的一个或多个 inner-ID 区间上执行
-精确成员检查。多次 mutable <code>Add()</code> 可以为同一 host 追加互不连续的区间；删除标记和额外的
-用户 <code>Filter</code> 会与 host 成员检查共同生效。</p>
-<p>host 字符串按字节精确匹配，不做大小写折叠或 URL 归一化。VSAG 在内部为字符串分配紧凑 ID，
-并将字符串到 ID 的字典随索引落盘；调用方不需要接触这些 ID。空字符串是缺失 host 分组。
-mutable 索引一旦包含 host metadata，后续每次 <code>Add()</code> 都必须提供完整的 <code>host</code> 数组；已有
-host-unaware 文档后不能再引入 host metadata。空字符串查询只检索缺失 host 的文档，不提供
-<code>host</code> 时保留全索引 KNN 行为；未知 host 返回空结果。构建时没有 base host metadata 的索引会
-忽略查询 host metadata，行为保持不变。旧的数值 <code>host_id</code> 输入会被拒绝。host 过滤当前仅适用于
-KNN；范围搜索仍使用原有全索引路径。</p>
-<h3 id="发布时间过滤"><a class="header" href="#发布时间过滤">发布时间过滤</a></h3>
-<p>mutable 和 immutable SINDI 无论是否开启 rerank，都可以按文档发布时间过滤 KNN 查询。构建时通过
-int64 metadata 为每篇文档附加一个 Unix 秒时间戳；<code>0</code> 表示该文档没有发布时间：</p>
-<pre><code class="language-cpp">int64_t base_times[] = {0, 1777593600, 1777680000};
-base-&gt;Int64Metadata("publish_time_stamp", base_times);
+index = pyvsag.Index("sindi", build_params)
+index.build(index_pointers=index_pointers, indices=indices, values=values, ids=ids)
 
-int64_t query_time = 1777593600;
-query-&gt;Int64Metadata("publish_time_stamp", &amp;query_time)-&gt;Owner(false);
-
-int64_t time_begin = 1777593600;
-int64_t time_end = 1777766399;
-query-&gt;Int64Metadata("publish_time_stamp_begin", &amp;time_begin)
-    -&gt;Int64Metadata("publish_time_stamp_end", &amp;time_end)
-    -&gt;Owner(false);
+q_ptrs = np.array([0, 2], dtype=np.uint32)
+q_idx = np.array([0, 3], dtype=np.uint32)
+q_vals = np.array([1.0, 1.5], dtype=np.float32)
+hit_ids, hit_dists = index.knn_search(
+    index_pointers=q_ptrs,
+    indices=q_idx,
+    values=q_vals,
+    k=2,
+    parameters='{"sindi": {"n_candidate": 50}}',
+)
+print(hit_ids, hit_dists)
 </code></pre>
-<p>SINDI 使用 <code>timestamp / 86400</code> 把每个正时间戳归一化为 UTC epoch day。单值查询匹配同一 UTC 日的
-所有文档；范围查询把两个端点归一化后按闭区间匹配。两个范围端点必须同时提供、满足
-<code>begin &lt;= end</code>，并且不能与单值 selector 同时使用。query 值必须大于 <code>0</code>；base 值必须非负，
-负数会被拒绝。换算后的 epoch day 超过 <code>INT32_MAX</code> 时同样报错。</p>
-<p>base 值为 <code>0</code> 的文档在不提供时间 selector 时仍可检索，仅按 host 查询时也会包含 host 匹配的
-无时间文档；任何时间查询都不会命中这些文档。每篇 base 文档仍须在数组中占一项。没有使用
-<code>publish_time_stamp</code> 构建的索引收到任一时间 selector 时会报错。</p>
-<p>时间构建先按发布时间排序，再按 <code>window_size</code> 个文档切分逻辑分区，并在每个分区内按 host 分组；
-无时间文档合并为末尾的单独分区。查询先选择 UTC day 范围相交的分区，再在候选进入 heap 前执行
-精确的逐文档 day 与可选 host 检查。时间、host、删除标记和用户 <code>Filter</code> 使用 AND 语义。插入失败
-或跳过的文档可能让相邻逻辑分区共享同一个物理 window，精确 day 检查会保证边界结果正确。</p>
-<p>mutable 时间索引支持增量 <code>Add()</code>。初次 <code>Build()</code> 或空索引上的第一次 <code>Add()</code> 必须提供每个向量的
-<code>publish_time_stamp</code>；后续每批 <code>Add()</code> 也必须提供，并保持是否提供 host metadata 的模式一致。
-每批数据各自按时间排序并追加为一个连续 ID 段；不同批次的日期可以重叠，因此可以补录旧日期。
-每个段内的无时间文档位于末尾，查询会逐段选择匹配分区。没有时间 metadata 的已有索引不能通过
-<code>Add()</code> 转为时间索引。发布时间过滤仅作用于 KNN，由普通与 streaming 序列化共同保存；恢复后的
-mutable 时间索引仍可继续 <code>Add()</code>。immutable 和 DMQ8 重排运行态仍不支持增量写入。
-大量小批次 <code>Add()</code> 会形成较多时间段，时间查询需检查更多段目录；可行时宜批量写入。
-新的时间元数据使用 v2 格式：当前版本可读取 v1 快照，旧版本不能读取新写出的 v2 快照。</p>
-<p>不提供时间 selector 时会扫描全部时间分区与无时间分区；仅提供 host 时会从每个分区选择该 host。
-精确时间过滤会关闭所选 window 的 term 级 posting 剪枝，因此时间查询可能比仅 host 查询扫描更多
-posting，较宽的范围也会选择更多 window。在启用时间的索引上，仅 host 查询遇到跨分区或 host
-边界的 window 时也可能需要完整扫描。</p>
-<h2 id="检索参数"><a class="header" href="#检索参数">检索参数</a></h2>
-<p>检索参数放在 <code>sindi</code> 子对象下：</p>
+<h3 id="可运行示例"><a class="header" href="#可运行示例">可运行示例</a></h3>
+<ul>
+<li>C++ 稀疏向量构建与检索：<code>examples/cpp/109_index_sindi.cpp</code>。</li>
+<li>Python CSR 构建、检索与 DMQ8 压缩精排：<code>examples/python/109_index_sindi.py</code> 与 <code>examples/python/110_index_sindi_sq8_dmq_reorder.py</code>。</li>
+</ul>
+<h2 id="构建参数"><a class="header" href="#构建参数">构建参数</a></h2>
+<p>构建参数位于 <code>index_param</code> 内。顶层 <code>dtype</code> 必须为 <code>"sparse"</code>，<code>metric_type</code> 必须为 <code>"ip"</code>。顶层 <code>dim</code> 可省略（默认 <code>4096</code>），它不限制词项 ID 范围，请始终按词表规模显式配置 <code>term_id_limit</code>（<code>&gt;= 最大词项 ID + 1</code>）。</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>n_candidate</code></td><td>int</td><td><code>0</code></td><td>近似候选预算，有效大小为 <code>N = max(n_candidate, topk)</code>。省略或设为 0 时使用 topk，而不是 500；较大的候选池须显式配置，可增加进入精排的候选及计算成本，不保证精确召回或串并行结果完全一致。</td></tr>
-<tr><td><code>window_parallelism</code></td><td>int</td><td><code>1</code></td><td>含调用线程的执行槽位数上限，取值 <code>1</code> 至 <code>16</code>。省略或为 1 使用原串行候选堆；大于 1 启用固定分区近似执行器，首版只支持 immutable 内存 KNN。资源准入可降低实际槽位数，候选计划保持不变。</td></tr>
-<tr><td><code>parallel_n_candidate_ratio</code></td><td>number</td><td><code>2</code></td><td>有限且 ≥1。所有局部堆的总容量为 <code>ceil(倍率 × max(n_candidate, topk))</code>，独立于执行槽位数分配到固定逻辑分区。增大容量允许保留更多候选并增加成本，不保证保留串行候选集或特定召回率；串行模式只校验该值，不应用它。</td></tr>
-<tr><td><code>profile_cpu</code></td><td>bool</td><td><code>false</code></td><td>串行和并行 KNN 的诊断选项。采集调用线程参数解析后至统计序列化前的 CPU 时间，并累加后台 window worker 的 CPU 时间；关闭时不读取线程 CPU 时钟。</td></tr>
-<tr><td><code>filter_callback_limit</code></td><td>uint64</td><td><code>0</code></td><td>单次带过滤检索最多调用用户 <code>Filter::CheckValid</code> 回调的次数；<code>0</code> 表示不限制。删除 ID 过滤器等内部检查不计数。达到正数上限时，在正常处理最后一次回调结果后停止候选及后续窗口扫描，并返回已经通过过滤的候选，因此结果可能不完整。该限制同时适用于 KNN、范围检索以及常规 API 和 <code>SearchWithRequest</code></td></tr>
-<tr><td><code>query_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td>查询时丢弃权重最低查询项的比例，取值范围为 <code>[0.0, 1.0)</code></td></tr>
-<tr><td><code>term_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td>每条倒排链中按 value 丢弃低权 posting 的比例，取值范围为 <code>[0.0, 1.0)</code></td></tr>
-<tr><td><code>term_retain_threshold</code></td><td>uint64</td><td><code>0</code></td><td>单个 term 在所有 window 中最多扫描的 posting 总数；<code>0</code> 表示关闭此限制，正数使每个 window 的非空 posting list 最多扫描 <code>max(1, floor(threshold / window_count))</code> 个</td></tr>
+<tr><td><code>term_id_limit</code></td><td>int</td><td><code>1000000</code></td><td>词项 ID 上界，范围 <code>(0, 50000000]</code>，必须满足 <code>&gt;= 最大词项 ID + 1</code>。</td></tr>
+<tr><td><code>window_size</code></td><td>int</td><td><code>50000</code></td><td>单个倒排窗口容纳的文档数，范围 <code>[10000, 60000]</code>。</td></tr>
+<tr><td><code>doc_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td>构建时每篇文档按权重丢弃尾部低权词项的比例，范围 <code>[0.0, 1.0)</code>。</td></tr>
+<tr><td><code>term_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td><code>Build</code> 时每窗口内各词项永久裁剪低权重倒排项的比例，范围 <code>[0.0, 1.0)</code>。</td></tr>
+<tr><td><code>term_retain_threshold</code></td><td>uint64</td><td><code>0</code></td><td><code>Build</code> 时单词项跨窗口保留的倒排项总上限（均分至各窗口，<code>0</code> 表示不限）。</td></tr>
+<tr><td><code>use_quantization</code></td><td>bool 或 string</td><td><code>false</code></td><td>倒排权重存储格式：<code>false</code>（FP32）、<code>"fp16"</code>（FP16）或 <code>true</code>（首次构建校准的 SQ8）。</td></tr>
+<tr><td><code>use_reorder</code></td><td>bool</td><td><code>false</code></td><td>在内存中保留完整正排存储，对倒排粗排候选集重新精确打分。</td></tr>
+<tr><td><code>rerank_type</code></td><td>string</td><td><code>"fp32"</code></td><td>正排存储格式（非默认值须开启 <code>use_reorder: true</code>）：<code>"fp32"</code>、<code>"fp16"</code> 或 <code>"dmq8"</code>。</td></tr>
+<tr><td><code>dmq_shared_codebook_threshold</code></td><td>uint32</td><td><code>1024</code></td><td>仅 <code>rerank_type: "dmq8"</code>：出现次数不超过该阈值的低频词共享同一码本（<code>0</code> 关闭共享）。</td></tr>
+<tr><td><code>remap_term_ids</code></td><td>bool</td><td><code>false</code></td><td>将稀疏或哈希产生的 32 位外部词项 ID 紧凑重映射为受 <code>term_id_limit</code> 约束的内部 ID。</td></tr>
+<tr><td><code>avg_doc_term_length</code></td><td>int</td><td><code>100</code></td><td>每篇文档平均非零词项数正整数提示值，仅用于 <code>EstimateMemory</code> 内存估算。</td></tr>
+<tr><td><code>immutable</code></td><td>bool</td><td><code>false</code></td><td><code>Build</code> 期间逐窗口压实为只读布局以大幅降低峰值内存；开启后拒绝增量 <code>Add</code>。</td></tr>
+<tr><td><code>deserialize_without_footer</code></td><td>bool</td><td><code>false</code></td><td>加载无尾部元数据（footer）的早期历史快照时跳过 footer 读取。</td></tr>
+<tr><td><code>deserialize_without_buffer</code></td><td>bool</td><td><code>false</code></td><td>可变快照加载时直接从 <code>Reader</code> 流式读取，省去整体读入内存缓冲区的加载峰值。</td></tr>
 </tbody>
 </table>
 </div>
-<p>继承自 <code>IndexSearchParameter</code> 的字段中只有 <code>timeout_ms</code> 真正生效：它限制 window 扫描并作为
-软超时使用。<code>parallelism</code>、<code>factor</code>、<code>enable_reorder</code> 虽被接受但对 SINDI 无效果——并行度由
-<code>window_parallelism</code> 控制，<code>enable_reorder</code> 取自构建时的 <code>use_reorder</code>。根级 <code>threshold</code>
-键（与 <code>sindi</code> 平级）同样生效：取有限数值时，距离超过该值的 KNN 候选会被丢弃。
-<code>worker_n_candidate</code>、<code>filter_callback_limit_weight</code>、<code>window_scheduler</code> 会被拒绝。</p>
-<p>逻辑分区数还受 <code>floor(总候选容量 / topk)</code> 限制，保证每个局部堆至少可保留 TopK，同时不突破总候选预算。候选预算较小时，可用的执行槽位也可能减少。</p>
-<p>例如，省略 <code>n_candidate</code> 时 N=topk，默认倍率2最多提供两个分区和两个实际执行槽位；即使请求P4/P8/P16，也受此限制，window或资源更少时还会进一步降低。topk=100、n_candidate=500、倍率2时，总容量1000，最多十个分区，资源允许时可以运行P4/P8。P是上限，提高P不会自动扩大候选预算。若需要更多分区，应显式增加N或倍率，并同时评估效果和额外计算成本。该分区数与早期压测版本不同，历史P4/P8性能数据不代表当前版本已经复测。</p>
-<p>并行 KNN 通过两个入口时均保留原调用开始时间，包括等待索引结构锁的耗时；<code>SearchWithRequest</code> 委托检索不会重置超时。并行候选插入循环会检查共享停止条件，即使剩余分数不会再触发 Filter 回调也能退出；最后一次获准回调的结果先完成处理再停止。未启用扫描取消时仍采用原有特化循环。</p>
-<h3 id="并行候选质量与调参"><a class="header" href="#并行候选质量与调参">并行候选质量与调参</a></h3>
-<p>并行检索同时改变候选选择策略和执行方式。串行使用一个全局候选堆；并行将 <code>ceil(parallel_n_candidate_ratio * N)</code> 容量分配给固定分区，再合并截取 N 个候选后复用相同精排。高分候选集中在某一分区时，可能超过局部配额；近似距离同分的文档也可能具有不同的精排距离。<code>query_prune_ratio=0</code> 只关闭查询词剪枝，不消除分区配额、构建剪枝或量化影响，不能保证串并行结果完全一致。</p>
-<p>固定查询、Filter、输出 TopK 和 deadline，每次只调整一个维度：</p>
 <ul>
-<li><code>window_parallelism</code> 改变执行槽位，不扩大候选计划。</li>
-<li><code>parallel_n_candidate_ratio</code> 扩大局部候选堆，可缓解分区配额不足；不扩大最终 N 个候选的截断边界，因此不一定消除该处的近似同分取舍。</li>
-<li><code>n_candidate</code> 同时扩大局部预算及进入精排的最终候选池，可能改善返回得分，也会增加计算和耗时，并可能改变串行结果。</li>
-<li>降低 <code>query_prune_ratio</code> 可在额外计算成本下保留更多查询词，同时改变质量基线；串并行对照应使用相同剪枝参数和 N。</li>
+<li><strong>只读（<code>immutable</code>）快照要求</strong>：以 <code>immutable: true</code> 保存的快照必须加载到同样配置了 <code>immutable: true</code> 的实例中。可变与只读运行态均支持 <code>SerializeStreaming</code> / <code>Index::Load</code>、<code>Serialize</code> / <code>Deserialize</code> 以及基于 <code>DatasetPtr</code> 的 <code>CalcDistanceById</code>（见<a href="../scenarios/query_modes.html#按-id-计算距离">查询模式</a>）。</li>
+<li><strong>构建期词项裁剪</strong>：<code>Build</code> 同时启用 <code>term_prune_ratio</code> 与 <code>term_retain_threshold</code> 时，每个非空窗口列表按权重降序保留 <code>min(floor(count * (1 - term_prune_ratio)), floor(term_retain_threshold / window_count))</code> 条（至少保留 1 条）；后续增量 <code>Add</code> 不执行构建期词项裁剪。</li>
 </ul>
-<p>质量比较需区分结果完全一致、等分文档替换及排名得分变化。修改默认值前先验证代表负载；返回得分提高不等同于已测得真实召回率或业务相关性提升。调参用例只能证明该用例的规避效果，不能据此承诺通用参数保证。</p>
-<p>新并行路径保持串行精排，包括 DMQ8。候选分区数为 <code>min(16, 有效window数, max(n_candidate, topk))</code>，采用固定连续分区，在最多 4 个 window 的 chunk 边界交接执行权；堆归属于逻辑分区，不归属于物理线程。并行模式明确拒绝 Range、reasoning 和 mutable/disk datacell。</p>
-<p>带 Filter 的新模式要求该 Filter 同时实现 <code>vsag/concurrent_filter.h</code> 中的可选 <code>ConcurrentFilterProvider</code> 能力。非阻塞 lease 提供 label 空间下的独立 evaluator，每个 evaluator 同时只属于一个逻辑槽位；不支持的 Filter 明确失败。callback 总预算在同一次调用的所有分区间共享；deadline 停止新工作并在 drain 后返回错误，callback 预算耗尽可交付已验证候选。</p>
-<p>显式共享的查询资源结合 CPU affinity、可读取的 cgroup CPU 配额和该资源组的活动调用限制额外 worker。<code>SearchResourceOptions::max_background_workers</code> 可降低额外 worker 上限；<code>VSAG_SINDI_MAX_CANDIDATES</code> 控制单次调用的总堆容量上限（缺省 1,048,576），在创建计划时读取。worker scratch 与调用方 arena 隔离；这些控制不代表已限制整个服务的 CPU 或内存。生产参数须通过独立效果集及目标并发下的 P95/P99 验证后选择。</p>
-<p>CPU 准入根据进程的 cgroup membership 和挂载信息定位 v1/v2 层级，取可见祖先中可读取 CPU 配额的最小值。查询池配置是初始化快照，不是整个服务的 CPU 限流或动态扩缩容策略。</p>
-<p>并行结果统计提供 <code>sindi_requested_slots</code>、<code>sindi_granted_slots</code>、<code>sindi_filter_slots</code>（首次 Filter 租约容量）、<code>sindi_cpu_slots</code>、<code>sindi_worker_limit</code>、<code>sindi_partitions</code>、<code>sindi_candidate_capacity</code>、<code>sindi_n_candidate</code>、<code>sindi_windows_processed</code>、<code>sindi_execution_complete</code> 和 <code>sindi_stop_reason</code>。既有 <code>complete</code> 表示距离计数覆盖是否完整，存在未计数的近似计算时为 false，不表示窗口计划没有执行完。deadline 和 worker 异常仍在回收所有任务后返回错误；deadline 在窗口边界和每 32 次 Filter 回调协作检查，callback permit 上限逐回调精确检查。</p>
-<p>成功的并行结果中，<code>sindi_stop_reason</code> 为 <code>none</code> 或 <code>callback_limit</code>。deadline 和 worker 错误不返回结果 Dataset，因此不能依赖结果统计读取失败时的内部 stop 状态。原串行超时路径仍可返回部分结果并设置 <code>is_timeout=true</code>；并行 deadline 在回收 worker 后以 <code>ErrorType::INTERNAL_ERROR</code> 和包含 deadline 的消息返回错误。<code>VSAG_SINDI_MAX_CANDIDATES</code> 仅接受无符号十进制数字，且须落在正 uint32 范围。</p>
-<p>显式设置 <code>profile_cpu:true</code> 时，<code>sindi_cpu_time_enabled</code>、<code>sindi_cpu_time_complete</code> 表示采样启用和可用状态；<code>sindi_search_cpu_us</code> 为调用线程与后台 worker CPU 时间之和，<code>sindi_worker_cpu_us</code> 为后台部分，不可用时省略数值。这些值不含 VSAG 之前的 SQL/Filter 准备、统计序列化和最终阈值结果包装，不代表整条 SQL 的 CPU 成本。串行和并行对照应采用相同采样设置，服务级 CPU 另行监控。</p>
-<p>合并 ratio 与 threshold 限制后，每条非空倒排链至少扫描一个 posting。</p>
-<p>同一 window 内的单 term posting 先按实际存储值降序排列，值相同时按内部 doc id
-升序排列。ratio 和 threshold 同时生效时，实际扫描
-<code>floor(list_size · (1 - ratio))</code> 与 <code>floor(threshold / window_count)</code> 中的较小值。
-SINDI 会根据构建阶段的 <code>doc_prune_ratio</code> 与检索阶段的 <code>query_prune_ratio</code>
-自动选择堆插入策略。按当前 <code>0.1</code> 阈值，当两个比例都 <code>&lt;= 0.1</code> 时，SINDI 使用
-基于距离数组的入堆路径；只要任一比例大于 <code>0.1</code>，就使用基于 term-list 的入堆路径。
-旧版 <code>use_term_lists_heap_insert</code> 检索参数会被忽略；请改用剪枝比例控制该行为。</p>
-<pre><code class="language-cpp">auto result = index-&gt;KnnSearch(
-    query, topk,
-    R"({"sindi": {"n_candidate": 200, "filter_callback_limit": 10000, "query_prune_ratio": 0.1}})").value();
+<h3 id="host-过滤"><a class="header" href="#host-过滤">Host 过滤</a></h3>
+<p>SINDI 与 <a href="sindi_v2.html">SINDI_V2</a> 均支持在 <code>Build</code> 或可变 <code>Add</code> 时按来源域名（<code>"host"</code> 字符串元数据，无 host 传空串 <code>""</code>）分组内部 ID，并在 <code>KnnSearch</code> 时仅检索目标 host：</p>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+#include &lt;cstdint&gt;
+#include &lt;string&gt;
+
+void attach_host_metadata(const vsag::DatasetPtr&amp; base,
+                          const std::string* base_hosts,
+                          const vsag::DatasetPtr&amp; query,
+                          const std::string* query_host) {
+    base-&gt;StringMetadata("host", base_hosts);
+    query-&gt;StringMetadata("host", query_host);
+}
 </code></pre>
-<h2 id="何时选择-sindi"><a class="header" href="#何时选择-sindi">何时选择 SINDI</a></h2>
 <ul>
-<li>使用 BM25、SPLADE、uniCOIL 等学习稀疏编码器的稀疏检索场景。</li>
-<li>稠密 + 稀疏的混合检索管线：SINDI 负责稀疏一路，HGraph / IVF 负责稠密 embedding。</li>
-<li>稀疏语料的内存受限部署：<code>use_quantization: true</code> 选择 SQ8，<code>"fp16"</code> 把 FP32
-倒排 value 字节数减半；<code>use_reorder: true</code> 以正排内存换召回，
-<code>rerank_type: "fp16"</code> 以较小精度损失降低正排 value 开销，<code>rerank_type: "dmq8"</code>
-可进一步压缩这部分存储。</li>
-<li>需要降低构建峰值内存的只读快照：使用 <code>immutable: true</code>，接受更慢的构建和不能增量写入。</li>
+<li><code>"host"</code> 字符串按字节精确匹配，不做大小写折叠；内部字典随索引自动序列化（旧版数值型 <code>host_id</code> 会被拒绝）。</li>
+<li>可变索引一旦在构建时启用 <code>"host"</code> 元数据，后续每次 <code>Add</code> 都必须提供完整的 <code>"host"</code> 数组。</li>
+<li>查询省略 <code>"host"</code> 时检索全库；传 <code>""</code> 仅匹配缺失 host 的文档；未知 host 返回空结果。Host 过滤仅作用于 <code>KnnSearch</code>，<code>RangeSearch</code> 保持全库扫描。</li>
 </ul>
-<p>SINDI <strong>不支持</strong> 稠密向量，只支持内积相似度。范围检索与基于 ID 的过滤均已支持，
-具体用法参见示例代码。
-当 <code>rerank_type</code> 为 <code>dmq8</code> 时，码本由首次构建固定，因此模型建立后的增量 <code>Add</code>
-和 <code>UpdateVector</code> 不受支持。</p>
-<h2 id="实践建议"><a class="header" href="#实践建议">实践建议</a></h2>
+<h3 id="发布时间过滤"><a class="header" href="#发布时间过滤">发布时间过滤</a></h3>
+<p>通过 <code>"publish_time_stamp"</code> 为每篇文档附加一个秒级 Unix 时间戳（<code>int64_t</code>，<code>0</code> 表示无发布时间），即可在 <code>KnnSearch</code> 中按 UTC 自然日（<code>timestamp / 86400</code>）做单日或闭区间过滤：</p>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+#include &lt;cstdint&gt;
+
+void attach_publish_time(const vsag::DatasetPtr&amp; base,
+                         const int64_t* base_times,
+                         const vsag::DatasetPtr&amp; single_day_query,
+                         const int64_t* query_time,
+                         const vsag::DatasetPtr&amp; range_query,
+                         const int64_t* time_begin,
+                         const int64_t* time_end) {
+    base-&gt;Int64Metadata("publish_time_stamp", base_times);
+    single_day_query-&gt;Int64Metadata("publish_time_stamp", query_time);
+    range_query-&gt;Int64Metadata("publish_time_stamp_begin", time_begin)
+        -&gt;Int64Metadata("publish_time_stamp_end", time_end);
+}
+</code></pre>
 <ul>
-<li>中文数据集的稀疏向量，推荐使用 BGE-M3 编码；英文数据集更常见的默认选择是
-SPLADE。</li>
-<li>BGE-M3 同时支持 sparse 和 dense 输出。当前 SINDI 负责稀疏一路，VSAG 未来计划
-支持稀疏与稠密融合打分检索。</li>
-<li>稀疏向量不能完全替代 BM25 全文检索。实践中，BM25 + 稀疏向量 + 稠密向量的三路
-召回通常优于任意两路组合。</li>
-<li>在索引层面，SINDI 也可以承载 BM25 风格打分：查询侧用逆文档频率作为词项权重，
-文档侧用词频等特征计算出的词项权重作为向量值即可。</li>
-<li>SINDI 不存储 <a href="../advanced/extra_info.html">extra info</a>：以 <code>extra_info_size &gt; 0</code>
-创建时返回 <code>INVALID_ARGUMENT</code>。稀疏向量需要附带 extra info 时请使用 SINDI_V2。</li>
+<li>底库时间戳须 <code>&gt;= 0</code> 且换算后的 UTC 日不超过 <code>INT32_MAX</code>；取值为 <code>0</code> 的文档在不带时间条件时可正常检索，但不会命中任何时间过滤查询。</li>
+<li>查询侧可传单日 <code>"publish_time_stamp"</code>（<code>&gt; 0</code>），或成对传入闭区间 <code>"publish_time_stamp_begin"</code> 与 <code>"publish_time_stamp_end"</code>（<code>0 &lt; begin &lt;= end</code>），二者不可混用。</li>
+<li>启用时间元数据的构建会先按时间排序切分 <code>window_size</code> 分区（若同时提供 <code>"host"</code> 则在分区内继续按 host 聚合）。可变索引支持后续带时间戳的增量 <code>Add</code> 追加新时间段（<code>immutable: true</code> 与 <code>rerank_type: "dmq8"</code> 仍为只读）。</li>
 </ul>
-<h2 id="常用配置"><a class="header" href="#常用配置">常用配置</a></h2>
-<ol>
-<li>扁平暴力搜索索引。倒排索引保留全部非零项（<code>doc_prune_ratio: 0.0</code>），不保留正排索引
-重排（<code>use_reorder: false</code>），不开启量化（<code>use_quantization: false</code>）。这是最直接的
-高召回基线。</li>
-<li>剪枝高精索引。构建时剪掉大部分低权重词项（<code>doc_prune_ratio: 0.4</code>），保留正排索引
-用于重排（<code>use_reorder: true</code>），并开启量化减少倒排索引内存
-（<code>use_quantization: true</code>）。这是常见的精度与内存折中配置。</li>
-<li>压缩正排重排索引。在上一种配置基础上，将 <code>rerank_type: "fp16"</code> 与
-<code>use_reorder: true</code> 一起使用，在侧重精度的前提下降低正排内存；需要更高压缩率时
-可选择 <code>dmq8</code>。</li>
-<li>超大稀疏词表支持。对于词项 ID 在 <code>uint32</code> 范围内非常稀疏的场景，例如基于哈希的
-分词器、外部词表 ID，或存在大量空白区间的词表，建议设置 <code>remap_term_ids: true</code>。
-这样可以避免管理大量空倒排列表带来的内存浪费，也能降低触达 <code>term_id_limit</code>
-上限的风险。</li>
-<li>只读低内存构建。当构建峰值内存比构建速度更重要，且完成后不再增量写入时，增加
-<code>immutable: true</code>，通常配合 <code>use_quantization: "fp16"</code> 与
-<code>remap_term_ids: true</code> 使用。</li>
-</ol>
-<h2 id="标记删除"><a class="header" href="#标记删除">标记删除</a></h2>
-<p>SINDI 支持 <code>RemoveMode::MARK_REMOVE</code>。调用 <code>Remove(ids)</code>（默认模式）会为给定的 id
-打上删除标记：它们不再出现在检索结果中，<code>GetNumElements()</code> 相应减少，
-<code>GetNumberRemoved()</code> 返回累计删除数量。删除不存在或已删除的 id 不会有任何效果。
-<code>RemoveMode::FORCE_REMOVE</code> 不支持，调用会返回错误。</p>
-<p>被标记删除的文档在索引重建前仍占用内存，空间不会被物理回收。</p>
-<h2 id="相关文档"><a class="header" href="#相关文档">相关文档</a></h2>
+<h2 id="搜索参数"><a class="header" href="#搜索参数">搜索参数</a></h2>
+<p>搜索选项位于 <code>"sindi"</code> 子对象内；与 <code>"sindi"</code> 平级的顶层可选浮点键 <code>"threshold"</code> 可丢弃距离超过该阈值的 <code>KnnSearch</code> 结果。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>n_candidate</code></td><td>int</td><td><code>0</code></td><td>粗排候选堆容量预算，实际生效值为 <code>N = max(n_candidate, topk)</code>（<code>0</code> 即取 <code>topk</code>）。</td></tr>
+<tr><td><code>query_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td>扫描倒排链前跳过查询向量中最低权重词项的比例，范围 <code>[0.0, 1.0)</code>。</td></tr>
+<tr><td><code>term_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td>查询时跳过每条倒排链尾部低权重倒排项的比例，范围 <code>[0.0, 1.0)</code>。</td></tr>
+<tr><td><code>term_retain_threshold</code></td><td>uint64</td><td><code>0</code></td><td>单词项跨所有窗口最多扫描的倒排项总数（<code>0</code> 关闭；非空窗口至少扫描 1 条）。</td></tr>
+<tr><td><code>filter_callback_limit</code></td><td>uint64</td><td><code>0</code></td><td>单次过滤检索调用用户 <code>Filter::CheckValid</code> 的上限（<code>0</code> 不限；触达后提前返回已匹配候选）。</td></tr>
+<tr><td><code>window_parallelism</code></td><td>int</td><td><code>1</code></td><td>含调用线程的执行槽位上限（<code>[1, 16]</code>）；<code>&gt; 1</code> 启用 <code>immutable: true</code> 内存索引的近似并行 KNN。</td></tr>
+<tr><td><code>parallel_n_candidate_ratio</code></td><td>double</td><td><code>2.0</code></td><td>并行分区局部堆总容量倍率（<code>&gt;= 1.0</code>），总容量为 <code>ceil(ratio * max(n_candidate, topk))</code>。</td></tr>
+<tr><td><code>profile_cpu</code></td><td>bool</td><td><code>false</code></td><td>在检索统计中采集调用线程与后台工作线程的 CPU 微秒耗时（<code>sindi_search_cpu_us</code> 等）。</td></tr>
+<tr><td><code>timeout_ms</code></td><td>int</td><td>不限</td><td>窗口扫描阶段的毫秒级软超时预算。</td></tr>
+</tbody>
+</table>
+</div>
 <ul>
-<li><a href="../guide/quickstart.html">5 分钟快速上手</a></li>
-<li><a href="../resources/index_parameters.html">索引参数</a></li>
+<li><strong>只读并行 KNN 要求</strong>：<code>window_parallelism &gt; 1</code> 仅支持 <code>immutable: true</code> 的内存 KNN 查询，且宿主需以 <code>vsag::SearchResource</code>（声明于 <code>include/vsag/search_resource.h</code>）初始化 <code>vsag::Engine</code>，否则自动回退至串行 <code>window_parallelism = 1</code>。带过滤的并行查询还要求 <code>Filter</code> 实现 <code>vsag::ConcurrentFilterProvider</code>（<code>include/vsag/concurrent_filter.h</code>）；详见<a href="../tuning/runtime_integration.html">运行时集成与资源管理</a>。</li>
+<li><strong>继承键与废弃键处理</strong>：<code>parallelism</code>、<code>factor</code>、<code>enable_reorder</code> 与 <code>use_term_lists_heap_insert</code> 会被忽略（是否精排由构建期 <code>use_reorder</code> 决定）；<code>worker_n_candidate</code>、<code>filter_callback_limit_weight</code> 与 <code>window_scheduler</code> 会直接报错拒绝。</li>
 </ul>
-<h3 id="构建时-term-裁剪"><a class="header" href="#构建时-term-裁剪">构建时 term 裁剪</a></h3>
-<p>索引创建参数也支持 <code>term_prune_ratio</code>（浮点数，范围 <code>[0, 1)</code>，默认 <code>0</code>）和 <code>term_retain_threshold</code>（非负整数，默认 <code>0</code>），默认均不开启。<code>Build</code> 时，每个窗口内各 term 的倒排列表按存储权重降序排列，永久保留 <code>floor(posting_count * (1 - term_prune_ratio))</code> 与 <code>floor(term_retain_threshold / window_count)</code> 中较小数量的 postings；阈值为 0 表示不限制数量，非空列表至少保留一条。可变、不可变构建均支持 FP32、FP16 和 SQ8。重排向量及文档标签保持完整。搜索时裁剪作用于构建后保留的 postings，无法恢复已删除的 postings。后续 <code>Add</code> 不执行构建时裁剪。</p>
-<p>例如，在索引构建参数中设置 <code>"term_prune_ratio": 0.2, "term_retain_threshold": 0</code>，可删除每个窗口内各倒排列表中权重最低的 20% postings。</p>
-<h3 id="检索资源提前准备"><a class="header" href="#检索资源提前准备">检索资源提前准备</a></h3>
-<p>运行环境初始化时，以普通 <code>vsag::Resource</code> 构造通用 <code>vsag::SearchResource</code>，传给 <code>vsag::Engine</code> 后再创建索引。查询执行资源组与普通线程池分离，构造返回前确认所有 worker 已启动；构造失败抛异常，调用方可以重试。<code>SearchResourceOptions::max_background_workers</code> 可选，默认可见 CPU 预算减调用线程、至多 512；0 表示已准备但没有后台 worker。SINDI 单请求仍至多使用 16 个槽。</p>
-<p>Engine 借用期间必须保留 Resource；索引持有共享查询资源组，最后一个持有者释放时回收线程池。分别构造的 SearchResource 使用独立资源组；需要组合不同普通资源并共享查询池/准入时，使用 <code>SearchResource(other_common, existing_search_resource)</code>。普通 Resource 不隐式获取查询线程。进程级持有由集成层决定，VSAG 没有隐藏全局查询池。</p>
-<p>查询不建池。资源未准备成功时，P&gt;1的KNN请求使用有效P1，直接复用原串行分支：
-单个全局候选堆、原过滤回调预算及串行超时处理；不应用并行候选倍率，不创建逻辑分区
-候选计划。独立Filter提供者为该串行调用租用一个evaluator。诊断标记serial、原请求P、
-granted=1和<code>sindi_resources_ready=false</code>。降级结果以显式P1为对照，不保证与已准备
-资源后的并行候选计划相同。串行请求无需准备；VSAG不读取VecBase在线配置。</p>
-<p>每个独立 SearchResource 在构造期间同步创建自己的 worker 组。存在多个索引组的宿主应显式设置 <code>max_background_workers</code>，并按需复用共享 SearchResource；VSAG 不跨独立资源组实施进程级线程总预算。</p>
-<h3 id="阻塞读取资源隔离"><a class="header" href="#阻塞读取资源隔离">阻塞读取资源隔离</a></h3>
-<p>宿主可通过 <code>SearchResource(common, cpu_options, execution_options)</code> 为支持并行文件读取的检索配置独立 IO helper 池。<code>execution_options</code> 类型为 <code>SearchExecutionOptions</code>；其 <code>io</code> 为可选 <code>SearchIOResourceOptions</code>，存在且不设置 <code>workers</code> 时按 <code>min(32, max(4, 2 * visible_cpu_slots))</code> 创建；CPU 槽位结合 affinity 与 cgroup 配额识别。显式值范围为 0–512，0 表示仅由调用线程读取，不借用 CPU 池。该池只分离读取 helper，不并行化读后距离计算；内存读取和单批路径保持原读取方式。</p>
-<p>原两参数构造入口保留共享 CPU/读取池行为。每个独立 SearchResource 创建自己的池；宿主应通过共享构造器复用资源。线程在加载期创建，构造失败不发布半初始化资源；线程数及共享范围不会随请求的并行度改变。新配置入口要求匹配版本的头文件与运行库。</p>
-<p>SINDI v2 的 <code>profile_search</code> 增加 <code>sindi_v2_rerank_io_isolated</code>、<code>sindi_v2_rerank_io_workers</code>、<code>sindi_v2_rerank_io_denied_helpers</code>、<code>sindi_v2_rerank_io_queue_sum_us/max_us</code> 和 <code>sindi_v2_rerank_read_max_us</code>。queue 是后台提交至实际进入 worker 的时间，read 是读取回调墙钟时间；原 <code>rerank_read_wait_us</code> 是调用线程等待 future 的时间，三者不可互相替代。读取槽位包含 caller，IO workers 仅指后台线程。<code>io_busy_snapshot</code>、<code>io_running_snapshot</code> 及累计 <code>io_denied_total</code>、<code>io_failures_total</code> 是共享资源的诊断快照，不能跨查询求和当作进程计数；并发采样不保证各字段同一时刻。</p>
-<p><code>SearchExecutionOptions::helper_policy</code> 可选 <code>SearchHelperPolicy::ONCE</code>（默认，一次准入）或 <code>ELASTIC</code>（任务归还许可、运行中回补及竞争让出）。<code>io</code> 缺省时读取共享CPU helper；<code>io.emplace()</code> 启用自动大小的独立IO池。两者正交，可在同一库中比较四种组合。构造时校验枚举及IO范围，已共享的资源不可在请求中改变策略。ELASTIC适用于使用共享稀疏执行器的SINDI/SINDI v2，不承诺OS同时执行n线程或严格管理服务全部CPU。</p>
+<h2 id="工作原理"><a class="header" href="#工作原理">工作原理</a></h2>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/indexes/sindi-overview.svg" alt="SINDI overview"><span class="img-wrapper"><img src="../figures/indexes/sindi-overview.svg" alt="SINDI overview"></span></label></p>
+<p>SINDI 将文档按固定 <code>window_size</code> 划分为多个窗口，在每个窗口内部为每个词项维护 <code>(doc_id, weight)</code> 倒排表，并支持在构建期按 <code>doc_prune_ratio</code> / <code>term_prune_ratio</code> 裁剪低权项以及按 FP16 或 SQ8 量化权重。查询时，SINDI 仅遍历查询保留非零词项对应的各窗口倒排表，在容量为 <code>N = max(n_candidate, topk)</code> 的候选堆中累加内积得分并换算为 <code>distance = 1 - inner_product</code>。若启用了 <code>use_reorder: true</code>，候选集会在未裁剪的内存正排存储（<code>fp32</code>、<code>fp16</code> 或 <code>dmq8</code>）上重新打分后输出最终 <code>topk</code>。由于其窗口优先内存布局不支持按词项的磁盘按需读取，新建部署请迁移至 <a href="sindi_v2.html">SINDI_V2</a>。</p>
+<h2 id="约束与常见问题"><a class="header" href="#约束与常见问题">约束与常见问题</a></h2>
+<ul>
+<li><strong>仅支持稀疏内积</strong>：<code>dtype</code> 必须为 <code>"sparse"</code>，<code>metric_type</code> 必须为 <code>"ip"</code>。当未归一化权重的 <code>inner_product &gt; 1</code> 时，返回距离 <code>1 - inner_product</code> 为负数（越小越相似）；但 <code>RangeSearch</code> 要求 <code>radius &gt;= 0.0</code>。</li>
+<li><strong>区分 <code>dim</code> 与 <code>term_id_limit</code></strong>：对于 <code>{0: 0.1, 2: 0.5, 177: 0.8}</code>，非零项数为 <code>3</code>，但 <code>term_id_limit</code> 至少须设为 <code>178</code>。外部词表 ID 存在大段空洞时请开启 <code>remap_term_ids: true</code>。</li>
+<li><strong>不支持 <code>extra_info</code></strong>：以 <code>extra_info_size &gt; 0</code> 创建 <code>"sindi"</code> 会返回 <code>INVALID_ARGUMENT</code>；需要定长附加字节载荷时请改用 <a href="sindi_v2.html">SINDI_V2</a>。</li>
+<li><strong>增删改限制</strong>：<code>Remove</code> 仅支持 <code>RemoveMode::MARK_REMOVE</code>（调用 <code>FORCE_REMOVE</code> 会报错，已标记删除的槽位在重建前不会释放内存）；开启 <code>immutable: true</code> 或 <code>rerank_type: "dmq8"</code> 后不支持增量 <code>Add</code> 与 <code>UpdateVector</code>。</li>
+<li><strong>快照格式边界</strong>：<code>"sindi"</code> 与 <code>"sindi_v2"</code> 快照互不兼容；加载时 <code>immutable</code> 配置必须与写出端一致；启用了 <code>"fp16"</code> 权重或 v2 发布时间元数据的快照无法被早于该格式引入的旧版 VSAG 读取。</li>
+</ul>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../indexes/ivf.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../indexes/warp.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../indexes/sindi_v2.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../indexes/adaptive_pruning.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -657,11 +781,11 @@ granted=1和<code>sindi_resources_ready=false</code>。降级结果以显式P1�
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../indexes/ivf.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../indexes/warp.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../indexes/sindi_v2.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../indexes/adaptive_pruning.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

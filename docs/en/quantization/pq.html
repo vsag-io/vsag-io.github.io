@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,49 +524,40 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="product-quantization-pq"><a class="header" href="#product-quantization-pq">Product Quantization (PQ)</a></h1>
-<p>Product Quantization splits a vector into <code>pq_dim</code> equal-sized <strong>subvectors</strong>
-and quantizes each one independently against a small learned codebook of
-<code>2^pq_bits</code> centroids. The stored code is then <code>pq_dim × pq_bits</code> bits per
-vector — orders of magnitude smaller than <code>fp32</code>. Distance computations
-use precomputed lookup tables (LUT) per query.</p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/quantization/pq-codebook.svg" alt="Product Quantization: sub-vector split and codebook lookup"><span class="img-wrapper"><img src="../figures/quantization/pq-codebook.svg" alt="Product Quantization: sub-vector split and codebook lookup"></span></label></p>
-<blockquote>
-<p>Implementation: <code>src/quantization/product_quantization/product_quantizer.cpp</code>,
-parameter file <code>product_quantizer_parameter.cpp</code>.</p>
-</blockquote>
-<h2 id="when-to-use-it"><a class="header" href="#when-to-use-it">When to use it</a></h2>
-<ul>
-<li><strong>High-dim float vectors (≥ 256 dim)</strong> where <code>sq8</code> is still too large.</li>
-<li><strong>Memory-tight, accuracy-acceptable</strong> workloads where ~16× compression
-vs fp32 is required.</li>
-<li>Combined with <code>use_reorder: true</code> and a small <code>fp16</code>/<code>fp32</code> precise
-store, PQ is the standard “compressed graph index” recipe at large
-scale.</li>
-</ul>
-<p>For wider SIMD throughput at <code>pq_bits = 4</code>, see <a href="pqfs.html">PQ FastScan</a>.</p>
-<h2 id="memory-cost-codes-only"><a class="header" href="#memory-cost-codes-only">Memory cost (codes only)</a></h2>
-<p><code>ceil(pq_dim × pq_bits / 8)</code> bytes per vector for the codes, plus a small
-codebook stored once (<code>pq_dim × 2^pq_bits × subspace_dim × 4</code> bytes).
-For typical settings (<code>pq_dim = 32</code>, <code>pq_bits = 8</code>, <code>dim = 128</code>):</p>
-<ul>
-<li>code size = <code>32 × 8 / 8 = 32</code> bytes per vector (vs <code>128 × 4 = 512</code> for
-fp32 → 16× smaller).</li>
-</ul>
-<h2 id="parameters"><a class="header" href="#parameters">Parameters</a></h2>
+                        <!-- vsag-doc
+tier: 2
+category: quantizer
+status: specialized
+languages: cpp, python
+-->
+<h1 id="product-quantization-pq"><a class="header" href="#product-quantization-pq">Product Quantization (PQ)</a></h1>
+<p>Product Quantization (<code>"pq"</code>) splits each vector into <code>base_pq_dim</code> equal-width subspaces and encodes every subspace into a 1-byte centroid index from a 256-entry learned codebook. It serves as a specialized Tier 2 quantizer for memory-constrained high-dimensional collections where 8-bit scalar codes remain too large.</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Key</th><th>Type</th><th>Default</th><th>Meaning</th></tr>
+<tr><th>Capability</th><th>Value</th></tr>
 </thead>
 <tbody>
-<tr><td><code>pq_dim</code></td><td>int</td><td><code>1</code></td><td>Number of subvectors. Must divide <code>dim</code>. Larger values give finer quantization at the cost of more codebooks and larger codes (<code>product_quantizer_parameter.h:38</code>).</td></tr>
-<tr><td><code>pq_bits</code></td><td>int</td><td><code>8</code></td><td>Bits per subvector (1–8). With <code>8</code>, each subvector is one byte. Most reliable with <code>8</code>; see <a href="pqfs.html">PQ FastScan</a> for the 4-bit SIMD variant.</td></tr>
+<tr><td><code>base_quantization_type</code></td><td><code>"pq"</code> (or terminal stage in <code>"tq"</code> <code>tq_chain</code>)</td></tr>
+<tr><td>Tier / Status</td><td>Tier 2 — Specialized</td></tr>
+<tr><td>Bits per dim</td><td><code>8 * base_pq_dim / dim</code> (<code>base_pq_dim</code> bytes per vector + <code>256 * dim * 4</code>-byte shared codebook)</td></tr>
+<tr><td>Needs training</td><td>Yes (per-subspace 256-centroid k-means on up to <code>65536</code> sampled vectors)</td></tr>
+<tr><td>Supported <code>dtype</code></td><td><code>float32</code>, <code>float16</code>, <code>bfloat16</code> (<code>int8</code> also supported on <a href="../indexes/hgraph.html">HGraph</a>)</td></tr>
+<tr><td>Supported metrics</td><td><code>l2</code>, <code>ip</code>, <code>cosine</code></td></tr>
+<tr><td>Supported indexes</td><td><a href="../indexes/hgraph.html">HGraph</a>, <a href="../indexes/lazy_hgraph.html">LazyHGraph</a>, <a href="../indexes/ivf.html">IVF</a>, <a href="../indexes/pyramid.html">Pyramid</a>, <a href="../indexes/brute_force.html">BruteForce</a></td></tr>
+<tr><td>Recommended reorder pairing</td><td><code>use_reorder: true</code> with <code>precise_quantization_type: "fp16"</code> or <code>"fp32"</code></td></tr>
 </tbody>
 </table>
 </div>
-<p>On HGraph these are exposed as the top-level keys <code>base_pq_dim</code> and
-<code>pq_bits</code> (<code>src/algorithm/hgraph.cpp:465-472</code>).</p>
+<h2 id="when-to-choose"><a class="header" href="#when-to-choose">When to choose</a></h2>
+<ul>
+<li><strong>Choose <code>"pq"</code></strong> for high-dimensional embeddings (<code>dim &gt;= 128</code>) requiring <code>8x</code>–<code>32x</code> code compression relative to <code>fp32</code> (for example <code>base_pq_dim = dim / 4</code> or <code>dim / 8</code>), paired with an <code>fp16</code> or <code>fp32</code> reorder store.</li>
+<li><strong>Choose Tier 1 <a href="rabitq.html">RaBitQ</a> (<code>x+y</code> split)</strong> when you want low-bit compression with fast random-rotation encoding instead of multi-subspace k-means training, or when placing supplement bits on disk.</li>
+<li><strong>Choose <a href="saq.html">SAQ</a></strong> when embeddings have skewed variance across principal components and dynamic per-segment bit allocation achieves higher recall at <code>2</code>–<code>6</code> bits per dimension.</li>
+<li><strong>Choose <a href="pqfs.html">PQ FastScan (<code>pqfs</code>)</a></strong> when 4-bit subspaces (<code>16</code> centroids) with reranking meet your recall target and you want higher SIMD batch scan throughput on <a href="../indexes/ivf.html">IVF</a> buckets.</li>
+</ul>
+<h2 id="canonical-json"><a class="header" href="#canonical-json">Canonical JSON</a></h2>
+<p>Configure <code>"base_quantization_type": "pq"</code> and set <code>"base_pq_dim"</code> to a divisor of <code>dim</code>. At <code>dim = 128</code> and <code>base_pq_dim = 32</code>, each base code occupies <code>32</code> bytes (<code>16x</code> smaller than <code>512</code>-byte <code>fp32</code>):</p>
 <pre><code class="language-json">{
     "dtype": "float32",
     "metric_type": "l2",
@@ -354,46 +565,50 @@ fp32 → 16× smaller).</li>
     "index_param": {
         "base_quantization_type": "pq",
         "base_pq_dim": 32,
-        "max_degree": 32,
-        "ef_construction": 300,
         "use_reorder": true,
-        "precise_quantization_type": "fp16"
+        "precise_quantization_type": "fp16",
+        "max_degree": 32,
+        "ef_construction": 300
     }
 }
 </code></pre>
-<h2 id="training"><a class="header" href="#training">Training</a></h2>
-<p><code>NEED_TRAIN</code> is set. Training runs k-means per subspace to learn the
-<code>2^pq_bits</code> centroids; this is typically the most expensive training step
-of any built-in quantizer. Use a training sample of at least <code>256 × 2^pq_bits</code> vectors per subspace for stable codebooks; <code>Build(base)</code>
-samples from the input automatically.</p>
-<h2 id="metric-compatibility"><a class="header" href="#metric-compatibility">Metric compatibility</a></h2>
-<p><code>l2</code>, <code>ip</code>, <code>cosine</code> — all supported. Query-time distance is computed via
-a per-subspace LUT: for <code>l2</code> it is squared L2 between the query subvector
-and each centroid; for <code>ip</code> it is the dot product. Cosine reduces to <code>ip</code>
-on pre-normalized vectors.</p>
-<h2 id="tips"><a class="header" href="#tips">Tips</a></h2>
+<p>On <a href="../indexes/ivf.html">IVF</a>, combine <code>"base_quantization_type": "pq"</code> and <code>"base_pq_dim"</code> with <code>"use_residual": true</code> so subspace codebooks quantize intra-bucket residuals around each coarse centroid.</p>
+<h2 id="parameters"><a class="header" href="#parameters">Parameters</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>base_pq_dim</code></td><td><code>int</code></td><td><code>1</code></td><td>Number of equal-width subspaces (<code>1</code> byte per subspace). Must divide <code>dim</code> evenly; typical values are <code>dim / 4</code> or <code>dim / 8</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Each subspace uses a fixed 8-bit codebook (<code>256</code> centroids) and is not configurable via external <code>index_param</code>. When <code>"pq"</code> appears at the end of a <a href="quantization_transform.html">Transform Quantizer</a> chain after <code>pca</code> or <code>mrle</code>, <code>base_pq_dim</code> must divide the transformed output dimension evenly.</p>
+<h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/quantization/pq-codebook.svg" alt="Product Quantization: sub-vector split and codebook lookup"><span class="img-wrapper"><img src="../figures/quantization/pq-codebook.svg" alt="Product Quantization: sub-vector split and codebook lookup"></span></label></p>
+<p>During training (<code>Train</code> or <code>Build</code>), VSAG partitions the <code>dim</code> coordinates into <code>base_pq_dim</code> contiguous <code>subspace_dim = dim / base_pq_dim</code> slices and runs 256-centroid k-means independently on each slice (sampling up to <code>65536</code> input vectors and normalizing inputs first for <code>cosine</code>). Encoding replaces each slice with the 1-byte ID of its nearest centroid, yielding a fixed <code>base_pq_dim</code>-byte record per vector plus a single shared codebook of <code>256 * dim * 4</code> bytes. At query time, VSAG precomputes an asymmetric lookup table of <code>base_pq_dim * 256</code> partial squared-L2 or inner-product terms once per query, reducing candidate scoring to <code>base_pq_dim</code> table lookups and additions. Because subspace quantization introduces lossy distortion, enabling <code>use_reorder: true</code> re-scores the top candidates against <code>fp16</code> or <code>fp32</code> precise codes before returning final top-K results.</p>
+<h2 id="constraints-and-pitfalls"><a class="header" href="#constraints-and-pitfalls">Constraints and pitfalls</a></h2>
 <ul>
-<li><code>pq_dim</code> should divide <code>dim</code> evenly. Common ratios are <code>dim/4</code> or
-<code>dim/8</code>.</li>
-<li>Very small <code>pq_dim</code> (e.g. <code>dim/16</code>) produces very compact codes but
-loses recall fast; combine with reorder.</li>
-<li>For anisotropic data, a rotation transformer in front improves PQ
-recall noticeably: use <a href="../advanced/quantization_transform.html">Transform Quantizer</a>
-with a chain like <code>"rom, pq"</code>.</li>
+<li><strong>Always set <code>base_pq_dim</code> explicitly</strong>: The default <code>base_pq_dim: 1</code> encodes the entire vector into a single byte (<code>256</code> global centroids), severely degrading recall. Choose <code>dim / 4</code> or <code>dim / 8</code> and ensure <code>dim % base_pq_dim == 0</code> (non-divisible values fail with <code>INVALID_ARGUMENT</code>).</li>
+<li><strong>Training sample size</strong>: Subspace k-means learns <code>256</code> centroids per slice; supply at least several thousand training vectors (ideally <code>&gt;= 4096</code>) during <code>Train</code> or initial <code>Build</code> to avoid empty or overfitted centroids.</li>
+<li><strong>Anisotropic embeddings</strong>: Coordinate-aligned subspace splits lose accuracy when variance concentrates in a few dimensions. Prepend an orthogonal rotation with <a href="quantization_transform.html">Transform Quantizer</a> (<code>"base_quantization_type": "tq"</code>, <code>"tq_chain": "rom, pq"</code>) to balance energy across subspaces.</li>
 </ul>
 <h2 id="related-pages"><a class="header" href="#related-pages">Related pages</a></h2>
 <ul>
-<li><a href="pqfs.html">PQ FastScan</a></li>
-<li><a href="../advanced/quantization_transform.html">Transform Quantizer</a></li>
-<li><a href="../indexes/hgraph.html">HGraph index</a></li>
-<li><a href="./">Quantization overview</a></li>
+<li><a href="pqfs.html">PQ FastScan (<code>pqfs</code>)</a></li>
+<li><a href="quantization_transform.html">Transform Quantizer (<code>tq</code>)</a></li>
+<li><a href="rabitq.html">RaBitQ</a></li>
+<li><a href="../indexes/hgraph.html">HGraph</a></li>
+<li><a href="../indexes/ivf.html">IVF</a></li>
+<li><a href="./">Quantization Overview</a></li>
 </ul>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../quantization/sq_uniform.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../quantization/rabitq_split.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
@@ -407,7 +622,7 @@ with a chain like <code>"rom, pq"</code>.</li>
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../quantization/sq_uniform.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../quantization/rabitq_split.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 

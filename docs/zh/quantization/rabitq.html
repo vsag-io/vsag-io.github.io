@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-74594e1f.js";
+            window.path_to_searchindex_js = "../searchindex-3c07eac1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba16e64.js"></script>
+        <script src="../toc-1a5699f5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,85 +524,39 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="rabitq"><a class="header" href="#rabitq">RaBitQ</a></h1>
-<p><code>rabitq</code> 是 VSAG 的二值 / 低比特量化器。默认模式下每个坐标用 <strong>1 比特</strong>
-编码，给出所有内建量化器中最高的压缩率。在 HGraph、IVF 和 Pyramid 上，
-<code>x+y</code> split 模式把底库码拆成 <code>x</code> 个过滤 bit 和 <code>y</code> 个 supplement bit：
-图遍历或 IVF 桶扫描只使用 filter code，重排 / full-distance 阶段只额外读取
-supplement bits。</p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/quantization/rabitq-hyperplane.svg" alt="RaBitQ：按坐标相对随机超平面的符号进行编码"><span class="img-wrapper"><img src="../figures/quantization/rabitq-hyperplane.svg" alt="RaBitQ：按坐标相对随机超平面的符号进行编码"></span></label></p>
-<blockquote>
-<p>实现：<code>src/quantization/rabitq_quantization/rabitq_quantizer.cpp</code>，
-参数文件 <code>rabitq_quantizer_parameter.cpp</code>。
-split 的完整存储布局、lower bound 公式和 IO 模式见
-<a href="rabitq_split.html">RaBitQ x+y Split</a>。</p>
-</blockquote>
-<h2 id="何时使用"><a class="header" href="#何时使用">何时使用</a></h2>
-<ul>
-<li><strong>最强压缩。</strong> 1 比特码是稠密向量可能的最小存储。</li>
-<li><strong>高维嵌入</strong>——旋转 + 二值化后仍能保留足够近邻搜索所需的几何信息。</li>
-<li>配合精确重排存储（<code>fp16</code> / <code>fp32</code>）——标准做法就是 “RaBitQ + 重排”，
-因为 1 比特距离本身噪声较大。</li>
-</ul>
-<p>为获得最佳精度，请同时启用 <code>rabitq_use_fht: true</code>，或者用
-<a href="../advanced/quantization_transform.html">量化变换</a> 链路如
-<code>"pca, rom, rabitq"</code> 包一层。</p>
-<h2 id="内存代价仅码"><a class="header" href="#内存代价仅码">内存代价（仅码）</a></h2>
-<ul>
-<li><code>rabitq_bits_per_dim_base = 1</code>：每向量 <code>ceil(dim / 8)</code> 字节。<code>dim = 768</code>
-时为 96 字节（对比 fp32 的 3072 → 小 32×）。</li>
-<li>HGraph、IVF 或 Pyramid 上 <code>rabitq_bits_per_dim_base = x</code> 且
-<code>rabitq_bits_per_dim_precise = y</code>：split 模式约存储
-<code>(x + y) * dim / 8</code> 字节的 RaBitQ code。例如 <code>3+5</code> 约为每向量 <code>dim</code>
-字节。</li>
-</ul>
-<h2 id="参数"><a class="header" href="#参数">参数</a></h2>
+                        <!-- vsag-doc
+tier: 1
+category: quantizer
+status: recommended
+languages: cpp, python
+-->
+<h1 id="rabitq"><a class="header" href="#rabitq">RaBitQ</a></h1>
+<p><code>rabitq</code> 是 VSAG 的随机化二值与低比特量化器，默认以每维 <code>1</code> 比特编码（每条向量编码仅占 <code>ceil(dim / 8)</code> 字节，相比 <a href="fp32.html"><code>fp32</code></a> 压缩 32 倍），最高可配置至 <code>8</code> 比特。在 <a href="../indexes/hgraph.html">HGraph</a>、<a href="../indexes/ivf.html">IVF</a>、<a href="../indexes/lazy_hgraph.html">LazyHGraph</a> 与 <a href="../indexes/pyramid.html">Pyramid</a> 上，它还支持 <a href="rabitq_split.html"><code>x+y</code> 拆分存储</a>：粗排遍历仅扫描 <code>x</code> 位过滤码，精排阶段再按需读取 <code>y</code> 位补充码。</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Key</th><th>类型</th><th>默认</th><th>含义</th></tr>
+<tr><th>能力项</th><th>取值</th></tr>
 </thead>
 <tbody>
-<tr><td><code>pca_dim</code></td><td>int</td><td><code>0</code>（= 输入维度）</td><td>RaBitQ 内部可选的 PCA 预处理维度。<code>0</code> 表示不做 PCA 降维（<code>rabitq_quantizer_parameter.cpp:30-32</code>）。</td></tr>
-<tr><td><code>rabitq_bits_per_dim_query</code></td><td>int</td><td><code>32</code></td><td>搜索时<strong>查询</strong>的每维位数。允许值：<code>4</code> 或 <code>32</code>（<code>rabitq_quantizer_parameter.cpp:38-43</code>）。</td></tr>
-<tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td><code>1</code></td><td>standard RaBitQ 下表示底库码每维位数；HGraph/IVF/Pyramid <code>x+y</code> split 下，这个外部 key 表示 <code>x</code>，即过滤阶段使用的 filter bits。范围 <code>[1, 8]</code>。</td></tr>
-<tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>未设置</td><td>HGraph/IVF/Pyramid split 模式 key。和 <code>base_quantization_type: "rabitq"</code>、<code>precise_quantization_type: "rabitq"</code> 一起出现时表示 <code>y</code>，即重排 / full-distance 阶段读取的 supplement bits。要求 <code>x + y &lt;= 8</code>。</td></tr>
-<tr><td><code>rabitq_error_rate</code></td><td>float</td><td><code>1.9</code></td><td>HGraph/IVF/Pyramid split 搜索的默认 lower-bound 误差倍率；必须为有限正数，也可以在 <code>hgraph</code> 或 <code>pyramid</code> 搜索参数中按次覆盖。</td></tr>
-<tr><td><code>use_fht</code></td><td>bool</td><td><code>false</code></td><td><code>true</code> 时在二值化前应用快速 Hadamard 变换旋转。以 O(dim log dim) 的廉价代价提升各向异性数据上的精度（<code>rabitq_quantizer_parameter.cpp:76-78</code>）。</td></tr>
-<tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td>对大于 1 bit 的底库码启用基于 CAQ 的快速编码；设为 <code>false</code> 时使用原有精确编码。1 bit 编码会忽略此参数。</td></tr>
-<tr><td><code>fast_encode_rabitq_rounds</code></td><td>int</td><td><code>6</code></td><td>CAQ 坐标微调轮数，范围 <code>[1, 32]</code>；每个坐标在每轮最多移动一级。</td></tr>
+<tr><td><code>base_quantization_type</code></td><td><code>"rabitq"</code>（同时将 <code>precise_quantization_type</code> 设为 <code>"rabitq"</code> 并配置 <code>rabitq_bits_per_dim_precise</code> 即启用 <a href="rabitq_split.html"><code>x+y</code> 拆分</a>）</td></tr>
+<tr><td>分级 / 状态</td><td>Tier 1 —— 推荐默认项（极限压缩与 <code>x+y</code> 拆分检索）</td></tr>
+<tr><td>每维位数</td><td>默认 <code>1</code>（可配置 <code>[1, 8]</code>；拆分模式下满足 <code>x + y &lt;= 8</code>）</td></tr>
+<tr><td>需要训练</td><td>是（<code>NEED_TRAIN</code> 为 <code>true</code>）</td></tr>
+<tr><td>支持度量</td><td><code>l2</code>、<code>ip</code>、<code>cosine</code></td></tr>
+<tr><td>支持索引</td><td><code>hgraph</code>、<code>ivf</code>、<code>lazy_hgraph</code>、<code>pyramid</code>、<code>brute_force</code>（拆分模式支持 <code>hgraph</code>、<code>ivf</code>、<code>lazy_hgraph</code>、<code>pyramid</code> 与 <code>simq</code>）</td></tr>
+<tr><td>推荐重排搭配</td><td><code>use_reorder: true</code> 配合 <code>precise_quantization_type: "fp16"</code> / <code>"fp32"</code>（1 比特模式）或 <code>"rabitq"</code>（<code>x+y</code> 拆分模式）</td></tr>
 </tbody>
 </table>
 </div>
-<p>启用 <code>fast_encode_rabitq</code> 后，多 bit RaBitQ 先进行 LVQ 初始化，再执行固定轮数的
-坐标微调，把码字选择复杂度从约 <code>O(2^B * dim * log(dim))</code> 降到
-<code>O(rounds * dim)</code>，且不改变编码布局和查询估计器。实现参考
-<a href="https://arxiv.org/abs/2509.12086">SAQ</a> 中的 CAQ；在新数据集上评估质量与速度
-权衡时可关闭该参数使用精确编码。两个参数仅影响构建，不影响已保存索引的加载
-兼容性。VSAG 采用 clean-room 实现，不依赖采用 Apache-2.0 许可证的
-<a href="https://github.com/howarlii/saq/">SAQ 参考仓库</a>。</p>
-<p>各索引页会把 RaBitQ 设置暴露为 <code>index_param</code> 顶层 key：HGraph 暴露
-<code>rabitq_pca_dim</code>、<code>rabitq_bits_per_dim_query</code>、<code>rabitq_bits_per_dim_base</code>、
-<code>rabitq_bits_per_dim_precise</code>、<code>rabitq_error_rate</code>、<code>rabitq_use_fht</code>；IVF
-暴露 <code>rabitq_pca_dim</code>、<code>rabitq_bits_per_dim_query</code>、
-<code>rabitq_bits_per_dim_base</code>、<code>rabitq_bits_per_dim_precise</code>、<code>rabitq_version</code>、
-<code>rabitq_error_rate</code>、
-<code>rabitq_use_fht</code>；Pyramid 为底层量化器暴露 PCA、底库/查询位数、split precise 位数、误差倍率和 FHT
-相关 key。其中 <code>rabitq_use_fht</code> 是索引层对量化器内部 <code>use_fht</code> key
-的别名，会由索引层重写。</p>
-<p><code>fast_encode_rabitq</code> 和 <code>fast_encode_rabitq_rounds</code> 同时适用于 HGraph、IVF
-和 Pyramid，并会传播给 base 与 precise RaBitQ 量化器。</p>
-<p>对于启用 split RaBitQ 和 <code>fast_encode_rabitq=true</code> 的普通首次 HGraph
-或 Pyramid 构建时，索引会先把所有向量编码为逐维一个无符号字节的
-scalar code，同时保存标准 RaBitQ metadata，并在独立数组中为每个
-向量保存 8 字节 code sum。编码完成后才启动构图任务，使用 scalar SIMD
-计算 code-code 距离。raw inner-product 内核不感知配置的 <code>x+y</code> 总位数，
-量化器仍会应用对应的量化范围和中心值。构图完成后，scalar code 只执行
-一次 bit-plane pack，并写入最终 filter 与 supplement 存储，不会重新执行
-PCA、ROM/FHT 或 RaBitQ 量化。scalar record 与 code-sum 数组都会在
-<code>Build</code> 返回前释放。总位数为 8 时，scalar 与 packed payload 大小相同；
-总位数更低时会以额外构建内存换取更快的构图距离计算。</p>
-<p>Pyramid 的首次普通 <code>Build</code>（NSW 和 ODescent）同样复用上述 scalar SIMD 构图路径，包含 <code>3+5</code> split 配置。构图使用完整 <code>x+y</code> 位码的对称距离，构建完成后一次性打包为 filter/supplement records 并释放临时存储。关闭 <code>fast_encode_rabitq</code> 会回退到原有构建路径；命中 Build Cache 的构建和后续 <code>Add</code> 不启用该临时构建模式。Pyramid 在存储已预分配且 IO 支持时并行编码，否则顺序编码；两种情况都使用 scalar SIMD 构图。可选的融合根图布局见 <a href="../indexes/pyramid.html#pyramid-fused-split">Pyramid fused split</a>。</p>
+<h2 id="适用场景与选型边界"><a class="header" href="#适用场景与选型边界">适用场景与选型边界</a></h2>
+<ul>
+<li><strong>选用 1 比特 <code>rabitq</code> + <code>fp16</code> / <code>fp32</code> 重排</strong>：需要将常驻内存的图遍历或分桶扫描编码压到极致（<code>dim = 768</code> 时仅 96 字节编码），并将精确向量保存在内存或 SSD 上（见<a href="../scenarios/disk_search.html">磁盘与低内存检索</a>）。</li>
+<li><strong>选用 <a href="rabitq_split.html">RaBitQ <code>x+y</code> 拆分存储</a></strong>（如 <code>3+5</code> 或 <code>2+6</code>）：希望整体编码控制在每维约 1 字节以内、不额外保留 <code>fp16</code> / <code>fp32</code> 副本，且支持将 <code>y</code> 位补充码落盘。</li>
+<li><strong>改选 <a href="sq_uniform.html">SQ8 Uniform</a> 或 <a href="sq.html">SQ8</a></strong>：内存足以容纳每维 1 字节的单阶段遍历编码，且更看重构建速度与低单阶段量化噪声时。</li>
+<li><strong>改选 <a href="pqfs.html">PQ FastScan</a> 或 <a href="saq.html">SAQ</a></strong>：在 2–8 比特预算下对比子空间码本量化或方差感知分段量化方案时。</li>
+</ul>
+<h2 id="标准-json-配置示例"><a class="header" href="#标准-json-配置示例">标准 JSON 配置示例</a></h2>
+<p>在 <a href="../indexes/hgraph.html">HGraph</a> 上配置开启快速 Hadamard 旋转（<code>rabitq_use_fht: true</code>）的 1 比特 <code>rabitq</code> 遍历与 <code>fp16</code> 精确重排：</p>
 <pre><code class="language-json">{
     "dtype": "float32",
     "metric_type": "l2",
@@ -390,65 +564,130 @@ PCA、ROM/FHT 或 RaBitQ 量化。scalar record 与 code-sum 数组都会在
     "index_param": {
         "base_quantization_type": "rabitq",
         "rabitq_use_fht": true,
-        "rabitq_pca_dim": 0,
         "rabitq_bits_per_dim_base": 1,
         "rabitq_bits_per_dim_query": 32,
-        "max_degree": 32,
-        "ef_construction": 300,
         "use_reorder": true,
-        "precise_quantization_type": "fp32"
+        "precise_quantization_type": "fp16",
+        "max_degree": 32,
+        "ef_construction": 300
     }
 }
 </code></pre>
-<p>切换到高精度的 <code>x+y</code> split 模式：把 base 和 precise 量化都设置为 RaBitQ，
-并提供 <code>rabitq_bits_per_dim_precise</code>。HGraph、IVF 和 Pyramid 会自动选择
-split datacell。
-下面例子中，过滤阶段使用 <code>x = 3</code> 个 filter bits，重排只读取 <code>y = 5</code> 个
-supplement bits：</p>
+<p>将 <code>base_quantization_type</code> 与 <code>precise_quantization_type</code> 均设为 <code>"rabitq"</code> 并补充 <code>rabitq_bits_per_dim_precise</code>，即可切换为 <code>3+5</code> <a href="rabitq_split.html"><code>x+y</code> 拆分模式</a>：</p>
 <pre><code class="language-json">{
-    "base_quantization_type": "rabitq",
-    "precise_quantization_type": "rabitq",
-    "rabitq_bits_per_dim_base": 3,
-    "rabitq_bits_per_dim_precise": 5,
-    "rabitq_use_fht": true
+    "dtype": "float32",
+    "metric_type": "l2",
+    "dim": 768,
+    "index_param": {
+        "base_quantization_type": "rabitq",
+        "precise_quantization_type": "rabitq",
+        "use_reorder": true,
+        "rabitq_bits_per_dim_base": 3,
+        "rabitq_bits_per_dim_precise": 5,
+        "rabitq_bits_per_dim_query": 32,
+        "rabitq_use_fht": true,
+        "max_degree": 32,
+        "ef_construction": 300
+    }
 }
 </code></pre>
-<h2 id="训练"><a class="header" href="#训练">训练</a></h2>
-<p>设置了 <code>NEED_TRAIN</code>。训练学习让 1 比特编码均衡的旋转与逐维统计。可选的
-FHT 旋转是固定的（无需学习），因此不增加训练代价；PCA 预处理（`pca_dim</p>
-<blockquote>
-<p>0`）会训练一个投影矩阵。</p>
-</blockquote>
-<h2 id="度量兼容性"><a class="header" href="#度量兼容性">度量兼容性</a></h2>
-<p><code>l2</code>、<code>ip</code>、<code>cosine</code>——全部支持。二值距离内核是对 XOR 后的码字做 popcount；
-对 <code>ip</code> / <code>cosine</code>，实现还会追踪一份残差范数，使内积估计无偏。</p>
-<h2 id="实践要点"><a class="header" href="#实践要点">实践要点</a></h2>
+<h3 id="c17-示例"><a class="header" href="#c17-示例">C++17 示例</a></h3>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+int main() {
+    constexpr int64_t dim = 128;
+    constexpr int64_t num_vectors = 512;
+    std::vector&lt;int64_t&gt; ids(num_vectors);
+    std::vector&lt;float&gt; vectors(num_vectors * dim);
+    for (int64_t i = 0; i &lt; num_vectors; ++i) {
+        ids[i] = i;
+        for (int64_t d = 0; d &lt; dim; ++d) {
+            vectors[i * dim + d] = static_cast&lt;float&gt;((i * 13 + d) % 41) * 0.02F;
+        }
+    }
+
+    const std::string params = R"({
+        "dtype": "float32",
+        "metric_type": "l2",
+        "dim": 128,
+        "index_param": {
+            "base_quantization_type": "rabitq",
+            "rabitq_use_fht": true,
+            "rabitq_bits_per_dim_base": 1,
+            "rabitq_bits_per_dim_query": 32,
+            "use_reorder": true,
+            "precise_quantization_type": "fp16",
+            "max_degree": 32,
+            "ef_construction": 200
+        }
+    })";
+    auto index = vsag::Factory::CreateIndex("hgraph", params).value();
+
+    auto base = vsag::Dataset::Make();
+    base-&gt;NumElements(num_vectors)-&gt;Dim(dim)-&gt;Ids(ids.data())
+        -&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    index-&gt;Build(base);
+
+    auto query = vsag::Dataset::Make();
+    query-&gt;NumElements(1)-&gt;Dim(dim)-&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    auto res = index-&gt;KnnSearch(query, 5, R"({"hgraph": {"ef_search": 100}})").value();
+    std::cout &lt;&lt; "top-1 id=" &lt;&lt; res-&gt;GetIds()[0] &lt;&lt; "\n";
+    return 0;
+}
+</code></pre>
+<p><code>x+y</code> 拆分模式的完整可运行程序参见 <code>examples/cpp/323_index_hgraph_rabitq_split.cpp</code>。</p>
+<h2 id="参数说明"><a class="header" href="#参数说明">参数说明</a></h2>
+<p>在 <code>hgraph</code>、<code>ivf</code>、<code>lazy_hgraph</code>（<code>hgraph</code> 子对象）与 <code>pyramid</code> 的 <code>index_param</code> 顶层配置以下参数：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td><code>1</code></td><td>标准模式下底库每维位数（<code>[1, 8]</code>）；<a href="rabitq_split.html"><code>x+y</code> 拆分模式</a>下表示过滤位数 <code>x</code>。</td></tr>
+<tr><td><code>rabitq_bits_per_dim_query</code></td><td>int</td><td><code>32</code></td><td>查询向量的编码位宽，仅支持 <code>4</code> 或 <code>32</code>（拆分模式必须为 <code>32</code>）。</td></tr>
+<tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>未设置</td><td>基础与精确量化均为 <code>"rabitq"</code> 时启用拆分模式，指定精排补充位数 <code>y</code>（满足 <code>x + y &lt;= 8</code>）。</td></tr>
+<tr><td><code>rabitq_error_rate</code></td><td>float</td><td><code>1.9</code></td><td>拆分检索的默认下界误差正数倍率；可在 <code>hgraph</code> 与 <code>pyramid</code> 查询参数中按次覆盖。</td></tr>
+<tr><td><code>rabitq_use_fht</code></td><td>bool</td><td><code>false</code></td><td>以 <code>O(dim log dim)</code> 快速 Hadamard 变换替代稠密随机正交矩阵，降低高维旋转耗时。</td></tr>
+<tr><td><code>rabitq_pca_dim</code></td><td>int</td><td><code>0</code></td><td>RaBitQ 内置可选 PCA 降维目标维度；<code>0</code> 表示保持原始输入维度不做 PCA。</td></tr>
+<tr><td><code>rabitq_version</code></td><td>string</td><td><code>"standard"</code></td><td>IVF 模式开关（<code>"standard"</code> 或 <code>"split"</code>；提供 <code>rabitq_bits_per_dim_precise</code> 时自动设为 <code>"split"</code>）。</td></tr>
+<tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td>对大于 1 比特的底库码启用 <code>O(rounds * dim)</code> CAQ 快速编码；1 比特模式忽略该项。</td></tr>
+<tr><td><code>fast_encode_rabitq_rounds</code></td><td>int</td><td><code>6</code></td><td><code>fast_encode_rabitq: true</code> 时执行的 CAQ 坐标微调轮数，取值范围 <code>[1, 32]</code>。</td></tr>
+</tbody>
+</table>
+</div>
+<p>在 <a href="../indexes/brute_force.html">BruteForce</a> 上配置 <code>"base_quantization_type": "rabitq"</code> 时固定使用 1 比特默认参数，不暴露上述 <code>rabitq_*</code> 调优键。</p>
+<h2 id="工作原理"><a class="header" href="#工作原理">工作原理</a></h2>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/quantization/rabitq-hyperplane.svg" alt="RaBitQ：按坐标相对随机超平面的符号进行编码"><span class="img-wrapper"><img src="../figures/quantization/rabitq-hyperplane.svg" alt="RaBitQ：按坐标相对随机超平面的符号进行编码"></span></label></p>
+<p>训练阶段，RaBitQ 生成随机正交旋转（开启 <code>rabitq_use_fht: true</code> 时改用固定快速 Hadamard 变换，<code>rabitq_pca_dim &gt; 0</code> 时先训练 PCA 投影矩阵），将向量能量均匀分散到各个坐标轴。旋转后的每条向量被编码为 1 比特超平面符号位（<code>ceil(dim / 8)</code> 字节）或 <code>[2, 8]</code> 比特量化网格，并附带紧凑的模长与无偏误差修正标量。构建多比特索引且开启 <code>fast_encode_rabitq: true</code> 时，编码器采用格点初始化加固定轮数 CAQ 坐标微调，并在 HGraph 与 Pyramid 首次 <code>Build</code> 期间利用临时标量 SIMD 加速构图，随后一次性打包位平面。查询时，SIMD 内核通过按位异或 <code>popcount</code> 或字节查找表评估无偏距离估计，再经 <code>use_reorder: true</code> 对候选集精确重排以消除低比特噪声。</p>
+<h2 id="约束与常见问题"><a class="header" href="#约束与常见问题">约束与常见问题</a></h2>
 <ul>
-<li><strong>始终启用重排</strong>，除非你已经验证 1 比特召回在你的数据上可接受。
-<code>use_reorder: true</code> + <code>precise_quantization_type: "fp32"</code> 是稳妥默认。</li>
-<li><strong>先旋转。</strong> 对未归一化数据，设 <code>rabitq_use_fht: true</code>，或在 <code>tq</code> 链路
-中包含 <code>rom</code> / <code>fht</code>。</li>
-<li><strong>精度优先时用 split 模式。</strong> HGraph/IVF/Pyramid <code>x+y</code> split 保留 <code>x</code> bit
-快速过滤路径，再添加 <code>y</code> 个 supplement bits 用于重排；相对纯 1 比特，使用
-更多总 bit 时召回明显更高。</li>
+<li><strong>1 比特模式务必开启重排</strong>：单阶段 1 比特距离方差较大，除非已在目标数据集上确认 1 比特召回达标，否则请始终设置 <code>use_reorder: true</code> 并搭配 <code>"fp16"</code>、<code>"fp32"</code> 或 <a href="rabitq_split.html"><code>x+y</code> 拆分</a>补充位。</li>
+<li><strong>各向异性数据先做旋转去相关</strong>：对单查询延迟敏感的高维向量，建议开启 <code>rabitq_use_fht: true</code>，或结合<a href="quantization_transform.html">量化变换</a>链路（如 <code>"pca, rom, rabitq"</code>）。</li>
+<li><strong>快速编码不影响快照兼容性</strong>：<code>fast_encode_rabitq</code> 与 <code>fast_encode_rabitq_rounds</code> 仅作用于构建期多比特编码，生成的序列化快照在加载时完全兼容。</li>
 </ul>
 <h2 id="相关页面"><a class="header" href="#相关页面">相关页面</a></h2>
 <ul>
-<li><a href="../advanced/quantization_transform.html">量化变换</a></li>
-<li><a href="../indexes/hgraph.html">HGraph 索引</a></li>
-<li><a href="rabitq_split.html">RaBitQ x+y Split</a></li>
 <li><a href="./">量化总览</a></li>
+<li><a href="rabitq_split.html">RaBitQ x+y 拆分存储</a></li>
+<li><a href="quantization_transform.html">量化变换（TQ）</a></li>
+<li><a href="../indexes/hgraph.html">HGraph</a></li>
 </ul>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../quantization/pqfs.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../quantization/sq_uniform.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../quantization/saq.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../quantization/rabitq_split.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -458,11 +697,11 @@ FHT 旋转是固定的（无需学习），因此不增加训练代价；PCA 预
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../quantization/pqfs.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../quantization/sq_uniform.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../quantization/saq.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../quantization/rabitq_split.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

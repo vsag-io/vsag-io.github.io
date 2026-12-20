@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-74594e1f.js";
+            window.path_to_searchindex_js = "../searchindex-3c07eac1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba16e64.js"></script>
+        <script src="../toc-1a5699f5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,74 +524,79 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="index"><a class="header" href="#index">Index</a></h1>
-<p><code>vsag::Index</code>（声明于 <code>vsag/index.h</code>）是本库的核心抽象。每一种具体索引 —— HGraph、IVF、
-BruteForce、SINDI、Pyramid 等 —— 都实现这一接口。你从不直接实例化 <code>Index</code>，而是通过
-<a href="factory_engine.html#createindex"><code>Factory::CreateIndex</code></a> 或
-<a href="factory_engine.html#createindex-1"><code>Engine::CreateIndex</code></a> 获取，并用 <code>IndexPtr</code>
-（<code>std::shared_ptr&lt;Index&gt;</code>）持有它。</p>
+                        <!-- vsag-doc
+tier: 1
+category: api
+status: recommended
+languages: cpp
+-->
+<h1 id="index"><a class="header" href="#index">Index</a></h1>
+<p><code>vsag::Index</code>（声明于 <code>include/vsag/index.h</code>）是所有具体索引（<code>hgraph</code>、<code>ivf</code>、<code>sindi_v2</code>、<code>simq</code>、<code>lazy_hgraph</code>、<code>pyramid</code>、<code>brute_force</code>、<code>warp</code> 及旧版 <code>sindi</code>）共同实现的核心接口。调用方不直接构造 <code>Index</code>，而是通过 <a href="factory_engine.html#createindex"><code>Factory::CreateIndex</code></a>、<a href="factory_engine.html#createindex-1"><code>Engine::CreateIndex</code></a> 或 <a href="#序列化"><code>Index::Load</code></a> 获取实例，并以 <code>IndexPtr</code> 持有：</p>
 <pre><code class="language-cpp">using IndexPtr = std::shared_ptr&lt;Index&gt;;
 </code></pre>
 <h2 id="如何阅读本参考"><a class="header" href="#如何阅读本参考">如何阅读本参考</a></h2>
-<p><code>Index</code> 暴露了许多可选能力。基类为几乎每个方法都提供了<strong>默认实现</strong>：</p>
+<p><code>Index</code> 同时定义了通用必选方法与特定算法才支持的可选能力：</p>
 <ul>
-<li>当具体索引未实现某方法时，大多数方法返回
-<code>tl::unexpected(Error(ErrorType::UNSUPPORTED_INDEX_OPERATION, ...))</code>。</li>
-<li>少数统计访问器则会<strong>抛出 <code>std::runtime_error</code></strong>（下文会明确标注）。若在可能不支持它们的索引上调用，
-请用 <code>try/catch</code> 包裹。</li>
+<li>标注为 <em>（纯虚函数）</em> 的方法由所有具体索引实现。</li>
+<li>大多数可选虚函数在当前索引不支持该操作时返回 <code>tl::unexpected(Error(ErrorType::UNSUPPORTED_INDEX_OPERATION, ...))</code>。</li>
+<li>少数历史统计接口在不支持时<strong>抛出 <code>std::runtime_error</code></strong>（而非返回 <code>tl::expected</code>），已在表格中明确标注；调用前请用 <a href="#checkfeature"><code>CheckFeature</code></a> 探测或以 <code>try</code>/<code>catch</code> 保护。</li>
 </ul>
-<p>由于“不支持”是正常且预期的结果，请用 <a href="#checkfeature"><code>CheckFeature</code></a> 提前探测能力，而不要假设某个方法一定
-可用。标注为 <em>（纯虚函数）</em> 的方法必须由每种索引实现，调用它们总是安全的。</p>
-<p>本页通篇用到的指针/句柄类型：<code>DatasetPtr</code>（<a href="dataset.html">Dataset</a>）、<code>FilterPtr</code>
-（<a href="search.html#filter">Filter</a>）、<code>BitsetPtr</code>（<a href="search.html#bitset">Bitset</a>）、<code>BinarySet</code> /
-<code>ReaderSet</code>（<a href="serialization.html">序列化类型</a>）。</p>
+<p>本页常用句柄类型：<code>DatasetPtr</code>（<a href="dataset.html">Dataset</a>）、<code>FilterPtr</code>（<a href="search.html#filter">Filter</a>）、<code>BitsetPtr</code>（<a href="search.html#bitset">Bitset</a>），以及 <code>BinarySet</code> / <code>ReaderSet</code> / <code>LoadParameters</code>（<a href="serialization.html">序列化类型</a>）。</p>
 <h2 id="枚举与辅助类型"><a class="header" href="#枚举与辅助类型">枚举与辅助类型</a></h2>
 <h3 id="indextype"><a class="header" href="#indextype"><code>IndexType</code></a></h3>
 <pre><code class="language-cpp">enum class IndexType {
-    HGRAPH = 2, IVF = 3, PYRAMID = 4, BRUTEFORCE = 5, SPARSE = 6, SINDI = 7,
-    WARP = 8, LAZY_HGRAPH = 9, SIMQ = 10
+    // 序号 0 和 1 曾分配给已移除的 HNSW 与 DiskANN，保留不复用。
+    HGRAPH = 2,
+    IVF = 3,
+    PYRAMID = 4,
+    BRUTEFORCE = 5,
+    SPARSE = 6,
+    SINDI = 7,
+    WARP = 8,
+    LAZY_HGRAPH = 9,
+    SIMQ = 10,
+    SINDI_V2 = 11
 };
 </code></pre>
 <p>由 <a href="#getindextype"><code>GetIndexType</code></a> 返回。</p>
 <h3 id="removemode"><a class="header" href="#removemode"><code>RemoveMode</code></a></h3>
 <pre><code class="language-cpp">enum class RemoveMode {
-    MARK_REMOVE = 0,   // 标记删除；不收缩/不修复 —— 快
-    FORCE_REMOVE = 1,  // 物理删除并修复图 —— 重
+    MARK_REMOVE = 0,   // 仅标记墓碑，不收缩或重连图结构（轻量快速）
+    FORCE_REMOVE = 1,  // 物理回收槽位并修复图邻居连接（开销较高）
 };
 </code></pre>
-<p>传入 <a href="#remove"><code>Remove</code></a>。</p>
+<p>传给 <a href="#remove"><code>Remove</code></a>。</p>
 <h3 id="mergeunit-与-idmapfunction"><a class="header" href="#mergeunit-与-idmapfunction">MergeUnit 与 IdMapFunction</a></h3>
 <pre><code class="language-cpp">using IdMapFunction = std::function&lt;std::tuple&lt;bool, int64_t&gt;(int64_t)&gt;;
 
 struct MergeUnit {
-    IndexPtr index = nullptr;         // 要合并进来的源子索引
-    IdMapFunction id_map_func = nullptr;  // 逐 id 的过滤 + 重映射
+    IndexPtr index = nullptr;             // 待合并的源子索引
+    IdMapFunction id_map_func = nullptr;  // 逐源 ID 的保留过滤与目标 ID 重映射
 };
 </code></pre>
-<p>对每个源 id，<code>id_map_func</code> 返回 <code>{keep, new_id}</code>：<code>keep == true</code> 表示将该向量以目标 id <code>new_id</code> 纳入。
-由 <a href="#merge"><code>Merge</code></a> 使用。</p>
+<p>对每个源 ID，<code>id_map_func</code> 返回 <code>{keep, target_id}</code>；当 <code>keep</code> 为 <code>true</code> 时，该向量以 <code>target_id</code> 合入目标索引。供 <a href="#merge"><code>Merge</code></a> 使用。</p>
 <h3 id="checkpoint"><a class="header" href="#checkpoint"><code>Checkpoint</code></a></h3>
 <pre><code class="language-cpp">struct Index::Checkpoint {
-    BinarySet data;       // 中间状态
-    bool finish = false;  // 构建完成后为 true
+    BinarySet data;       // 序列化的中间构建状态
+    bool finish = false;  // 分阶段构建完成后置为 true
 };
 </code></pre>
-<p>由 <a href="#continuebuild"><code>ContinueBuild</code></a> 返回，用于驱动增量构建。</p>
+<p>由 <a href="#continuebuild"><code>ContinueBuild</code></a> 返回。</p>
 <h3 id="数据选择标志"><a class="header" href="#数据选择标志">数据选择标志</a></h3>
-<p>用于 <a href="#getdatabyidswithflag"><code>GetDataByIdsWithFlag</code></a> 的位标志，可通过按位或组合：</p>
+<p>传给 <a href="#getdatabyidswithflag"><code>GetDataByIdsWithFlag</code></a> 的按位或组合标志：</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>宏</th><th>值</th><th>选取</th></tr>
+<tr><th>宏</th><th>值</th><th>选择读取的字段</th></tr>
 </thead>
 <tbody>
-<tr><td><code>DATA_FLAG_FLOAT32_VECTOR</code></td><td><code>0x01</code></td><td>float32 向量</td></tr>
-<tr><td><code>DATA_FLAG_INT8_VECTOR</code></td><td><code>0x02</code></td><td>int8 向量</td></tr>
-<tr><td><code>DATA_FLAG_SPARSE_VECTOR</code></td><td><code>0x04</code></td><td>稀疏向量</td></tr>
-<tr><td><code>DATA_FLAG_EXTRA_INFO</code></td><td><code>0x10</code></td><td>extra info 数据块</td></tr>
-<tr><td><code>DATA_FLAG_ATTRIBUTE</code></td><td><code>0x20</code></td><td>属性</td></tr>
-<tr><td><code>DATA_FLAG_ID</code></td><td><code>0x40</code></td><td>id</td></tr>
-<tr><td><code>DATA_FLAG_PATH</code></td><td><code>0x80</code></td><td>Pyramid 通过 <code>store_paths</code> 保留的路径</td></tr>
+<tr><td><code>DATA_FLAG_FLOAT32_VECTOR</code></td><td><code>0x01</code></td><td><code>float32</code> 向量</td></tr>
+<tr><td><code>DATA_FLAG_INT8_VECTOR</code></td><td><code>0x02</code></td><td><code>int8</code> 向量</td></tr>
+<tr><td><code>DATA_FLAG_SPARSE_VECTOR</code></td><td><code>0x04</code></td><td>稀疏向量（<code>SparseVector</code>）</td></tr>
+<tr><td><code>DATA_FLAG_EXTRA_INFO</code></td><td><code>0x10</code></td><td>附加信息（extra info）字节块</td></tr>
+<tr><td><code>DATA_FLAG_ATTRIBUTE</code></td><td><code>0x20</code></td><td>结构化属性（<code>AttributeSet</code>）</td></tr>
+<tr><td><code>DATA_FLAG_ID</code></td><td><code>0x40</code></td><td>元素 ID</td></tr>
+<tr><td><code>DATA_FLAG_PATH</code></td><td><code>0x80</code></td><td>Pyramid 开启 <code>store_paths: true</code> 时保留的层级路径</td></tr>
 </tbody>
 </table>
 </div>
@@ -380,8 +605,24 @@ struct MergeUnit {
 using SizeType = uint64_t;
 using WriteFuncType = std::function&lt;void(OffsetType, SizeType, const void*)&gt;;
 </code></pre>
-<p>用于流式 <a href="#serialize"><code>Serialize</code></a> 的落盘回调。每次调用要求你把 <code>SizeType</code> 字节（位于给定源指针处）持久化
-到输出中逻辑偏移 <code>OffsetType</code> 的位置。</p>
+<p>用于 <a href="#serialize"><code>Serialize(WriteFuncType)</code></a> 的写入回调：每次调用将源指针处的 <code>SizeType</code> 个字节写至输出的逻辑偏移 <code>OffsetType</code>。</p>
+<h3 id="streamingblocklayout-与-streamingindexmetadata"><a class="header" href="#streamingblocklayout-与-streamingindexmetadata"><code>StreamingBlockLayout</code> 与 <code>StreamingIndexMetadata</code></a></h3>
+<pre><code class="language-cpp">struct StreamingBlockLayout {
+    std::string name;
+    uint32_t tag{0};
+    uint32_t version{0};
+    bool critical{false};
+    uint64_t header_offset{0};
+    uint64_t payload_offset{0};
+    uint64_t payload_size{0};
+};
+
+struct StreamingIndexMetadata {
+    std::string metadata_json;
+    std::vector&lt;StreamingBlockLayout&gt; blocks;
+};
+</code></pre>
+<p>由 <a href="#序列化"><code>Index::GetStreamingMetadata</code></a> 返回，用于在不加载底层向量和图块的前提下检查流式快照文件的元数据与块布局。</p>
 <h2 id="构建与训练"><a class="header" href="#构建与训练">构建与训练</a></h2>
 <div class="table-wrapper">
 <table>
@@ -389,15 +630,19 @@ using WriteFuncType = std::function&lt;void(OffsetType, SizeType, const void*)&g
 <tr><th>方法</th><th>签名</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>Build</code></td><td><code>tl::expected&lt;std::vector&lt;int64_t&gt;, Error&gt; Build(const DatasetPtr&amp; base)</code></td><td><em>（纯虚函数）</em> 从全部向量构建索引。返回插入失败的 id。</td></tr>
-<tr><td><code>Train</code></td><td><code>tl::expected&lt;void, Error&gt; Train(const DatasetPtr&amp; data)</code></td><td>训练索引（如 IVF 聚类中心、量化器）而不插入数据。</td></tr>
-<tr><td><code>Tune</code></td><td><code>tl::expected&lt;bool, Error&gt; Tune(const std::string&amp; parameters, bool disable_future_tuning = false)</code></td><td>应用运行期调优。见 <a href="../advanced/optimizer.html">优化器</a>。</td></tr>
-<tr><td><a id="continuebuild"></a><code>ContinueBuild</code></td><td><code>tl::expected&lt;Checkpoint, Error&gt; ContinueBuild(const DatasetPtr&amp; base, const BinarySet&amp; binary_set)</code></td><td>为无法增量插入的索引提供动态性；用返回的 <a href="#checkpoint"><code>Checkpoint</code></a> 驱动。</td></tr>
-<tr><td><code>Add</code></td><td><code>tl::expected&lt;std::vector&lt;int64_t&gt;, Error&gt; Add(const DatasetPtr&amp; base)</code></td><td>向已构建的索引插入新向量。返回插入失败的 id。</td></tr>
+<tr><td><code>Build</code></td><td><code>tl::expected&lt;std::vector&lt;int64_t&gt;, Error&gt; Build(const DatasetPtr&amp; base)</code></td><td><em>（纯虚函数）</em> 用全量基础向量构建索引，返回插入失败的 ID 列表。</td></tr>
+<tr><td><code>Train</code></td><td><code>tl::expected&lt;void, Error&gt; Train(const DatasetPtr&amp; data)</code></td><td>使用样本训练聚类中心或量化码本，不写入向量数据。</td></tr>
+<tr><td><code>Add</code></td><td><code>tl::expected&lt;std::vector&lt;int64_t&gt;, Error&gt; Add(const DatasetPtr&amp; base)</code></td><td>向空索引或已构建索引增量插入新向量，返回插入失败的 ID。</td></tr>
+<tr><td><code>Tune</code></td><td><code>tl::expected&lt;bool, Error&gt; Tune(const std::string&amp; parameters, bool disable_future_tuning = false)</code></td><td>应用在线调优参数；传 <code>true</code> 可禁止后续再次调优。见<a href="../tuning/diagnostics.html#在线调优">在线调优</a>。</td></tr>
+<tr><td><a id="continuebuild"></a><code>ContinueBuild</code></td><td><code>tl::expected&lt;Checkpoint, Error&gt; ContinueBuild(const DatasetPtr&amp; base, const BinarySet&amp; binary_set)</code></td><td>传入上一轮 <a href="#checkpoint"><code>Checkpoint</code></a> 的 <code>BinarySet</code> 推进分阶段构建。</td></tr>
+<tr><td><code>RebuildIVFBucketGraphs</code></td><td><code>tl::expected&lt;void, Error&gt; RebuildIVFBucketGraphs()</code></td><td>在配置了 <code>graph_build_threshold &gt; 0</code> 的 IVF 索引执行 <code>Add</code> 后显式重建桶内子图。</td></tr>
 </tbody>
 </table>
 </div>
-<p>见 <a href="../advanced/build_and_train.html">索引构建与训练</a> 与 <code>examples/cpp/311_feature_train.cpp</code>。</p>
+<ul>
+<li><code>RebuildIVFBucketGraphs</code> 需要独占索引访问权限，不得与 <code>Add</code>、<code>Remove</code>、<code>Build</code> 或 <code>Serialize</code> 并发执行。</li>
+<li>详见<a href="../scenarios/index_lifecycle.html#构建与训练">索引生命周期与增量更新</a>及 <code>examples/cpp/311_feature_train.cpp</code>。</li>
+</ul>
 <h2 id="更新与删除"><a class="header" href="#更新与删除">更新与删除</a></h2>
 <div class="table-wrapper">
 <table>
@@ -405,88 +650,116 @@ using WriteFuncType = std::function&lt;void(OffsetType, SizeType, const void*)&g
 <tr><th>方法</th><th>签名</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><a id="remove"></a><code>Remove</code></td><td><code>tl::expected&lt;uint32_t, Error&gt; Remove(const std::vector&lt;int64_t&gt;&amp; ids, RemoveMode mode = RemoveMode::MARK_REMOVE)</code></td><td>删除多个 id；返回被删除的数量。</td></tr>
-<tr><td><code>Remove</code></td><td><code>tl::expected&lt;uint32_t, Error&gt; Remove(int64_t id, RemoveMode mode = RemoveMode::MARK_REMOVE)</code></td><td>单 id 便捷重载。</td></tr>
-<tr><td><code>UpdateId</code></td><td><code>tl::expected&lt;bool, Error&gt; UpdateId(int64_t old_id, int64_t new_id)</code></td><td>为一个基础点重新打标签。</td></tr>
-<tr><td><code>UpdateVector</code></td><td><code>tl::expected&lt;bool, Error&gt; UpdateVector(int64_t id, const DatasetPtr&amp; new_base, bool force_update = false)</code></td><td>替换 <code>id</code> 对应的向量。<code>force_update = false</code> 会执行连通性检查。</td></tr>
-<tr><td><code>UpdateExtraInfo</code></td><td><code>tl::expected&lt;bool, Error&gt; UpdateExtraInfo(const DatasetPtr&amp; new_base)</code></td><td>更新存储的 extra-info 数据块。</td></tr>
-<tr><td><code>UpdateAttribute</code></td><td><code>tl::expected&lt;void, Error&gt; UpdateAttribute(int64_t id, const AttributeSet&amp; new_attrs)</code></td><td>替换 <code>id</code> 的属性。</td></tr>
-<tr><td><code>UpdateAttribute</code></td><td><code>tl::expected&lt;void, Error&gt; UpdateAttribute(int64_t id, const AttributeSet&amp; new_attrs, const AttributeSet&amp; origin_attrs)</code></td><td>同上，但提供旧属性以便更快地原地更新。</td></tr>
+<tr><td><a id="remove"></a><code>Remove</code></td><td><code>tl::expected&lt;uint32_t, Error&gt; Remove(const std::vector&lt;int64_t&gt;&amp; ids, RemoveMode mode = RemoveMode::MARK_REMOVE)</code></td><td>批量删除指定 ID，返回实际成功删除的元素数量。</td></tr>
+<tr><td><code>Remove</code></td><td><code>tl::expected&lt;uint32_t, Error&gt; Remove(int64_t id, RemoveMode mode = RemoveMode::MARK_REMOVE)</code></td><td>删除单个 ID 的便捷重载。</td></tr>
+<tr><td><code>UpdateId</code></td><td><code>tl::expected&lt;bool, Error&gt; UpdateId(int64_t old_id, int64_t new_id)</code></td><td>原地将已有向量的标签从 <code>old_id</code> 修改为 <code>new_id</code>。</td></tr>
+<tr><td><code>UpdateVector</code></td><td><code>tl::expected&lt;bool, Error&gt; UpdateVector(int64_t id, const DatasetPtr&amp; new_base, bool force_update = false)</code></td><td>更新 <code>id</code> 对应的向量；<code>force_update = false</code> 时会检查图连通性。</td></tr>
+<tr><td><code>UpdateExtraInfo</code></td><td><code>tl::expected&lt;bool, Error&gt; UpdateExtraInfo(const DatasetPtr&amp; new_base)</code></td><td>按 <code>new_base</code> 中的 ID 原地替换对应的 extra-info 字节块。</td></tr>
+<tr><td><code>UpdateAttribute</code></td><td><code>tl::expected&lt;void, Error&gt; UpdateAttribute(int64_t id, const AttributeSet&amp; new_attrs)</code></td><td>替换 <code>id</code> 绑定的属性集合。</td></tr>
+<tr><td><code>UpdateAttribute</code></td><td><code>tl::expected&lt;void, Error&gt; UpdateAttribute(int64_t id, const AttributeSet&amp; new_attrs, const AttributeSet&amp; origin_attrs)</code></td><td>同时传入旧属性 <code>origin_attrs</code>，加速属性倒排索引的原地更新。</td></tr>
 </tbody>
 </table>
 </div>
-<p>见 <code>examples/cpp/303_feature_remove.cpp</code>。</p>
+<p>详见<a href="../scenarios/index_lifecycle.html#增量更新与删除">增量更新与删除</a>、<code>examples/cpp/303_feature_remove.cpp</code> 与 <code>examples/cpp/305_feature_update.cpp</code>。</p>
 <h2 id="搜索"><a class="header" href="#搜索">搜索</a></h2>
-<p>推荐的入口是 <a href="#searchwithrequest"><code>SearchWithRequest</code></a>，它接收单个
-<a href="search.html#searchrequest"><code>SearchRequest</code></a>，其中携带查询、模式、top-k / 半径以及各类过滤器。较旧的
-逐参数 <code>KnnSearch</code> / <code>RangeSearch</code> 重载为兼容性保留。</p>
-<p>每次搜索都返回一个 <code>DatasetPtr</code>：单查询 KNN 的 <code>num_elements == 1</code>；HGraph 和 IVF 还支持批量 KNN，
-返回按行主序排列的 <code>num_elements x dim</code> 矩阵。HGraph 的不足项以 <code>id == -1</code> 和无穷距离填充。对范围
-搜索，结果长度即命中数。如何读取结果见 <a href="dataset.html">Dataset</a>。</p>
+<p>新代码推荐优先调用 <a href="#searchwithrequest"><code>SearchWithRequest</code></a>，通过单个 <a href="search.html#searchrequest"><code>SearchRequest</code></a> 统一承载查询负载、KNN/范围参数、属性/回调/位图过滤、自定义距离回调与迭代上下文。针对固定查询的多页持续拉取场景，可使用 <code>OpenSearchSession</code>。</p>
+<p>所有搜索方法均返回 <code>DatasetPtr</code>：</p>
+<ul>
+<li>单查询 KNN：<code>GetNumElements() == 1</code>，<code>GetDim()</code> 为实际返回的近邻数。</li>
+<li>HGraph 与 IVF 批量 KNN：返回按行主序排列的 <code>GetNumElements() x GetDim()</code> 矩阵（HGraph 对不足槽位填充 <code>id == -1</code> 与 <code>+infinity</code> 距离，并在批量模式下拒绝外部标签 <code>-1</code>）。</li>
+<li>范围搜索：<code>GetNumElements() == 1</code>，<code>GetDim()</code> 为命中结果数。</li>
+</ul>
 <h3 id="searchwithrequest"><a class="header" href="#searchwithrequest"><code>SearchWithRequest</code></a></h3>
-<pre><code class="language-cpp">[[nodiscard]] tl::expected&lt;DatasetPtr, Error&gt;
+<pre><code class="language-cpp">[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
 SearchWithRequest(const SearchRequest&amp; request) const;
 </code></pre>
-<p>由 <a href="search.html#searchrequest"><code>SearchRequest</code></a> 驱动的统一 KNN 或范围搜索。这是新代码首选的 API；它通过
-一个结构体即可支持属性过滤、回调过滤、bitset 过滤、逐次搜索 allocator 以及迭代式搜索。</p>
+<p>执行由 <a href="search.html#searchrequest"><code>SearchRequest</code></a> 配置的统一 KNN 或范围搜索。</p>
+<h3 id="opensearchsession"><a class="header" href="#opensearchsession"><code>OpenSearchSession</code></a></h3>
+<pre><code class="language-cpp">[[nodiscard]] tl::expected&lt;std::unique_ptr&lt;SearchSession&gt;, Error&gt;
+OpenSearchSession(const DatasetPtr&amp; query, Allocator* allocator = nullptr) const;
+
+[[nodiscard]] tl::expected&lt;std::unique_ptr&lt;SearchSession&gt;, Error&gt;
+OpenSearchSession(const DatasetPtr&amp; query,
+                  int64_t k_per_call,
+                  const std::string&amp; parameters,
+                  const FilterPtr&amp; filter = nullptr,
+                  Allocator* allocator = nullptr) const;
+</code></pre>
+<p>创建独占状态的 <a href="search.html#searchsession"><code>SearchSession</code></a> 会话以按批次持续拉取候选结果（目前 <code>hgraph</code> 支持，可通过 <code>SUPPORT_CONTINUE_SEARCH_SESSION</code> 探测）。会话打开期间不得修改底层索引，且自定义 <code>allocator</code> 的生命周期必须覆盖整个会话。见<a href="../scenarios/query_modes.html#迭代式搜索">迭代式搜索</a>与 <code>examples/cpp/332_feature_search_session.cpp</code>。</p>
 <h3 id="knnsearch-重载"><a class="header" href="#knnsearch-重载">KnnSearch 重载</a></h3>
-<pre><code class="language-cpp">// (1) bitset 预过滤 —— 纯虚函数
-tl::expected&lt;DatasetPtr, Error&gt;
-KnnSearch(const DatasetPtr&amp; query, int64_t k, const std::string&amp; parameters,
-          BitsetPtr invalid = nullptr) const;
+<pre><code class="language-cpp">// (1) Bitset 预过滤 —— 纯虚函数
+[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
+KnnSearch(const DatasetPtr&amp; query,
+          int64_t k,
+          const std::string&amp; parameters,
+          BitsetPtr invalid = nullptr) const = 0;
 
 // (2) 回调预过滤 —— 纯虚函数
-tl::expected&lt;DatasetPtr, Error&gt;
-KnnSearch(const DatasetPtr&amp; query, int64_t k, const std::string&amp; parameters,
-          const std::function&lt;bool(int64_t)&gt;&amp; filter) const;
+[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
+KnnSearch(const DatasetPtr&amp; query,
+          int64_t k,
+          const std::string&amp; parameters,
+          const std::function&lt;bool(int64_t)&gt;&amp; filter) const = 0;
 
 // (3) Filter 对象
-tl::expected&lt;DatasetPtr, Error&gt;
-KnnSearch(const DatasetPtr&amp; query, int64_t k, const std::string&amp; parameters,
+[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
+KnnSearch(const DatasetPtr&amp; query,
+          int64_t k,
+          const std::string&amp; parameters,
           const FilterPtr&amp; filter) const;
 
 // (4) Filter + 迭代上下文
-tl::expected&lt;DatasetPtr, Error&gt;
-KnnSearch(const DatasetPtr&amp; query, int64_t k, const std::string&amp; parameters,
-          const FilterPtr&amp; filter, IteratorContext*&amp; iter_ctx, bool is_last_search) const;
+[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
+KnnSearch(const DatasetPtr&amp; query,
+          int64_t k,
+          const std::string&amp; parameters,
+          const FilterPtr&amp; filter,
+          IteratorContext*&amp; iter_ctx,
+          bool is_last_search) const;
 
-// (5) SearchParam —— [[deprecated]]，请改用 SearchWithRequest
-tl::expected&lt;DatasetPtr, Error&gt;
+// (5) SearchParam —— [[deprecated("use SearchWithrequest instead")]]
+[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
 KnnSearch(const DatasetPtr&amp; query, int64_t k, SearchParam&amp; search_param) const;
 </code></pre>
-<p>关于 filter 参数的说明：</p>
+<p>过滤参数极性约定：</p>
 <ul>
-<li>在重载 (1)/(2) 中，谓词/bitset 标记的是被<strong>过滤掉</strong>的向量。对 <code>bitset</code>，<code>Test(id) == true</code> 表示该 id
-被排除；对 <code>std::function</code> 谓词，返回 <code>true</code> 表示该 id 被排除。</li>
-<li>重载 (3)/(4) 接收 <a href="search.html#filter"><code>Filter</code></a> 对象，其 <code>CheckValid(id)</code> 采用相反约定
-（<code>true</code> 表示<em>保留</em>）。完整语义见 <a href="../advanced/filtered_search.html">带过滤的搜索</a> 与
-<code>examples/cpp/301_feature_filter.cpp</code>。</li>
-<li>重载 (4) 支撑<a href="../advanced/iterator_search.html">迭代式搜索</a>；跨调用传入同一个 <code>iter_ctx</code>，并在最后一次
-调用时设置 <code>is_last_search</code>。</li>
+<li>在重载 <code>(1)</code> 与 <code>(2)</code> 中，<code>true</code> 表示<strong>过滤排除</strong>：<code>invalid-&gt;Test(id) == true</code> 或 <code>filter(id) == true</code> 会将该 ID 剔除。</li>
+<li>在重载 <code>(3)</code> 与 <code>(4)</code> 中，<a href="search.html#filter"><code>Filter::CheckValid(id)</code></a> 采用相反极性（<code>true</code> 表示<strong>保留</strong>）。详见<a href="../advanced/filtered_search.html">过滤与混合搜索</a>与 <code>examples/cpp/301_feature_filter.cpp</code>。</li>
+<li>重载 <code>(4)</code> 通过复用 <a href="search.html#iteratorcontext"><code>IteratorContext</code></a> 支持分页检索，最后一次调用时需传入 <code>is_last_search = true</code> 以释放上下文。</li>
 </ul>
 <h3 id="rangesearch-重载"><a class="header" href="#rangesearch-重载"><code>RangeSearch</code> 重载</a></h3>
-<pre><code class="language-cpp">// (1) 普通 —— 纯虚函数
-tl::expected&lt;DatasetPtr, Error&gt;
-RangeSearch(const DatasetPtr&amp; query, float radius, const std::string&amp; parameters,
-            int64_t limited_size = -1) const;
+<pre><code class="language-cpp">// (1) 无过滤 —— 纯虚函数
+[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
+RangeSearch(const DatasetPtr&amp; query,
+            float radius,
+            const std::string&amp; parameters,
+            int64_t limited_size = -1) const = 0;
 
-// (2) bitset 预过滤 —— 纯虚函数
-tl::expected&lt;DatasetPtr, Error&gt;
-RangeSearch(const DatasetPtr&amp; query, float radius, const std::string&amp; parameters,
-            BitsetPtr invalid, int64_t limited_size = -1) const;
+// (2) Bitset 预过滤 —— 纯虚函数
+[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
+RangeSearch(const DatasetPtr&amp; query,
+            float radius,
+            const std::string&amp; parameters,
+            BitsetPtr invalid,
+            int64_t limited_size = -1) const = 0;
 
 // (3) 回调预过滤 —— 纯虚函数
-tl::expected&lt;DatasetPtr, Error&gt;
-RangeSearch(const DatasetPtr&amp; query, float radius, const std::string&amp; parameters,
-            const std::function&lt;bool(int64_t)&gt;&amp; filter, int64_t limited_size = -1) const;
+[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
+RangeSearch(const DatasetPtr&amp; query,
+            float radius,
+            const std::string&amp; parameters,
+            const std::function&lt;bool(int64_t)&gt;&amp; filter,
+            int64_t limited_size = -1) const = 0;
 
 // (4) Filter 对象
-tl::expected&lt;DatasetPtr, Error&gt;
-RangeSearch(const DatasetPtr&amp; query, float radius, const std::string&amp; parameters,
-            const FilterPtr&amp; filter, int64_t limited_size = -1) const;
+[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
+RangeSearch(const DatasetPtr&amp; query,
+            float radius,
+            const std::string&amp; parameters,
+            const FilterPtr&amp; filter,
+            int64_t limited_size = -1) const;
 </code></pre>
-<p><code>radius</code> 限定距离上界；<code>limited_size</code> 限制结果数量（<code>&lt; 0</code> 表示不限，<code>0</code> 为错误）。见
-<a href="../advanced/range_search.html">范围搜索</a> 与 <code>examples/cpp/302_feature_range_search.cpp</code>。</p>
+<p>返回距离不超过 <code>radius</code> 的所有近邻。<code>limited_size &lt; 0</code> 表示不限制返回数量，<code>limited_size &gt;= 1</code> 限制最大返回条数，<code>limited_size == 0</code> 返回错误。过滤极性与 <code>KnnSearch</code> 相同。见<a href="../scenarios/query_modes.html#范围搜索">范围搜索</a>与 <code>examples/cpp/302_feature_range_search.cpp</code>。</p>
 <h2 id="按-id-计算距离"><a class="header" href="#按-id-计算距离">按 id 计算距离</a></h2>
 <div class="table-wrapper">
 <table>
@@ -494,37 +767,35 @@ RangeSearch(const DatasetPtr&amp; query, float radius, const std::string&amp; pa
 <tr><th>方法</th><th>签名</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>CalcDistanceById</code></td><td><code>tl::expected&lt;float, Error&gt; CalcDistanceById(const float* vector, int64_t id, bool calculate_precise_distance = true) const</code></td><td>稠密查询到已存向量 <code>id</code> 的距离。<code>id</code> 不存在或已删除时返回 <code>INVALID_ARGUMENT</code> 错误（不再返回 <code>-1</code>）。</td></tr>
-<tr><td><code>CalcDistanceById</code></td><td><code>tl::expected&lt;float, Error&gt; CalcDistanceById(const DatasetPtr&amp; vector, int64_t id, bool calculate_precise_distance = true) const</code></td><td>同上，接收 <code>DatasetPtr</code>（适用于 SINDI 等稀疏索引）。<code>id</code> 不存在或已删除时同样返回 <code>INVALID_ARGUMENT</code>。</td></tr>
-<tr><td><code>CalcDistancesById</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; CalcDistancesById(const float* query, const int64_t* ids, int64_t count, bool calculate_precise_distance = true, int64_t topk = -1) const</code></td><td>规范的批量版本；<code>topk &gt; 0</code> 时返回按距离升序排列的最小距离及对应 ID，缺失 ID 排在最后。缺失 ID 的距离为 <code>NaN</code>，且 <code>GetValids()[i] == false</code>。</td></tr>
-<tr><td><code>CalcDistancesById</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; CalcDistancesById(const DatasetPtr&amp; query, const int64_t* ids, int64_t count, bool calculate_precise_distance = true, int64_t topk = -1) const</code></td><td>规范的 <code>DatasetPtr</code> 查询批量版本。<code>query-&gt;GetNumElements() &gt; 1</code> 时索引需声明 <code>SUPPORT_BATCH_CALC_DISTANCE_BY_ID</code>；<code>ids</code> 包含 <code>NumElements * count</code> 个 row-major 条目。<code>topk &gt; 0</code> 时每个 query 返回 <code>min(topk, count)</code> 个排序距离及对应 ID。缺失 ID 的距离为 <code>NaN</code>，且 <code>GetValids()[i] == false</code>。</td></tr>
-<tr><td><code>CalDistanceById</code></td><td>与 <code>CalcDistancesById</code> 相同的签名</td><td>已弃用的公共转发别名，调用正式虚函数 <code>CalcDistancesById</code>；新实现应覆盖正式名称。参见<a href="../advanced/calc_distance_by_id.html">实现迁移说明</a>。</td></tr>
+<tr><td><code>CalcDistanceById</code></td><td><code>tl::expected&lt;float, Error&gt; CalcDistanceById(const float* vector, int64_t id, bool calculate_precise_distance = true) const</code></td><td>计算连续 <code>float32</code> 查询向量到 <code>id</code> 的距离；<code>id</code> 不存在或已删除时返回 <code>INVALID_ARGUMENT</code>。</td></tr>
+<tr><td><code>CalcDistanceById</code></td><td><code>tl::expected&lt;float, Error&gt; CalcDistanceById(const DatasetPtr&amp; vector, int64_t id, bool calculate_precise_distance = true) const</code></td><td>单查询通用重载，支持稠密 <code>Float32Vectors</code>、稀疏 <code>SparseVectors</code> 及 <code>MultiVectors</code>（<code>WARP</code>/<code>SIMQ</code>）。</td></tr>
+<tr><td><code>CalcDistancesById</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; CalcDistancesById(const float* query, const int64_t* ids, int64_t count, bool calculate_precise_distance = true, int64_t topk = -1) const</code></td><td>单条稠密 <code>float32</code> 查询对 <code>count</code> 个目标 ID 的批量算距，可选 <code>topk</code> 排序截断。</td></tr>
+<tr><td><code>CalcDistancesById</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; CalcDistancesById(const DatasetPtr&amp; query, const int64_t* ids, int64_t count, bool calculate_precise_distance = true, int64_t topk = -1) const</code></td><td>基于 <code>DatasetPtr</code> 的单查询或多查询批量算距（多查询需支持 <code>SUPPORT_BATCH_CALC_DISTANCE_BY_ID</code>）。</td></tr>
+<tr><td><code>CalDistanceById</code></td><td>与 <code>CalcDistancesById</code> 签名一致（<code>[[deprecated]]</code>）</td><td>已废弃的兼容转发别名，内部直接转发至 <code>CalcDistancesById</code>。见<a href="../scenarios/query_modes.html#c-implementation-migration">实现迁移说明</a>。</td></tr>
 </tbody>
 </table>
 </div>
-<p><code>calculate_precise_distance = true</code> 时可能会加载全精度向量（可能来自磁盘）而非量化编码。见
-<a href="../advanced/calc_distance_by_id.html">按 ID 计算距离</a> 与
-<code>examples/cpp/306_feature_calculate_distance_by_id.cpp</code>。</p>
-<p>批量结果在返回的 <code>Dataset</code> 上带有逐项有效性标记：通过 <code>Dataset::Valids(const bool*)</code> 写入，
-通过 <code>const bool* Dataset::GetValids() const</code> 读取。标记为 <code>false</code> 表示该 ID 在查询时不存在或已删除，
-其距离为 <code>NaN</code>（<code>std::numeric_limits&lt;float&gt;::quiet_NaN()</code>）。标记数量与
-<code>GetDistances()</code> 的条目数一致：<code>topk == -1</code> 时每个请求的 ID 一个标记，顺序与输入 ID 一致
-（多查询为 row-major）；<code>topk &gt; 0</code> 时每个 query 行 <code>min(topk, count)</code> 个标记，与输出顺序对齐。
-批量结果总是填充 <code>NumElements()</code>/<code>Dim()</code>，因此标记数量始终为 <code>NumElements() * Dim()</code>。
-调用方必须使用该标记而不是距离值来判断 ID 是否缺失。</p>
+<p>批量算距说明：</p>
+<ul>
+<li><code>calculate_precise_distance = true</code> 会优先读取高精度向量（磁盘模式下可能触发 I/O）；设为 <code>false</code> 允许使用量化编码快速近似算距。</li>
+<li><code>topk == -1</code>（默认）时，<code>GetDim() == count</code>，按输入 ID 顺序返回全部距离且不返回 ID 数组；<code>topk &gt; 0</code> 时，<code>GetDim() == min(topk, count)</code>，每行按距离升序返回前 <code>topk</code> 个距离与对应 <code>GetIds()</code>（缺失 ID 排在末尾）。</li>
+<li>缺失或已删除 ID 的距离值为 quiet <code>NaN</code>，且 <code>GetValids()[i] == false</code>（掩码长度为 <code>GetNumElements() * GetDim()</code>，<code>count == 0</code> 时为 <code>nullptr</code>）。请始终通过 <code>GetValids()</code> 判断 ID 有效性。</li>
+<li>见<a href="../scenarios/query_modes.html#按-id-计算距离">按 ID 计算距离</a>与 <code>examples/cpp/306_feature_calculate_distance_by_id.cpp</code>。</li>
+</ul>
 <h2 id="共轭图增强"><a class="header" href="#共轭图增强">共轭图增强</a></h2>
+<p>配合 <code>use_conjugate_graph: true</code> 使用的 Tier 3 <code>[Experimental]</code> 接口：</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>方法</th><th>签名</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>Pretrain</code></td><td><code>tl::expected&lt;uint32_t, Error&gt; Pretrain(const std::vector&lt;int64_t&gt;&amp; base_tag_ids, uint32_t k, const std::string&amp; parameters)</code></td><td>通过检索生成的查询来增强选定的基础向量。返回成功插入数。</td></tr>
-<tr><td><code>Feedback</code></td><td><code>tl::expected&lt;uint32_t, Error&gt; Feedback(const DatasetPtr&amp; query, int64_t k, const std::string&amp; parameters, int64_t global_optimum_tag_id = INT64_MAX)</code></td><td>把已知最优解反馈到共轭图中。</td></tr>
+<tr><td><code>Pretrain</code></td><td><code>tl::expected&lt;uint32_t, Error&gt; Pretrain(const std::vector&lt;int64_t&gt;&amp; base_tag_ids, uint32_t k, const std::string&amp; parameters)</code></td><td><code>[Experimental]</code> 对指定基础向量生成扰动查询并写入共轭边，返回成功插入边数。</td></tr>
+<tr><td><code>Feedback</code></td><td><code>tl::expected&lt;uint32_t, Error&gt; Feedback(const DatasetPtr&amp; query, int64_t k, const std::string&amp; parameters, int64_t global_optimum_tag_id = INT64_MAX)</code></td><td><code>[Experimental]</code> 将真实最近邻反馈写入共轭图，返回成功插入边数。</td></tr>
 </tbody>
 </table>
 </div>
-<p>见 <a href="../advanced/enhance_graph.html">图索引增强</a>。</p>
+<p>见<a href="../indexes/enhance_graph.html">图索引增强（实验性）</a>。</p>
 <h2 id="数据获取"><a class="header" href="#数据获取">数据获取</a></h2>
 <div class="table-wrapper">
 <table>
@@ -532,17 +803,17 @@ RangeSearch(const DatasetPtr&amp; query, float radius, const std::string&amp; pa
 <tr><th>方法</th><th>签名</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>GetMinAndMaxId</code></td><td><code>tl::expected&lt;std::pair&lt;int64_t, int64_t&gt;, Error&gt; GetMinAndMaxId() const</code></td><td>索引中最小与最大的 id。</td></tr>
-<tr><td><code>GetExtraInfoByIds</code></td><td><code>tl::expected&lt;void, Error&gt; GetExtraInfoByIds(const int64_t* ids, int64_t count, char* extra_infos) const</code></td><td>把 <code>ids</code> 的 extra-info 数据块拷贝到调用方提供的缓冲区。</td></tr>
-<tr><td><code>GetRawVectorByIds</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; GetRawVectorByIds(const int64_t* ids, int64_t count, Allocator* specified_allocator = nullptr) const</code></td><td>返回已存向量。其值<em>接近</em>原始值，但不保证逐位一致（量化/精度）。</td></tr>
-<tr><td><code>GetDataByIds</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; GetDataByIds(const int64_t* ids, int64_t count) const</code></td><td>返回实现默认提供的已存字段；可选字段可能需要显式选择。</td></tr>
-<tr><td><a id="getdatabyidswithflag"></a><code>GetDataByIdsWithFlag</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; GetDataByIdsWithFlag(const int64_t* ids, int64_t count, uint64_t selected_data_flag) const</code></td><td>通过 <a href="#数据选择标志"><code>DATA_FLAG_*</code></a> 选择支持的字段。Pyramid 路径需要同时设置 <code>store_paths: true</code> 和 <code>DATA_FLAG_PATH</code>。</td></tr>
-<tr><td><code>GetIndexDetailInfos</code></td><td><code>tl::expected&lt;std::vector&lt;IndexDetailInfo&gt;, Error&gt; GetIndexDetailInfos() const</code></td><td>列出可自省的细节字段。见 <a href="types.html#索引细节信息"><code>IndexDetailInfo</code></a>。</td></tr>
-<tr><td><code>GetDetailDataByName</code></td><td><code>tl::expected&lt;DetailDataPtr, Error&gt; GetDetailDataByName(const std::string&amp; name, IndexDetailInfo&amp; info) const</code></td><td>按名称获取一份细节数据负载。</td></tr>
+<tr><td><code>GetMinAndMaxId</code></td><td><code>tl::expected&lt;std::pair&lt;int64_t, int64_t&gt;, Error&gt; GetMinAndMaxId() const</code></td><td>返回当前存活元素的 <code>{最小 ID, 最大 ID}</code>。</td></tr>
+<tr><td><code>GetExtraInfoByIds</code></td><td><code>tl::expected&lt;void, Error&gt; GetExtraInfoByIds(const int64_t* ids, int64_t count, char* extra_infos) const</code></td><td>将 <code>ids</code> 对应的 extra-info 字节块复制到调用方缓冲区 <code>extra_infos</code>。</td></tr>
+<tr><td><code>GetRawVectorByIds</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; GetRawVectorByIds(const int64_t* ids, int64_t count, Allocator* specified_allocator = nullptr) const</code></td><td>重建并返回 <code>ids</code> 的存储向量；受量化或变换影响，不保证与原始输入逐位相同。</td></tr>
+<tr><td><code>GetDataByIds</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; GetDataByIds(const int64_t* ids, int64_t count) const</code></td><td>返回该索引实现为 <code>ids</code> 默认导出的已存字段。</td></tr>
+<tr><td><a id="getdatabyidswithflag"></a><code>GetDataByIdsWithFlag</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; GetDataByIdsWithFlag(const int64_t* ids, int64_t count, uint64_t selected_data_flag) const</code></td><td>按 <a href="#数据选择标志"><code>DATA_FLAG_*</code></a> 掩码提取字段（<code>DATA_FLAG_PATH</code> 要求 Pyramid 开启 <code>store_paths: true</code>）。</td></tr>
+<tr><td><code>GetIndexDetailInfos</code></td><td><code>tl::expected&lt;std::vector&lt;IndexDetailInfo&gt;, Error&gt; GetIndexDetailInfos() const</code></td><td>列出该索引支持的所有自省字段描述，见 <a href="types.html#索引细节信息"><code>IndexDetailInfo</code></a>。</td></tr>
+<tr><td><code>GetDetailDataByName</code></td><td><code>tl::expected&lt;DetailDataPtr, Error&gt; GetDetailDataByName(const std::string&amp; name, IndexDetailInfo&amp; info) const</code></td><td>按字段名读取单项自省数据并填充 <code>info</code>。</td></tr>
 </tbody>
 </table>
 </div>
-<p>见 <a href="../advanced/introspection.html">索引自省</a> 与 <code>examples/cpp/317_feature_get_detail_data.cpp</code>。</p>
+<p>见<a href="../tuning/diagnostics.html#索引自省">索引自省</a>与 <code>examples/cpp/317_feature_get_detail_data.cpp</code>。</p>
 <h2 id="能力探测合并克隆与导出"><a class="header" href="#能力探测合并克隆与导出">能力探测、合并、克隆与导出</a></h2>
 <div class="table-wrapper">
 <table>
@@ -550,17 +821,17 @@ RangeSearch(const DatasetPtr&amp; query, float radius, const std::string&amp; pa
 <tr><th>方法</th><th>签名</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><a id="checkfeature"></a><code>CheckFeature</code></td><td><code>bool CheckFeature(IndexFeature feature) const</code></td><td>探测某个可选能力是否受支持。见 <a href="types.html#indexfeature"><code>IndexFeature</code></a>。</td></tr>
-<tr><td><a id="merge"></a><code>Merge</code></td><td><code>tl::expected&lt;void, Error&gt; Merge(const std::vector&lt;MergeUnit&gt;&amp; merge_units)</code></td><td>合并同类型子索引并进行 id 重映射。见 <a href="#mergeunit-与-idmapfunction"><code>MergeUnit</code></a>。</td></tr>
-<tr><td><code>Clone</code></td><td><code>tl::expected&lt;IndexPtr, Error&gt; Clone(const std::shared_ptr&lt;Allocator&gt;&amp; allocator = nullptr) const</code></td><td>深拷贝索引。</td></tr>
-<tr><td><code>ExportModel</code></td><td><code>tl::expected&lt;IndexPtr, Error&gt; ExportModel() const</code></td><td>返回一个只携带已训练模型的空索引。</td></tr>
-<tr><td><code>ExportIDs</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; ExportIDs() const</code></td><td>以 dataset 形式返回全部 id。</td></tr>
-<tr><td><code>SetImmutable</code></td><td><code>tl::expected&lt;void, Error&gt; SetImmutable()</code></td><td>冻结索引；后续的增/删将被拒绝。</td></tr>
+<tr><td><a id="checkfeature"></a><code>CheckFeature</code></td><td><code>bool CheckFeature(IndexFeature feature) const</code></td><td>探测当前索引是否支持指定的 <a href="types.html#indexfeature"><code>IndexFeature</code></a>。</td></tr>
+<tr><td><a id="merge"></a><code>Merge</code></td><td><code>tl::expected&lt;void, Error&gt; Merge(const std::vector&lt;MergeUnit&gt;&amp; merge_units)</code></td><td>按 <code>MergeUnit</code> 过滤并重映射 ID，将同构子索引合并至当前独占索引。</td></tr>
+<tr><td><code>Clone</code></td><td><code>tl::expected&lt;IndexPtr, Error&gt; Clone(const std::shared_ptr&lt;Allocator&gt;&amp; allocator = nullptr) const</code></td><td>深拷贝当前索引并返回独立实例。</td></tr>
+<tr><td><code>ExportModel</code></td><td><code>tl::expected&lt;IndexPtr, Error&gt; ExportModel() const</code></td><td>导出仅保留已训练聚类中心、变换与量化码本的空索引。</td></tr>
+<tr><td><code>ExportIDs</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; ExportIDs() const</code></td><td>以 <code>Dataset</code> 形式导出索引内所有存活 ID。</td></tr>
+<tr><td><code>SetImmutable</code></td><td><code>tl::expected&lt;void, Error&gt; SetImmutable()</code></td><td>将索引切换为只读服务态，后续增删改调用将被拒绝。</td></tr>
+<tr><td><code>GetAttrTypeSchema</code></td><td><code>const AttrTypeSchema* GetAttrTypeSchema() const</code></td><td>返回属性过滤 schema（供 <a href="search.html#过滤字段"><code>AstParse</code></a> 预编译表达式）；未启用时返回 <code>nullptr</code>。</td></tr>
 </tbody>
 </table>
 </div>
-<p>见 <code>examples/cpp/309_feature_clone.cpp</code>、<code>310_feature_export_model.cpp</code>、
-<code>315_feature_hgraph_merge.cpp</code>，以及 <a href="../advanced/index_lifecycle.html">索引生命周期管理</a>。</p>
+<p>见<a href="../scenarios/index_lifecycle.html">索引生命周期与增量更新</a>、<code>examples/cpp/309_feature_clone.cpp</code>、<code>examples/cpp/310_feature_export_model.cpp</code> 与 <code>examples/cpp/315_feature_hgraph_merge.cpp</code>。</p>
 <h2 id="序列化"><a class="header" href="#序列化">序列化</a></h2>
 <div class="table-wrapper">
 <table>
@@ -568,17 +839,26 @@ RangeSearch(const DatasetPtr&amp; query, float radius, const std::string&amp; pa
 <tr><th>方法</th><th>签名</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><a id="serialize"></a><code>Serialize</code></td><td><code>tl::expected&lt;BinarySet, Error&gt; Serialize() const</code></td><td><em>（纯虚函数）</em> 序列化为内存中的 <a href="serialization.html#binaryset"><code>BinarySet</code></a>。</td></tr>
-<tr><td><code>Serialize</code></td><td><code>tl::expected&lt;void, Error&gt; Serialize(WriteFuncType write_func) const</code></td><td>通过 <a href="#writefunctype"><code>WriteFuncType</code></a> 落盘回调流式输出序列化结果。</td></tr>
-<tr><td><code>Serialize</code></td><td><code>tl::expected&lt;void, Error&gt; Serialize(std::ostream&amp; out_stream)</code></td><td>序列化到一个已打开的输出流。</td></tr>
-<tr><td><code>Deserialize</code></td><td><code>tl::expected&lt;void, Error&gt; Deserialize(const BinarySet&amp; binary_set)</code></td><td><em>（纯虚函数）</em> 从 <code>BinarySet</code> 恢复。索引非空时失败。</td></tr>
-<tr><td><code>Deserialize</code></td><td><code>tl::expected&lt;void, Error&gt; Deserialize(const ReaderSet&amp; reader_set)</code></td><td><em>（纯虚函数）</em> 从 <a href="serialization.html#readerset"><code>ReaderSet</code></a>（如磁盘 reader）恢复。</td></tr>
-<tr><td><code>Deserialize</code></td><td><code>tl::expected&lt;void, Error&gt; Deserialize(std::istream&amp; in_stream)</code></td><td>从一个已打开的输入流恢复。</td></tr>
+<tr><td><code>SerializeStreaming</code></td><td><code>tl::expected&lt;void, Error&gt; SerializeStreaming(std::ostream&amp; out_stream) const</code></td><td>写出推荐的单文件 header-first 流式序列化快照。</td></tr>
+<tr><td><code>Load</code></td><td><code>static tl::expected&lt;IndexPtr, Error&gt; Load(std::istream&amp; in_stream, const LoadParameters&amp; parameters = LoadParameters(), Allocator* allocator = nullptr)</code></td><td>静态加载入口：读取流式快照元数据、自动创建匹配索引并应用 <a href="serialization.html#loadparameters"><code>LoadParameters</code></a> 加载策略。</td></tr>
+<tr><td><code>DeserializeStreaming</code></td><td><code>tl::expected&lt;void, Error&gt; DeserializeStreaming(std::istream&amp; in_stream)</code></td><td>将流式快照全量恢复到已创建的空兼容索引内存中。</td></tr>
+<tr><td><code>GetStreamingMetadata</code></td><td><code>static tl::expected&lt;StreamingIndexMetadata, Error&gt; GetStreamingMetadata(std::istream&amp; in_stream)</code></td><td>从流式快照头部提取 <code>StreamingIndexMetadata</code>（JSON 元数据与块偏移表）。</td></tr>
+<tr><td><a id="serialize"></a><code>Serialize</code></td><td><code>tl::expected&lt;BinarySet, Error&gt; Serialize() const</code></td><td><em>（纯虚函数）</em> 将索引各组件序列化为内存 <a href="serialization.html#binaryset"><code>BinarySet</code></a>。</td></tr>
+<tr><td><code>Serialize</code></td><td><code>tl::expected&lt;void, Error&gt; Serialize(WriteFuncType write_func) const</code></td><td>通过 <a href="#writefunctype"><code>WriteFuncType</code></a> 回调写出分段格式索引。</td></tr>
+<tr><td><code>Serialize</code></td><td><code>tl::expected&lt;void, Error&gt; Serialize(std::ostream&amp; out_stream)</code></td><td>将分段格式索引序列化至输出流。</td></tr>
+<tr><td><code>Serialize</code></td><td><code>tl::expected&lt;void, Error&gt; Serialize(SerializeWriter&amp; writer, uint64_t chunk_size = DEFAULT_SERIALIZE_CHUNK_SIZE)</code></td><td>通过 <a href="serialization.html#serializewriter-与-deserializereader"><code>SerializeWriter</code></a> 写出按帧分块（可选压缩）的快照。</td></tr>
+<tr><td><code>Deserialize</code></td><td><code>tl::expected&lt;void, Error&gt; Deserialize(const BinarySet&amp; binary_set)</code></td><td><em>（纯虚函数）</em> 从内存 <code>BinarySet</code> 恢复到空索引。</td></tr>
+<tr><td><code>Deserialize</code></td><td><code>tl::expected&lt;void, Error&gt; Deserialize(const ReaderSet&amp; reader_set)</code></td><td><em>（纯虚函数）</em> 从按需读取的 <a href="serialization.html#readerset"><code>ReaderSet</code></a> 恢复到空索引。</td></tr>
+<tr><td><code>Deserialize</code></td><td><code>tl::expected&lt;void, Error&gt; Deserialize(std::istream&amp; in_stream)</code></td><td>从分段格式输入流恢复到空索引。</td></tr>
+<tr><td><code>ParallelDeserialize</code></td><td><code>tl::expected&lt;void, Error&gt; ParallelDeserialize(DeserializeReader&amp; reader)</code></td><td>通过 <a href="serialization.html#serializewriter-与-deserializereader"><code>DeserializeReader</code></a> 多线程并行加载分块或普通文件。</td></tr>
 </tbody>
 </table>
 </div>
-<p>在非空索引上反序列化会得到 <code>INDEX_NOT_EMPTY</code>。见 <a href="../advanced/serialization.html">序列化格式</a> 与
-<code>examples/cpp/401_persistent_kv.cpp</code> / <code>402_persistent_streaming.cpp</code>。</p>
+<ul>
+<li>在非空索引实例上调用 <code>Deserialize</code>、<code>DeserializeStreaming</code> 或 <code>ParallelDeserialize</code> 会返回 <code>ErrorType::INDEX_NOT_EMPTY</code>。</li>
+<li><code>ParallelDeserialize</code> 会由多个工作线程并发调用索引分配器，因此自定义 <code>Allocator</code> 必须保证线程安全。</li>
+<li>详见<a href="../scenarios/persistence.html">持久化与加载</a>及 <code>examples/cpp/401_persistent_kv.cpp</code>、<code>examples/cpp/402_persistent_streaming.cpp</code>、<code>examples/cpp/403_persistent_streaming_load.cpp</code>。</li>
+</ul>
 <h2 id="缓存构建加速"><a class="header" href="#缓存构建加速">缓存（构建加速）</a></h2>
 <div class="table-wrapper">
 <table>
@@ -586,44 +866,40 @@ RangeSearch(const DatasetPtr&amp; query, float radius, const std::string&amp; pa
 <tr><th>方法</th><th>签名</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>ExportCache</code></td><td><code>tl::expected&lt;void, Error&gt; ExportCache(std::ostream&amp; out_stream) const</code></td><td>写出构建期缓存（如图邻居），可加速后续的 <code>Build</code>。</td></tr>
-<tr><td><code>ImportCache</code></td><td><code>tl::expected&lt;void, Error&gt; ImportCache(std::istream&amp; in_stream)</code></td><td>加载之前导出的缓存；下一次 <code>Build</code> 会复用它。</td></tr>
+<tr><td><code>ExportCache</code></td><td><code>tl::expected&lt;void, Error&gt; ExportCache(std::ostream&amp; out_stream) const</code></td><td>导出构建期图邻居缓存至 <code>out_stream</code>，供后续重构建复用。</td></tr>
+<tr><td><code>ImportCache</code></td><td><code>tl::expected&lt;void, Error&gt; ImportCache(std::istream&amp; in_stream)</code></td><td>向空索引导入已导出的缓存，下一次 <code>Build</code> 自动复用命中邻居。</td></tr>
 </tbody>
 </table>
 </div>
-<p>HGraph 通过 <code>Dataset::SourceID</code> 匹配缓存条目。应在 <code>Build()</code> 前导入空的兼容索引；完整流程、
-<code>persist_source_id</code> 与命中率诊断见 <a href="../advanced/build_cache.html">HGraph 构建缓存</a>。</p>
+<p>HGraph 通过 <code>Dataset::SourceID</code> 跨快照对齐缓存条目；请在调用 <code>Build()</code> 前将缓存导入兼容的空索引。详见<a href="../scenarios/index_lifecycle.html#构建缓存">图构建缓存</a>。</p>
 <h2 id="统计与自省"><a class="header" href="#统计与自省">统计与自省</a></h2>
-<p>除非另有说明，这些方法直接返回值。<strong>标注为“抛出”的方法在索引不支持时会抛出 <code>std::runtime_error</code></strong>
-（而非 <code>tl::expected</code>）。</p>
+<p>下表方法直接返回值而非 <code>tl::expected</code>。<strong>标注为“抛出”的方法在当前索引未实现时会抛出 <code>std::runtime_error</code></strong>。</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>方法</th><th>签名</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><a id="getindextype"></a><code>GetIndexType</code></td><td><code>IndexType GetIndexType() const</code></td><td>不支持时<strong>抛出</strong>。</td></tr>
-<tr><td><code>GetNumElements</code></td><td><code>int64_t GetNumElements() const</code></td><td><em>（纯虚函数）</em> 存活元素数。</td></tr>
-<tr><td><code>GetNumberRemoved</code></td><td><code>int64_t GetNumberRemoved() const</code></td><td>不支持时<strong>抛出</strong>。已删除元素数。</td></tr>
-<tr><td><code>GetMemoryUsage</code></td><td><code>int64_t GetMemoryUsage() const</code></td><td><em>（纯虚函数）</em> 索引占用的字节数。</td></tr>
-<tr><td><code>GetMemoryUsageDetail</code></td><td><code>std::string GetMemoryUsageDetail() const</code></td><td>不支持时<strong>抛出</strong>。各组件内存的 JSON。</td></tr>
-<tr><td><code>EstimateMemory</code></td><td><code>uint64_t EstimateMemory(uint64_t num_elements) const</code></td><td>不支持时<strong>抛出</strong>。<code>num_elements</code> 的预估字节数。</td></tr>
-<tr><td><code>GetEstimateBuildMemory</code></td><td><code>int64_t GetEstimateBuildMemory(int64_t num_elements) const</code></td><td>不支持时<strong>抛出</strong>。预估构建峰值内存。</td></tr>
-<tr><td><code>GetStats</code></td><td><code>std::string GetStats() const</code></td><td>不支持时<strong>抛出</strong>。运行期统计的 JSON。</td></tr>
-<tr><td><code>AnalyzeIndexBySearch</code></td><td><code>std::string AnalyzeIndexBySearch(const SearchRequest&amp; request)</code></td><td>不支持时<strong>抛出</strong>。一次探测搜索的分析 JSON。</td></tr>
-<tr><td><code>CheckIdExist</code></td><td><code>bool CheckIdExist(int64_t id) const</code></td><td>不支持时<strong>抛出</strong>。<code>id</code> 是否存在。</td></tr>
+<tr><td><a id="getindextype"></a><code>GetIndexType</code></td><td><code>IndexType GetIndexType() const</code></td><td>不支持时<strong>抛出</strong>。返回当前索引的 <a href="#indextype"><code>IndexType</code></a>。</td></tr>
+<tr><td><code>GetNumElements</code></td><td><code>int64_t GetNumElements() const</code></td><td><em>（纯虚函数）</em> 返回索引当前存储的元素总数。</td></tr>
+<tr><td><code>GetNumberRemoved</code></td><td><code>int64_t GetNumberRemoved() const</code></td><td>不支持时<strong>抛出</strong>。返回已标记删除的元素数量。</td></tr>
+<tr><td><code>GetMemoryUsage</code></td><td><code>uint64_t GetMemoryUsage() const</code></td><td><em>（纯虚函数）</em> 返回索引当前占用的内存字节数。</td></tr>
+<tr><td><code>GetMemoryUsageDetail</code></td><td><code>std::unordered_map&lt;std::string, uint64_t&gt; GetMemoryUsageDetail() const</code></td><td>不支持时<strong>抛出</strong>。返回各子组件名称到内存占用字节数的映射。</td></tr>
+<tr><td><code>EstimateMemory</code></td><td><code>uint64_t EstimateMemory(uint64_t num_elements) const</code></td><td>不支持时<strong>抛出</strong>。估算容纳 <code>num_elements</code> 条向量所需的服务态内存字节数。</td></tr>
+<tr><td><code>EstimateBuildMemory</code></td><td><code>uint64_t EstimateBuildMemory(uint64_t num_elements) const</code></td><td>不支持时<strong>抛出</strong>。估算构建 <code>num_elements</code> 条向量时的峰值内存字节数。</td></tr>
+<tr><td><code>GetStats</code></td><td><code>std::string GetStats() const</code></td><td>不支持时<strong>抛出</strong>。以 JSON 字符串返回索引结构与运行期统计信息。</td></tr>
+<tr><td><code>AnalyzeIndexBySearch</code></td><td><code>std::string AnalyzeIndexBySearch(const SearchRequest&amp; request)</code></td><td>不支持时<strong>抛出</strong>。基于探测查询执行在线分析并返回 JSON 诊断报告。</td></tr>
+<tr><td><code>CheckIdExist</code></td><td><code>bool CheckIdExist(int64_t id) const</code></td><td>不支持时<strong>抛出</strong>。检查指定 <code>id</code> 是否存在于索引中且未被删除。</td></tr>
 </tbody>
 </table>
 </div>
-<p>见 <code>examples/cpp/308_feature_estimate_memory.cpp</code>、<code>319_feature_get_memory_usage.cpp</code>，以及
-<a href="../resources/analyze_index.html">索引分析</a>页面。pip CLI <code>pyvsag-analyze-index</code> 仅支持 HGraph 索引；C++ 的
-<code>analyze_index</code> 可执行文件已废弃，在移除之前其它索引类型仍可使用。</p>
+<p>详见<a href="../tuning/diagnostics.html#索引诊断">在线调优与索引诊断</a>、<code>examples/cpp/308_feature_estimate_memory.cpp</code> 与 <code>examples/cpp/319_feature_get_memory_usage.cpp</code>。</p>
 <h2 id="参见"><a class="header" href="#参见">参见</a></h2>
 <ul>
-<li><a href="dataset.html">Dataset</a> —— 构造查询/基础输入并读取搜索结果。</li>
-<li><a href="search.html">搜索请求与过滤器</a> —— <code>SearchRequest</code> 字段与过滤器类型。</li>
-<li><a href="serialization.html">序列化类型</a> —— <code>BinarySet</code>、<code>Binary</code>、<code>Reader</code>、<code>ReaderSet</code>。</li>
-<li><a href="types.html">辅助类型</a> —— <code>IndexFeature</code>、<code>IndexDetailInfo</code>、<code>AttributeSet</code>。</li>
+<li><a href="dataset.html">Dataset</a> —— 组装构建/查询输入并读取检索输出。</li>
+<li><a href="search.html">搜索请求与过滤器</a> —— <code>SearchRequest</code>、<code>SearchSession</code>、<code>Filter</code> 与 <code>Bitset</code>。</li>
+<li><a href="serialization.html">序列化类型</a> —— <code>LoadParameters</code>、<code>BinarySet</code>、<code>ReaderSet</code>、<code>SerializeWriter</code> 与 <code>DeserializeReader</code>。</li>
+<li><a href="types.html">辅助类型</a> —— <code>IndexFeature</code>、<code>IndexDetailInfo</code> 与 <code>AttributeSet</code>。</li>
 </ul>
 
                     </main>

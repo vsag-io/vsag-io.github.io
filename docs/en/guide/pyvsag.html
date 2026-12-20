@@ -3,7 +3,7 @@
     <head>
         <!-- Book generated using mdBook -->
         <meta charset="UTF-8">
-        <title>pyvsag - VSAG Documentation</title>
+        <title>Python (pyvsag) - VSAG Documentation</title>
 
 
         <!-- Custom HTML head -->
@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,431 +524,289 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="pyvsag"><a class="header" href="#pyvsag">pyvsag</a></h1>
-<p><code>pyvsag</code> is the official Python binding for VSAG. It is a pure-Python layer that calls the
-<a href="c_api.html">C API</a> (<code>libvsag_c</code>) through <a href="https://cffi.readthedocs.io/">cffi</a>, so one
-<code>py3-none</code> platform wheel per architecture serves every CPython 3.10+ release. Data crosses
-the boundary only as pointer, shape and dtype, hence it does not depend on the NumPy ABI. Sources
-live under <a href="https://github.com/antgroup/vsag/tree/main/python"><code>python/</code></a>.</p>
+                        <!-- vsag-doc
+tier: 1
+category: api
+status: recommended
+languages: python
+-->
+<h1 id="python-pyvsag"><a class="header" href="#python-pyvsag">Python (pyvsag)</a></h1>
+<p><code>pyvsag</code> is the official Python binding for VSAG. It calls the versioned <a href="c_api.html">C API</a> (<code>libvsag_c</code>) through <code>cffi</code>, so one <code>py3-none</code> wheel per CPU architecture serves every CPython 3.10+ release without depending on the CPython or NumPy C ABI.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Item</th><th>Details</th></tr>
+</thead>
+<tbody>
+<tr><td>Package</td><td><code>pip install pyvsag</code> (optional evaluation extras: <code>pip install "pyvsag[eval]"</code>)</td></tr>
+<tr><td>Tier / Status</td><td>Tier 1 — Recommended Python API</td></tr>
+<tr><td>Python &amp; runtime</td><td>CPython 3.10+ (verified on 3.10–3.14); installs <code>numpy</code> and <code>cffi&gt;=1.15</code> automatically with bundled OpenMP</td></tr>
+<tr><td>Prebuilt wheels</td><td>Linux <code>manylinux_2_28_x86_64</code>, <code>manylinux_2_28_aarch64</code> (glibc 2.28+), and macOS 15+ <code>macosx_15_0_arm64</code> (Apple Silicon)</td></tr>
+<tr><td>Vector modalities</td><td>Dense (<code>float32</code>, <code>float16</code>, <code>bfloat16</code> as <code>uint16</code> bits) and sparse CSR (<code>uint32</code> pointers/indices, <code>float32</code> values)</td></tr>
+<tr><td>CLI entry points</td><td><code>pyvsag</code> (<code>pyvsag analyze</code>, <code>pyvsag eval</code>), <code>pyvsag-analyze-index</code>, <code>pyvsag-eval</code></td></tr>
+<tr><td>Related</td><td><a href="installation.html">Installation</a>, <a href="quickstart.html">5-Minute Quickstart</a>, <a href="../tuning/diagnostics.html">Online Optimization and Diagnostics</a></td></tr>
+</tbody>
+</table>
+</div>
 <h2 id="installation"><a class="header" href="#installation">Installation</a></h2>
+<p>Install the latest release wheel from PyPI:</p>
 <pre><code class="language-bash">pip install pyvsag
+
+# Optional: add h5py and pyyaml for pyvsag.eval and pyvsag.sparse.load_sparse_hdf5
+pip install "pyvsag[eval]"
 </code></pre>
-<p>Requirements:</p>
+<p>Platform and runtime notes:</p>
 <ul>
-<li><strong>Platform:</strong> Linux <code>x86_64</code> or <code>aarch64</code> with glibc 2.28 or later (<code>manylinux_2_28</code>; for example
-Ubuntu 20.04+, Debian 10+, RHEL/Alma/Rocky 8+). macOS, Windows and musl-based distributions such as
-Alpine have no wheels on the production PyPI index. macOS arm64 wheels are available through
-the TestPyPI workflow below, or can be built locally.</li>
-<li><strong>Python:</strong> CPython 3.10 or later. 3.10 to 3.14 are supported; later releases need no new wheel, because the wheel does not depend on the Python ABI.</li>
-<li><strong>Dependencies:</strong> <code>numpy</code> and <code>cffi</code>, installed automatically. The wheel bundles its OpenMP runtime
-and has no libaio, libcurl or OpenBLAS dependency.</li>
+<li><strong>Supported platforms:</strong> Linux <code>x86_64</code> and <code>aarch64</code> with glibc 2.28+ (<code>manylinux_2_28</code>, such as Ubuntu 20.04+, Debian 10+, RHEL/Rocky/AlmaLinux 8+) and macOS 15+ on Apple Silicon (<code>macosx_15_0_arm64</code>). Windows, Intel macOS, and musl-based Linux distributions (such as Alpine) do not have prebuilt wheels.</li>
+<li><strong>Bundled dependencies:</strong> Prebuilt wheels bundle their OpenMP runtime and do not require <code>libaio</code>, <code>libcurl</code>, or system OpenBLAS.</li>
+<li><strong>Linux <code>async_io</code> fallback:</strong> Prebuilt wheels compile with <code>ENABLE_LIBAIO=OFF</code>, so selecting <code>async_io</code> logs a one-time warning and falls back to buffered reads. Build locally with <code>VSAG_ENABLE_LIBAIO=ON pip install python/</code> when native <code>libaio</code> is required; see <a href="../scenarios/disk_search.html">Disk-Backed and Low-Memory Search</a>.</li>
 </ul>
 <h3 id="nightly-builds-testpypi"><a class="header" href="#nightly-builds-testpypi">Nightly builds (TestPyPI)</a></h3>
-<p>Wheels built from <code>main</code> are published to TestPyPI by the <code>pyvsag TestPyPI</code> workflow (nightly and
-manual runs; uploads can be paused). They carry a <code>.devN</code> version, so <code>--pre</code> is required, and the
-dependencies still come from the real PyPI. The workflow includes Linux x86_64/aarch64 and
-macOS Apple Silicon arm64 (<code>macosx_15_0_arm64</code>):</p>
+<p>Nightly <code>.devN</code> pre-release wheels built from <code>main</code> for Linux (<code>x86_64</code>, <code>aarch64</code>) and Apple Silicon macOS (<code>macosx_15_0_arm64</code>) are published to TestPyPI. Install runtime dependencies from PyPI first, then install the pre-release wheel from TestPyPI with <code>--no-deps</code>:</p>
 <pre><code class="language-bash">pip install numpy cffi
 pip install --pre --no-deps --index-url https://test.pypi.org/simple/ pyvsag
 </code></pre>
-<p>The macOS job runs <code>make pyvsag</code> and the Mach-O audit, then tests the same SHA-256-verified
-wheel in clean environments: CPython 3.10–3.14 with NumPy 2.x, plus NumPy 1.26.4 on
-CPython 3.10–3.12. Two Python 3.12 lanes require <code>torch==2.15.0</code> and <code>scikit-learn==1.9.1</code> and all six OpenMP
-import orders, with NumPy 1.26.4 and 2.x and <code>KMP_DUPLICATE_LIB_OK=FALSE</code>; missing dependencies
-or skipped OpenMP tests fail the job. The minimum supported macOS is 15, matching the CI runner. This raises the previous macOS 14
-minimum: macOS 14 is no longer supported, including by the default local source build.</p>
-<p>Linux and macOS upload independently; only macOS upload waits for the macOS matrix. After upload, a new macOS job downloads the exact
-version from TestPyPI alone (without dependencies or pip cache), verifies the filename and
-SHA-256 against the build manifest, audits it and runs the ordinary suite in a clean environment.
-The download retries for up to ten minutes to allow index propagation. A same-name macOS file already on
-TestPyPI is rejected before upload: rerun only verification in the original upload run, or use a new version.
-Dependencies are installed separately from PyPI. Manual runs with <code>publish</code> unchecked can validate any branch and retain
-build/test artifacts without uploading or running the published-wheel check. Source SHA, wheel
-hash, dependency versions and test reports are retained with the workflow artifacts.
-The production PyPI release workflow remains Linux-only.</p>
 <h3 id="build-from-source"><a class="header" href="#build-from-source">Build from source</a></h3>
+<p>Build a wheel from a VSAG checkout and install it from <code>wheelhouse/</code>:</p>
 <pre><code class="language-bash">make pyvsag
 pip install wheelhouse/pyvsag-*.whl
 </code></pre>
-<p><code>make pyvsag</code> runs <code>scripts/python/local_build_wheel.sh</code> from the repository root and writes the
-wheel to <code>wheelhouse/</code>. On Linux, with Docker it builds inside the <code>manylinux_2_28</code> image and runs
-all of <code>tests/python</code> there. Without Docker it builds a native <code>linux_&lt;arch&gt;</code> wheel using
-<code>python -m build</code>, installs it into the active virtual environment and runs <code>tests/python</code>.
-Outside an active virtual environment the script creates <code>.venv/</code> in the repository.</p>
-<p>On macOS Apple Silicon, install Xcode Command Line Tools and Homebrew, then run:</p>
+<p><code>make pyvsag</code> runs <code>scripts/python/local_build_wheel.sh</code> from the repository root:</p>
+<ul>
+<li><strong>Linux:</strong> Uses the <code>manylinux_2_28</code> container when Docker is available, or builds a native <code>linux_&lt;arch&gt;</code> wheel via <code>python -m build</code> and runs the Python test suite in the active virtual environment (creating <code>.venv/</code> when none is active).</li>
+<li><strong>macOS 15+ (Apple Silicon):</strong> Requires Xcode Command Line Tools, Homebrew, CMake 3.20+, and <code>perl</code> on <code>PATH</code>:
 <pre><code class="language-bash">bash scripts/deps/install_deps_macos.sh
-# Activate a Python 3.10+ virtual environment, or put python3 3.10+ on PATH.
 make pyvsag
 </code></pre>
-<p>macOS always builds natively, even when Docker is running. The build requires CMake 3.20+ and
-Perl on <code>PATH</code> (<code>perl -v</code>; install with <code>brew install perl</code> if missing), and
-statically links OpenBLAS and LLVM OpenMP 20.1.8, with only the VSAG C API exported to isolate
-OpenMP from other packages. The pinned OpenMP source is downloaded and built automatically;
-its Apache-2.0-with-LLVM-exception license and attribution are included in macOS wheels only.
-The source build needs access to GitHub release downloads, or mirrors configured through
-<code>VSAG_THIRDPARTY_OPENMP_20_1_8</code> and <code>VSAG_THIRDPARTY_LLVM_CMAKE_20_1_8</code> (URLs for the unchanged
-<code>openmp-20.1.8.src.tar.xz</code> and <code>cmake-20.1.8.src.tar.xz</code> archives; SHA256 checks remain enforced).
-The OpenMP sub-build uses the same <code>CMAKE_BUILD_PARALLEL_LEVEL</code> limit as VSAG.
-<code>delocate</code> is installed automatically, repairs dynamic dependencies and checks the native architecture.
-A Mach-O audit then requires exactly <code>libvsag_c.dylib</code>, only system dependencies, C API exports,
-license metadata, and a deployment target no newer than the wheel tag, before installation and tests.</p>
-<p>The default <code>MACOSX_DEPLOYMENT_TARGET</code> is <code>15.0</code>, applied to VSAG and its source-built dependencies.
-No environment variables are needed for the default build. Set <code>MACOSX_DEPLOYMENT_TARGET</code> to
-choose another deployment target, or <code>CMAKE_BUILD_PARALLEL_LEVEL</code> to limit build concurrency.
-The <code>macosx_15_0_arm64</code> tag declares macOS 15 as the minimum; CI runs on that OS version. TestPyPI includes macOS arm64; production PyPI releases
-remain Linux-only. Install <code>torch</code> and <code>scikit-learn</code> in the test environment to include the optional OpenMP
-coexistence tests.</p>
-<p>The macOS wheel build enables <code>VSAG_OPENMP_STATIC</code>; ordinary C++ builds keep dynamic OpenMP.
-For C++ builds, install <code>libomp</code> with Homebrew or pass <code>-DLIBOMP_PREFIX=/path/to/libomp</code> to CMake.
-For a wheel, an optional <code>LIBOMP_PREFIX</code> environment variable selects a custom installation containing
-<code>$LIBOMP_PREFIX/include/omp.h</code> and <code>$LIBOMP_PREFIX/lib/libomp.a</code>; the archive must target the requested macOS version or older.
-Newer Homebrew bottles are rejected instead of being silently relabeled. Unset <code>LIBOMP_PREFIX</code> to
-return to the compatible source build.</p>
-<p>To develop against an in-tree build without packaging a wheel:</p>
-<pre><code class="language-bash">make debug VSAG_ENABLE_PYBINDS=ON              # builds build/src/libvsag_c.so
+The macOS wheel build links OpenBLAS and LLVM OpenMP 20.1.8 statically and exports only C ABI symbols so <code>pyvsag</code> coexists with other OpenMP packages. For offline environments, point <code>VSAG_THIRDPARTY_OPENMP_20_1_8</code> and <code>VSAG_THIRDPARTY_LLVM_CMAKE_20_1_8</code> to mirrors of the unmodified <code>openmp-20.1.8.src.tar.xz</code> and <code>cmake-20.1.8.src.tar.xz</code> archives, or set <code>LIBOMP_PREFIX</code> to a static <code>libomp</code> installation targeting macOS 15.0 or older. Use <code>MACOSX_DEPLOYMENT_TARGET</code> (default <code>15.0</code>) and <code>CMAKE_BUILD_PARALLEL_LEVEL</code> to customize the target OS baseline and build concurrency.</li>
+</ul>
+<p>To develop against an in-tree CMake build without packaging a wheel:</p>
+<pre><code class="language-bash">make debug VSAG_ENABLE_PYBINDS=ON              # produces libvsag_c.so (.dylib on macOS)
 bash scripts/python/prepare_python_build.sh    # generates python/pyvsag/_version.py
 export PYVSAG_LIBRARY="$PWD/build/src/libvsag_c.so"
 export PYTHONPATH="$PWD/python"
 </code></pre>
-<p>On macOS, use <code>build/src/libvsag_c.dylib</code> instead of <code>.so</code>.</p>
-<p><code>PYVSAG_LIBRARY</code> selects the <code>libvsag_c</code> to load; without it, <code>pyvsag</code> loads the copy packaged next
-to the Python files.</p>
-<h2 id="quick-start"><a class="header" href="#quick-start">Quick Start</a></h2>
-<p><code>pyvsag.Index(name, parameters)</code> accepts the index name and a JSON-encoded parameter string,
-matching the C++ <code>vsag::Factory::CreateIndex</code> signature. A <code>dict</code> (or any <code>Mapping</code>) is also
-accepted and serialized to JSON, which is convenient when the parameters are built in code:</p>
-<pre><code class="language-python">import json
-import numpy as np
+<p>On macOS, set <code>PYVSAG_LIBRARY</code> to <code>$PWD/build/src/libvsag_c.dylib</code>. When <code>PYVSAG_LIBRARY</code> is unset, <code>pyvsag</code> loads the <code>libvsag_c</code> shared library bundled inside the installed package.</p>
+<h2 id="minimal-working-example"><a class="header" href="#minimal-working-example">Minimal working example</a></h2>
+<p><code>pyvsag.Index(name, parameters)</code> accepts an index factory name and either a JSON string or a Python <code>dict</code> (or any <code>Mapping</code>):</p>
+<pre><code class="language-python">import numpy as np
 import pyvsag
 
 dim = 128
 num_elements = 10_000
+rng = np.random.default_rng(42)
 
-data = np.random.random((num_elements, dim)).astype(np.float32)
+vectors = rng.random((num_elements, dim), dtype=np.float32)
 ids = np.arange(num_elements, dtype=np.int64)
 
-index_params = json.dumps({
+index_params = {
     "dtype": "float32",
     "metric_type": "l2",
     "dim": dim,
     "index_param": {
-        "base_quantization_type": "fp32",
+        "base_quantization_type": "sq8",
+        "precise_quantization_type": "fp32",
+        "use_reorder": True,
         "max_degree": 32,
-        "ef_construction": 300,
+        "ef_construction": 200,
     },
-})
+}
 
 index = pyvsag.Index("hgraph", index_params)
-index.build(vectors=data, ids=ids, num_elements=num_elements, dim=dim)
+failed_ids = index.build(vectors=vectors, ids=ids, num_elements=num_elements, dim=dim)
+assert failed_ids == []
 
-query = np.random.random(dim).astype(np.float32)
-search_params = json.dumps({"hgraph": {"ef_search": 100}})
+query = rng.random(dim, dtype=np.float32)
 result_ids, result_dists = index.knn_search(
-    vector=query, k=10, parameters=search_params,
+    vector=query,
+    k=10,
+    parameters={"hgraph": {"ef_search": 100}},
 )
-for rid, rdist in zip(result_ids, result_dists):
-    print(f"{rid}: {rdist}")
+for neighbor_id, distance in zip(result_ids, result_dists):
+    print(f"id={neighbor_id} dist={distance:.4f}")
 </code></pre>
-<p>For the available index types and parameters, see <a href="quickstart.html">5-Minute Quickstart</a> and
-<a href="../resources/index_parameters.html">Index Parameters</a>. Complete programs live in
-<a href="https://github.com/antgroup/vsag/tree/main/examples/python"><code>examples/python/</code></a>; start with
-<code>103_index_hgraph.py</code>.</p>
-<h2 id="data-types-and-input-rules"><a class="header" href="#data-types-and-input-rules">Data Types and Input Rules</a></h2>
+<p>Runnable scripts live under <a href="https://github.com/antgroup/vsag/tree/main/examples/python"><code>examples/python/</code></a> (start with <code>103_index_hgraph.py</code>, <code>106_index_ivf.py</code>, and <code>109_index_sindi.py</code>). See <a href="quickstart.html">5-Minute Quickstart</a> and <a href="../scenarios/dense_search.html">Dense Vector Search</a> for parameter selection.</p>
+<h2 id="pyvsagindex-api-reference"><a class="header" href="#pyvsagindex-api-reference"><code>pyvsag.Index</code> API reference</a></h2>
+<p>All <code>parameters</code> arguments on <code>Index</code> methods accept either a JSON <code>str</code> or a JSON-serializable <code>Mapping</code> (<code>dict</code>). Snapshot serialization uses the same binary stream format as C++, so files saved in Python load directly in C++ and vice versa when index parameters match.</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Index <code>dtype</code></th><th>Vectors passed to <code>build</code>, <code>add</code> and the search methods</th></tr>
+<tr><th>Signature</th><th>Returns</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>float32</code></td><td><code>numpy.float32</code></td></tr>
-<tr><td><code>float16</code></td><td><code>numpy.float16</code></td></tr>
-<tr><td><code>bfloat16</code></td><td><code>numpy.uint16</code> array holding the raw bfloat16 bit patterns</td></tr>
+<tr><td><code>Index(name, parameters)</code></td><td><code>Index</code></td><td>Creates an index matching <code>vsag::Factory::CreateIndex</code>. Raises <code>RuntimeError</code> on unknown index names or invalid parameters.</td></tr>
+<tr><td><code>Index.from_file(path, build_parameter=None)</code></td><td><code>Index</code></td><td>Class method that reopens a saved <code>hgraph</code> snapshot from its file footer; raises <code>RuntimeError</code> for non-HGraph files.</td></tr>
+<tr><td><code>build(vectors, ids, num_elements, dim)</code></td><td><code>list[int]</code></td><td>Builds a dense index and returns any rejected IDs (<code>[]</code> when all vectors succeed).</td></tr>
+<tr><td><code>build(index_pointers, indices, values, ids)</code></td><td><code>list[int]</code></td><td>Builds a sparse index from CSR arrays and returns any rejected IDs.</td></tr>
+<tr><td><code>add(vectors, ids, num_elements, dim)</code></td><td><code>list[int]</code></td><td>Appends dense vectors to an index and returns any rejected IDs.</td></tr>
+<tr><td><code>add(index_pointers, indices, values, ids)</code></td><td><code>list[int]</code></td><td>Appends sparse CSR rows to an index and returns any rejected IDs.</td></tr>
+<tr><td><code>remove(ids)</code></td><td><code>int</code></td><td>Deletes a 1D integer array of IDs and returns the number of elements removed.</td></tr>
+<tr><td><code>knn_search(vector, k, parameters)</code></td><td><code>(ndarray, ndarray)</code></td><td>Searches one dense query; returns 1D <code>(ids, distances)</code> arrays (<code>int64</code>, <code>float32</code>) of length <code>actual_count &lt;= k</code> without padding.</td></tr>
+<tr><td><code>knn_search(index_pointers, indices, values, k, parameters)</code></td><td><code>(ndarray, ndarray)</code></td><td>Searches a sparse CSR query batch; returns 2D <code>(num_queries, k)</code> arrays padded with ID <code>-1</code> and distance <code>+inf</code>.</td></tr>
+<tr><td><code>knn_search_with_statistics(...)</code></td><td><code>(ndarray, ndarray, str | list[str])</code></td><td>Runs dense or sparse <code>knn_search</code> and appends per-query search statistics JSON (<code>str</code> for dense, <code>list[str]</code> for sparse).</td></tr>
+<tr><td><code>range_search(point, threshold, parameters)</code></td><td><code>(ndarray, ndarray)</code></td><td>Returns 1D <code>(ids, distances)</code> arrays for all vectors within distance <code>threshold</code> of one dense query.</td></tr>
+<tr><td><code>range_search_with_statistics(point, threshold, parameters)</code></td><td><code>(ndarray, ndarray, str)</code></td><td>Runs <code>range_search</code> and appends the search statistics JSON string.</td></tr>
+<tr><td><code>calc_distances_by_id(query, ids)</code></td><td><code>ndarray</code></td><td>Computes <code>float32</code> distances from one 1D dense <code>float32</code> query to 1D <code>ids</code> (<code>NaN</code> for missing or deleted IDs).</td></tr>
+<tr><td><code>cal_distance_by_id(query, ids)</code></td><td><code>ndarray</code></td><td>Legacy alias for <code>calc_distances_by_id(query, ids)</code>.</td></tr>
+<tr><td><code>save(filename)</code></td><td><code>None</code></td><td>Writes the index to <code>filename</code> in native VSAG stream format; raises <code>OSError</code> on file I/O failure.</td></tr>
+<tr><td><code>load(filename)</code></td><td><code>None</code></td><td>Deserializes <code>filename</code> into an <code>Index</code> constructed with matching parameters; raises <code>OSError</code> on file I/O failure.</td></tr>
+<tr><td><code>get_num_elements()</code></td><td><code>int</code></td><td>Returns the number of vectors currently stored in the index.</td></tr>
+<tr><td><code>get_memory_usage()</code></td><td><code>int</code></td><td>Returns the current index memory footprint in bytes.</td></tr>
+<tr><td><code>check_id_exist(id)</code></td><td><code>bool</code></td><td>Returns <code>True</code> if <code>id</code> currently exists in the index.</td></tr>
+<tr><td><code>get_min_max_id()</code></td><td><code>(int, int)</code></td><td>Returns <code>(min_id, max_id)</code> across active IDs; raises <code>VsagError</code> if empty or unsupported.</td></tr>
+<tr><td><code>supports(feature)</code></td><td><code>bool</code></td><td>Checks a lowercase <code>IndexFeature</code> token (without <code>SUPPORT_</code>, e.g., <code>"knn_search"</code>, <code>"delete_by_id"</code>, <code>"get_stats"</code>).</td></tr>
+<tr><td><code>get_stats()</code></td><td><code>dict</code></td><td>Returns static graph and health statistics for an in-memory <code>hgraph</code> index; other indexes raise <code>ValueError</code>.</td></tr>
+<tr><td><code>analyze(queries, k, parameters=None, *, groundtruth=None, base=None, save_groundtruth=None, filter=None, missed_recall=None)</code></td><td><code>dict</code></td><td>Runs query-driven recall, latency, and missed-recall attribution analysis on an <code>hgraph</code> index.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Operation notes:</p>
+<ul>
+<li><strong>No separate <code>train()</code> method:</strong> <code>pyvsag.Index</code> trains and inserts vectors together inside <code>build(...)</code>. Callers that need standalone <code>Train</code> followed by incremental <code>Add</code> batches should use the <a href="../api/">C++ API</a> or <code>vsag_index_train</code> in the <a href="c_api.html">C API</a>.</li>
+<li><strong>Capabilities outside <code>pyvsag</code>:</strong> ID/attribute filter objects, extra-info payloads, iterator search, in-place ID/vector updates, and multi-vector datasets (<code>simq</code> / <code>warp</code>) are currently exposed only in C++ (with data/callback ID filters also available in the <a href="c_api.html">C API</a>).</li>
+<li><strong><code>calc_distances_by_id</code> input handling:</strong> Unlike <code>build</code> and <code>knn_search</code>, <code>calc_distances_by_id</code> automatically converts strided 1D NumPy views to contiguous <code>float32</code> / <code>int64</code> arrays in logical order. Empty or wrong-dimension queries raise <code>VsagError</code>, while missing IDs yield <code>NaN</code> (check with <code>np.isnan</code>).</li>
+</ul>
+<h2 id="dense-numpy-and-sparse-csr-inputs"><a class="header" href="#dense-numpy-and-sparse-csr-inputs">Dense NumPy and sparse CSR inputs</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Index <code>dtype</code></th><th>Input passed to <code>build</code>, <code>add</code>, and search methods</th></tr>
+</thead>
+<tbody>
+<tr><td><code>float32</code></td><td><code>numpy.float32</code> 1D array or row-major 2D <code>(num_elements, dim)</code> matrix</td></tr>
+<tr><td><code>float16</code></td><td><code>numpy.float16</code> 1D array or row-major 2D <code>(num_elements, dim)</code> matrix</td></tr>
+<tr><td><code>bfloat16</code></td><td><code>numpy.uint16</code> array holding raw 16-bit <code>bfloat16</code> bit patterns</td></tr>
 <tr><td><code>sparse</code></td><td>CSR arrays: <code>index_pointers</code> (<code>uint32</code>), <code>indices</code> (<code>uint32</code>), <code>values</code> (<code>float32</code>)</td></tr>
 </tbody>
 </table>
 </div>
-<p><code>pyvsag</code> never converts or copies dense vectors, which keeps the call zero-copy; input that does not
-match is rejected with <code>ValueError</code>:</p>
+<p>Validation rules:</p>
 <ul>
-<li>dense arrays must have exactly the dtype above, in native byte order, and be C-contiguous (a 2D
-matrix must be row-major, and its row length must equal <code>dim</code>);</li>
-<li>ID arrays and sparse <code>index_pointers</code> / <code>indices</code> must be integer arrays whose values fit the
-target type (<code>int64</code> and <code>uint32</code>); floating-point IDs and out-of-range values are rejected instead
-of being truncated;</li>
-<li><code>ids</code> for <code>build</code> and <code>add</code> must be one-dimensional with one entry per vector.</li>
+<li><strong>Zero-copy dense vectors:</strong> <code>pyvsag</code> never implicitly casts or copies dense vectors during <code>build</code>, <code>add</code>, <code>knn_search</code>, or <code>range_search</code>. Dense arrays must match the exact NumPy dtype above in native byte order and be C-contiguous (<code>array.flags.c_contiguous</code>); mismatches raise <code>ValueError</code>.</li>
+<li><strong>Integer IDs and CSR bounds:</strong> <code>ids</code> (<code>int64</code>) and sparse <code>index_pointers</code> / <code>indices</code> (<code>uint32</code>) must be 1D integer arrays whose values fit the target integer range without truncation. Floating-point IDs, negative CSR indices, non-monotonic <code>index_pointers</code>, or sparse <code>values</code> that overflow <code>float32</code> raise <code>ValueError</code>.</li>
 </ul>
-<h2 id="searching"><a class="header" href="#searching">Searching</a></h2>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Method</th><th>Returns</th></tr>
-</thead>
-<tbody>
-<tr><td><code>knn_search(vector, k, parameters)</code></td><td><code>(ids, distances)</code>: arrays of shape <code>(actual_count,)</code> (<code>int64</code>, <code>float32</code>), without padding.</td></tr>
-<tr><td><code>knn_search(index_pointers, indices, values, k, parameters)</code></td><td>Rectangular arrays of shape <code>(num_queries, k)</code>, padded with ID <code>-1</code> and distance <code>+inf</code>.</td></tr>
-<tr><td><code>range_search(point, threshold, parameters)</code></td><td><code>(ids, distances)</code> of all results within <code>threshold</code>; empty arrays if none.</td></tr>
-<tr><td><code>knn_search_with_statistics(...)</code> / <code>range_search_with_statistics(...)</code></td><td>The arrays above plus the search statistics as a JSON string (a list of strings for sparse batches). See <a href="search_statistics.html">Search Statistics</a>.</td></tr>
-</tbody>
-</table>
-</div>
-<p>Arguments can be passed by position or by keyword (<code>vector=</code>, <code>k=</code>, <code>parameters=</code>, <code>point=</code>,
-<code>threshold=</code>).</p>
-<h2 id="sparse-vectors"><a class="header" href="#sparse-vectors">Sparse Vectors</a></h2>
-<p>Sparse vectors use the CSR layout: row <code>i</code> owns
-<code>indices[index_pointers[i]:index_pointers[i + 1]]</code> and the matching <code>values</code>; <code>index_pointers</code> starts
-at <code>0</code> and is non-decreasing.</p>
-<pre><code class="language-python">index = pyvsag.Index("sindi", json.dumps({
-    "dtype": "sparse",
-    "dim": 128,
-    "metric_type": "ip",
-    "index_param": {"use_reorder": True, "doc_prune_ratio": 0.0, "window_size": 50000},
-}))
-index.build(index_pointers=ptrs, indices=cols, values=vals, ids=ids)
-index.add(ptrs, cols, vals, new_ids)
-result_ids, result_dists = index.knn_search(
-    q_ptrs, q_cols, q_vals, 10, json.dumps({"sindi": {"n_candidate": 100}}),
-)
-</code></pre>
-<p><code>pyvsag.sparse</code> additionally decodes the sparse HDF5 benchmark layout; see
-<a href="../resources/dataset_format.html">Dataset Format</a>.</p>
-<h2 id="saving--loading"><a class="header" href="#saving--loading">Saving &amp; Loading</a></h2>
-<pre><code class="language-python">index.save("index.bin")
+<h3 id="sparse-csr-example-and-pyvsagsparse"><a class="header" href="#sparse-csr-example-and-pyvsagsparse">Sparse CSR example and <code>pyvsag.sparse</code></a></h3>
+<p>In CSR format, row <code>i</code> owns <code>indices[index_pointers[i] : index_pointers[i + 1]]</code> and the corresponding <code>values</code>, with <code>index_pointers[0] == 0</code>:</p>
+<pre><code class="language-python">import numpy as np
+import pyvsag
 
-new_index = pyvsag.Index("hgraph", index_params)
-new_index.load("index.bin")
+ptrs = np.array([0, 3, 7, 10], dtype=np.uint32)
+cols = np.array([0, 3, 12, 1, 2, 12, 25, 0, 1, 2], dtype=np.uint32)
+vals = np.array([1.0, 2.0, 0.4, 1.5, 1.0, 0.8, 3.0, 0.8, 0.9, 1.1], dtype=np.float32)
+ids = np.array([1001, 1002, 1003], dtype=np.int64)
+
+index = pyvsag.Index("sindi_v2", {
+    "dtype": "sparse",
+    "metric_type": "ip",
+    "dim": 128,
+    "index_param": {
+        "term_id_limit": 30000,
+        "window_size": 50000,
+        "doc_prune_ratio": 0.1,
+        "use_quantization": "fp16",
+        "use_reorder": True,
+        "rerank_type": "fp32",
+    },
+})
+index.build(index_pointers=ptrs, indices=cols, values=vals, ids=ids)
+
+q_ptrs = np.array([0, 2], dtype=np.uint32)
+q_cols = np.array([0, 3], dtype=np.uint32)
+q_vals = np.array([1.0, 1.5], dtype=np.float32)
+res_ids, res_dists = index.knn_search(
+    q_ptrs, q_cols, q_vals, k=2, parameters={"sindi_v2": {"n_candidate": 50}}
+)
 </code></pre>
-<p><code>save</code> and <code>load</code> raise <code>OSError</code> for file open/final stream I/O failures, and <code>VsagError</code> for native serialization/deserialization failures. A failed save is not transactional: it may leave a partial file. These methods use the native stream format; they do not add a new Python-only persistence format.</p>
-<h2 id="diagnosis"><a class="header" href="#diagnosis">Diagnosis</a></h2>
-<p><code>pyvsag</code> exposes the diagnosis layer of the library: static analysis of a built index, query-driven
-analysis of its search quality, and inspection of a serialized index file. None of them rebuilds
-the index or changes its configuration. Diagnosis (<code>get_stats</code>, <code>analyze</code>, <code>Index.from_file</code>, the
-diagnosis features of <code>supports</code> and the command line) supports HGraph indexes only;
-<code>pyvsag.analyze.inspect_file</code> reads the metadata of any serialized index file.</p>
+<p>For sparse HDF5 benchmark datasets used by <code>eval_performance</code>, <code>pyvsag.sparse</code> exports <code>load_sparse_hdf5(path, splits=("train", "test"), *, require_sparse=True)</code> (requires <code>h5py</code>) and <code>decode_sparse_bytes(buffer)</code>. See <a href="../scenarios/sparse_search.html">Sparse and Lexical Search</a> and <a href="../tuning/autotune_and_eval.html#hdf5-dataset-format">HDF5 Dataset Format</a>.</p>
+<h2 id="diagnostics-evaluation-and-cli-entry-points"><a class="header" href="#diagnostics-evaluation-and-cli-entry-points">Diagnostics, evaluation, and CLI entry points</a></h2>
+<p><code>pyvsag</code> includes programmatic modules and console commands for index health diagnosis (<code>pyvsag.analyze</code>) and benchmark evaluation (<code>pyvsag.eval</code>).</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>API</th><th>Returns</th><th>Purpose</th></tr>
+<tr><th>Entry point</th><th>Scope</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>index.get_stats()</code></td><td><code>dict</code></td><td>Static structure and health metrics of the HGraph index. Other indexes raise <code>ValueError</code>.</td></tr>
-<tr><td><code>index.analyze(queries, k, parameters=None, *, groundtruth=None, base=None, save_groundtruth=None, filter=None, missed_recall=None)</code></td><td><code>dict</code></td><td>Searches <code>queries</code>, keeps <code>k</code> neighbors per query and reports recall and latency. <code>missed_recall</code> adds per-query attribution of the missed reference neighbors. HGraph only; other indexes raise <code>ValueError</code>.</td></tr>
-<tr><td><code>index.supports(feature)</code></td><td><code>bool</code></td><td>Whether the index supports a named feature such as <code>"get_stats"</code>, <code>"analyze_index_by_search"</code>, <code>"knn_search"</code> or <code>"serialize_file"</code>. An unknown name raises <code>ValueError</code>. The diagnosis features <code>"get_stats"</code> and <code>"analyze_index_by_search"</code> return <code>False</code> for non-HGraph indexes.</td></tr>
-<tr><td><code>Index.from_file(path, build_parameter=None)</code></td><td><code>Index</code></td><td>Reopens a saved HGraph index file; the name, dtype and dimension come from the file. Loading another index type raises <code>RuntimeError</code> with a message naming the type.</td></tr>
-<tr><td><code>pyvsag.analyze.inspect_file(path)</code></td><td><code>dict</code></td><td>Reads the file metadata (<code>index_name</code>, <code>dim</code>, <code>data_type</code>, <code>metric_type</code>, <code>build_params</code>, …) without rebuilding the index.</td></tr>
+<tr><td><code>pyvsag analyze &lt;index_path&gt; [options]</code></td><td>CLI</td><td>Inspects an <code>hgraph</code> snapshot, optionally runs query recall/attribution analysis, and renders text, JSON, Markdown, or HTML reports.</td></tr>
+<tr><td><code>pyvsag-analyze-index</code> / <code>python -m pyvsag.analyze</code></td><td>CLI</td><td>Legacy diagnosis command preserving the original CLI option defaults.</td></tr>
+<tr><td><code>pyvsag eval &lt;job.yaml&gt;</code> / <code>pyvsag-eval</code></td><td>CLI</td><td>Executes <code>eval_performance</code>-compatible YAML evaluation jobs (<code>python -m pyvsag.eval</code>; requires <code>pyvsag[eval]</code>).</td></tr>
+<tr><td><code>pyvsag.analyze.inspect_file(path)</code></td><td>Python</td><td>Reads footer metadata (<code>index_name</code>, <code>dim</code>, <code>data_type</code>, <code>metric_type</code>, <code>build_params</code>) from any serialized index file.</td></tr>
+<tr><td><code>pyvsag.analyze.build_report(...)</code> / <code>render_report(...)</code></td><td>Python</td><td>Evaluates diagnostic rules (<code>lang="en"</code> or <code>"zh"</code>) and formats findings as <code>"text"</code>, <code>"json"</code>, <code>"markdown"</code>, or <code>"html"</code>.</td></tr>
+<tr><td><code>pyvsag.eval</code> (<code>EvalDataset</code>, <code>evaluate_build</code>, <code>evaluate_search</code>, <code>run_job</code>)</td><td>Python</td><td>Measures build throughput, memory, recall, and QPS from NumPy arrays or HDF5 datasets using the native evaluation core.</td></tr>
 </tbody>
 </table>
 </div>
-<p>The same diagnosis pipeline is available from the command line. The wheel installs the <code>pyvsag</code>
-command; <code>pyvsag analyze</code> loads a saved HGraph index file, optionally analyzes queries, and prints
-the report as JSON, text, Markdown or HTML (on a terminal the default format is text, otherwise
-JSON, or inferred from <code>-o</code>):</p>
-<pre><code class="language-bash">pyvsag analyze hgraph.index -q query.bin -b base.bin --ef 300
-</code></pre>
-<p>The legacy <code>pyvsag-analyze-index</code> command (also <code>python -m pyvsag.analyze</code>) keeps the original
-defaults. See <a href="../resources/analyze_index.html#command-line-pip">Command line (pip)</a> and
-<a href="../resources/analyze_index.html">Index Analysis</a>.</p>
-<p>Diagnosis reports are written in English by default and can be rendered in Chinese: pass
-<code>lang="zh"</code> to <code>pyvsag.analyze.build_report</code> (the default is <code>lang="en"</code>), or <code>--lang zh</code> to the
-command line, with <code>VSAG_REPORT_LANG=zh</code> as the fallback when the flag is omitted. The renderer
-labels and the finding titles, details and recommendations are translated; finding codes, metric
-names, statistics keys, missed-recall cause names, parameter names and severity tokens stay in
-English in every language. The language is fixed when the report is built:
-<code>pyvsag.analyze.render_report(report, fmt, lang=...)</code> raises <code>ValueError</code> when <code>lang</code> differs
-from <code>report.lang</code> — rebuild the report with <code>build_report(..., lang=...)</code> instead.</p>
-<p>Every statistics and analysis document carries an <code>_analysis</code> object:</p>
-<pre><code class="language-json">{
-  "_analysis": {
-    "schema_version": 1,
-    "index_type": "hgraph",
-    "analysis_type": "stats",
-    "status": "complete",
-    "consistency": "weak_snapshot",
-    "reference": "none"
-  }
-}
-</code></pre>
-<p><code>analysis_type</code> is <code>"stats"</code> for <code>get_stats</code> and <code>"search"</code> for <code>analyze</code>. <code>status</code> is <code>complete</code>
-when every applicable metric was computed, <code>partial</code> when some are listed under
-<code>_analysis.skipped</code>, and <code>not_applicable</code> when the request is valid but nothing can be computed
-(for example, search analysis of an empty index).</p>
-<h3 id="static-analysis"><a class="header" href="#static-analysis">Static analysis</a></h3>
-<p><code>get_stats()</code> reports what the HGraph index knows about itself without running a search. Other
-index types raise <code>ValueError</code>.</p>
-<pre><code class="language-python">stats = index.get_stats()
-print(stats["total_count"], stats["average_degree"])
-</code></pre>
-<h3 id="query-analysis"><a class="header" href="#query-analysis">Query analysis</a></h3>
-<p><code>analyze</code> runs searches against the HGraph index and reports how close they are to the reference
-neighbors. Other index types raise <code>ValueError</code>. <code>queries</code> is a two-dimensional matrix of dense
-queries; <code>k</code> is the number of neighbors kept per query and <code>parameters</code> takes the search
-parameters.</p>
-<p>Recall needs a reference, supplied with one of the keyword arguments below. Each accepts either an
-in-memory array, which is written to a temporary file for the duration of the call, or a path:</p>
-<ul>
-<li><code>groundtruth</code>: an <code>(num_queries, &gt;= k)</code> integer matrix of ids (or an <code>(ids, distances)</code> pair), or
-a path to a <code>.dev.gt</code> file. An ids-only matrix is stored with zero distances, so <code>recall_query</code>
-is meaningful but <code>avg_distance_query</code> is not; pass the <code>(ids, distances)</code> pair when the
-distances matter. For HGraph, whose analyzer reads the file, its header and size
-are checked like an array before the analysis starts: a missing or truncated file, a row count
-other than the number of queries, or fewer than <code>k</code> columns raises <code>ValueError</code>.</li>
-<li><code>base</code>: the original base data as a <code>float32</code> matrix, or a path to such a file. The analyzer
-computes exact ground truth from it.</li>
-<li><code>save_groundtruth</code>: a path that receives the ground truth the analyzer generated. The analyzer writes into a private (mode 0700) directory next to the path, and the path is replaced only by a complete ground truth file; otherwise an existing file is left unchanged and the report gives the reason under <code>_analysis.skipped.save_groundtruth_path</code>. An existing path that is not a regular file (a device node or FIFO, for example) raises <code>ValueError</code>. If the path is a symbolic link, the link itself is replaced and its target is never written. The directory of the path is opened when <code>analyze</code> starts, so renaming or replacing it with a link during the call cannot redirect the write.</li>
-</ul>
-<p><code>_analysis.reference</code> states how the recall reference was obtained: <code>exact</code> for supplied ground
-truth or original base vectors, <code>approximate</code> when it is derived from quantized codes, and <code>none</code>
-when no recall was computed. Options an index cannot consume are reported under
-<code>_analysis.skipped</code>. See <a href="../resources/analyze_index.html">Index Analysis</a> for the file layouts and
-the per-index metrics.</p>
-<pre><code class="language-python">report = index.analyze(
-    queries, 10, {"hgraph": {"ef_search": 100}}, base=base_vectors,
-)
-print(report["_analysis"]["reference"], report["recall_query"])
-</code></pre>
-<p><code>missed_recall</code> explains <em>why</em> the reference neighbors were missed, not just how many. Attribution
-is implemented for <code>HGraph</code> only, and its result is stored under the <code>missed_recall</code> root key of
-the dictionary; other indexes list <code>missed_recall</code> under <code>_analysis.skipped</code> instead.</p>
-<ul>
-<li><code>missed_recall=True</code> enables attribution with the defaults (up to <code>100</code> attributed queries and
-<code>20</code> sample details); the default <code>None</code> (or <code>False</code>) leaves it off.</li>
-<li>A mapping enables it with caps, for example <code>{"max_queries": 50, "max_details": 10}</code>. Only the
-<code>enable</code>, <code>max_queries</code> and <code>max_details</code> keys are accepted; an unknown key or an out-of-range
-count raises <code>ValueError</code>, and a value of the wrong type raises <code>TypeError</code>.</li>
-<li>Combining <code>missed_recall</code> with <code>parameters</code> that already contain <code>analyze.missed_recall</code> raises
-<code>ValueError</code>.</li>
-</ul>
-<pre><code class="language-python">report = index.analyze(
-    queries, 10, {"hgraph": {"ef_search": 100}},
-    groundtruth=ground_truth,
+<p>Programmatic diagnosis example (<code>hgraph</code> only for <code>get_stats</code>, <code>analyze</code>, and <code>Index.from_file</code>):</p>
+<pre><code class="language-python">import pyvsag
+
+info = pyvsag.analyze.inspect_file("hgraph.index")
+loaded = pyvsag.Index.from_file("hgraph.index")
+
+stats = loaded.get_stats()
+report = loaded.analyze(
+    queries,
+    10,
+    {"hgraph": {"ef_search": 100}},
+    base=base_vectors,
     missed_recall={"max_queries": 50, "max_details": 10},
 )
-print(report["missed_recall"]["summary"])
+print(stats["_analysis"]["status"], report["recall_query"])
 </code></pre>
-<p>Filters are not supported yet; pass <code>filter=None</code>. Invalid arguments (for example <code>k &lt; 1</code>, a wrong
-dtype or dimension, or an <code>analyze</code> key set both in <code>parameters</code> and as a keyword argument) raise
-<code>ValueError</code>, and failures reported by the library raise <code>RuntimeError</code>.</p>
-<h3 id="reopening-an-index-file"><a class="header" href="#reopening-an-index-file">Reopening an index file</a></h3>
-<p><code>Index.from_file</code> loads a saved HGraph index without repeating its build parameters. Loading a
-file of another index type raises <code>RuntimeError</code> with a message naming the type found in the file:</p>
-<pre><code class="language-python">info = pyvsag.analyze.inspect_file("index.bin")
-print(info["index_name"], info["dim"], info["metric_type"])
-
-loaded = pyvsag.Index.from_file("index.bin")
-assert loaded.get_num_elements() == index.get_num_elements()
-</code></pre>
-<p><code>build_parameter</code> (a JSON <code>str</code>, <code>dict</code> or <code>Mapping</code>) overrides the parameters recorded in the
-file; it is only needed for files that do not record enough metadata to reopen themselves. For
-those files the index name, data type and dimension come from it, so include a <code>type</code> entry (or
-<code>index_param.type</code>) so the loaded index is recognized as HGraph and diagnosis operations accept
-it.
-File-backed storage named in it (<code>buffer_io</code>, <code>mmap_io</code>, <code>async_io</code> or <code>uring_io</code> with a file
-path) is ignored and the loaded copy is kept in memory, so reopening a snapshot never writes to
-the producer’s backing files.</p>
-<h2 id="index-operations"><a class="header" href="#index-operations">Index Operations</a></h2>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Method</th><th>Result</th><th>Notes</th></tr>
-</thead>
-<tbody>
-<tr><td><code>build(...)</code></td><td><code>list[int]</code> of failed IDs</td><td>Dense <code>build(vectors, ids, num_elements, dim)</code> or sparse <code>build(index_pointers, indices, values, ids)</code>.</td></tr>
-<tr><td><code>add(...)</code></td><td><code>list[int]</code> of failed IDs</td><td>The same two forms as <code>build</code>.</td></tr>
-<tr><td><code>remove(ids)</code></td><td><code>int</code></td><td>Removes a one-dimensional integer ID array and returns the number actually removed. A successful removal of no IDs returns <code>0</code>; errors raise.</td></tr>
-<tr><td><code>get_num_elements()</code></td><td><code>int</code></td><td>Current number of elements.</td></tr>
-<tr><td><code>get_memory_usage()</code></td><td><code>int</code></td><td>Index memory usage in bytes.</td></tr>
-<tr><td><code>check_id_exist(id)</code></td><td><code>bool</code></td><td>Whether an ID currently exists.</td></tr>
-<tr><td><code>get_min_max_id()</code></td><td><code>(min_id, max_id)</code></td><td>Native min/max IDs; errors raise rather than becoming a sentinel.</td></tr>
-<tr><td><code>calc_distances_by_id(query, ids)</code> (legacy alias <code>cal_distance_by_id</code>)</td><td><code>numpy.ndarray</code></td><td>One float32 distance per ID. Missing or removed IDs produce <code>NaN</code>; test with <code>numpy.isnan</code>.</td></tr>
-</tbody>
-</table>
-</div>
-<pre><code class="language-python"># Add two dense vectors.
-new_vectors = np.random.random((2, dim)).astype(np.float32)
-new_ids = np.array([10_001, 10_002], dtype=np.int64)
-index.add(new_vectors, new_ids, len(new_ids), dim)
-
-assert index.check_id_exist(10_001)
-print(index.get_num_elements(), index.get_memory_usage())
-print(index.get_min_max_id())
-
-# Distances from one query to a candidate list.
-candidate_ids = np.array([10_001, 10_002], dtype=np.int64)
-distances = index.calc_distances_by_id(query, candidate_ids)
-
-# Remove IDs; the return value is the number actually removed.
-removed = index.remove(candidate_ids)
-</code></pre>
-<p><code>add</code> accepts a flat contiguous array or a row-major two-dimensional matrix. Operation support
-remains index-dependent.</p>
-<p><code>calc_distances_by_id</code> takes one 1D float32 query whose length equals the index dimension and a 1D
-ID array. Queries of the wrong length and empty queries are rejected with <code>RuntimeError</code>, not
-treated as missing IDs. Other NumPy inputs are converted to contiguous float32 / int64 arrays, so
-views with positive or negative strides keep their logical order. It does not support sparse,
-multi-vector or multi-query input.</p>
-<h2 id="error-handling"><a class="header" href="#error-handling">Error Handling</a></h2>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Failure</th><th>What happens</th></tr>
-</thead>
-<tbody>
-<tr><td>Native operation failure, including ordinary and statistics searches</td><td><code>pyvsag.VsagError</code>, a <code>RuntimeError</code> subclass, with integer <code>.code</code>, public <code>.operation</code> and native message</td></tr>
-<tr><td>File open or final stream I/O failure in <code>save</code> / <code>load</code></td><td><code>OSError</code></td></tr>
-<tr><td>Wrong dtype, shape, layout, byte order or representable range</td><td><code>ValueError</code>; invalid call arguments raise <code>TypeError</code></td></tr>
-</tbody>
-</table>
-</div>
-<p><code>.code</code> uses the positive native C++ error value (the negative C ABI code is converted at the Python boundary). Ordinary searches no longer silently substitute empty or padded results for errors. Successful dense KNN returns only actual hits; sparse batches keep their rectangular shape and use <code>(-1, +inf)</code> padding. Build/add return failed IDs even when some vectors were inserted successfully; an empty list means none failed. Existing code that ignores their return values still works.</p>
-<pre><code class="language-python">try:
-    result_ids, distances = index.knn_search(query, 10, search_params)
-except pyvsag.VsagError as error:
-    print(error.operation, error.code, str(error))
-</code></pre>
-<p>CSR integer inputs are range-checked before conversion to <code>uint32</code>; negative and overflowing indices are rejected. Sparse values that overflow during conversion to float32 are rejected rather than passed as infinities. Non-contiguous supported ID/CSR inputs are copied in logical order; dense vector dtype/layout rules remain unchanged.</p>
-<h2 id="logging"><a class="header" href="#logging">Logging</a></h2>
-<pre><code class="language-python">pyvsag.set_logger_off()     # silence the library
-pyvsag.set_logger_info()    # important information only
-pyvsag.set_logger_debug()   # detailed debug output
-</code></pre>
-<p><code>pyvsag.__version__</code> holds the package version.</p>
-<h2 id="threads-and-processes"><a class="header" href="#threads-and-processes">Threads and Processes</a></h2>
+<p>Key <code>analyze(...)</code> rules:</p>
 <ul>
-<li>The GIL is released during every call into the C++ library, and the library’s internal OpenMP
-threads are unaffected by it. Control their count with <code>OMP_NUM_THREADS</code>. Concurrent searches
-from several Python threads are supported; other concurrent operations follow the rules of the
-C++ index.</li>
-<li><code>pyvsag</code> can share a process with other OpenMP users such as PyTorch and scikit-learn;
-<code>tests/python/test_openmp_coexistence.py</code> runs every import order.</li>
-<li>With <code>multiprocessing</code>, use the <code>spawn</code> start method; do not share an index across <code>fork</code>.</li>
-<li>A shallow <code>copy.copy(index)</code> shares the same native index; the native index is released when the
-last reference goes away.</li>
+<li><strong>Recall references:</strong> Pass <code>base</code> (2D <code>float32</code> array or file path) to compute exact ground truth, or <code>groundtruth</code> (<code>(num_queries, &gt;= k)</code> integer ID matrix, <code>(ids, distances)</code> tuple, or <code>.dev.gt</code> path). Use <code>save_groundtruth</code> to atomically persist generated ground truth to a regular file path.</li>
+<li><strong>Missed-recall attribution:</strong> Pass <code>missed_recall=True</code> (defaults: up to <code>100</code> queries, <code>20</code> detailed samples) or a dict with <code>enable</code>, <code>max_queries</code>, and <code>max_details</code>. Do not set <code>analyze.missed_recall</code> simultaneously inside <code>parameters</code>.</li>
+<li><strong>Report language and <code>_analysis</code> envelope:</strong> Pass <code>lang="zh"</code> to <code>build_report(...)</code> or <code>--lang zh</code> (or <code>VSAG_REPORT_LANG=zh</code>) on the CLI for Chinese report text. Every <code>get_stats()</code> and <code>analyze()</code> dict contains an <code>_analysis</code> block reporting <code>schema_version</code>, <code>analysis_type</code> (<code>"stats"</code> or <code>"search"</code>), <code>status</code> (<code>"complete"</code>, <code>"partial"</code>, or <code>"not_applicable"</code>), and <code>reference</code> (<code>"exact"</code>, <code>"approximate"</code>, or <code>"none"</code>).</li>
+<li><strong><code>Index.from_file</code> memory safety:</strong> When reopening an <code>hgraph</code> snapshot, any file-backed IO paths (<code>buffer_io</code>, <code>mmap_io</code>, <code>async_io</code>, <code>uring_io</code>) in <code>build_parameter</code> are loaded into memory so diagnosis never mutates the producer’s backing files.</li>
 </ul>
-<h2 id="relationship-with-the-c-library"><a class="header" href="#relationship-with-the-c-library">Relationship with the C++ Library</a></h2>
-<p><code>pyvsag</code> wraps the same <code>vsag::Index</code> implementation as C++ and shares the underlying index
-binaries, so behavior and performance characteristics match. You can build an index in Python and
-load it in C++ (and vice versa) as long as parameters match. Most C++ parameters are passed as the
-same JSON fields, and new index types, quantizers and metrics ship with the next <code>pyvsag</code> release.</p>
-<p>The released wheel is built with <code>ENABLE_LIBAIO=OFF</code>, so it has no libaio dependency. The
-<code>async_io</code> I/O type can still be selected, but it falls back to a buffered compatibility backend
-(single <code>buffer_io</code>-style reads and no fsync after writes) and logs a one-time warning. To get the
-real libaio path, build locally with <code>VSAG_ENABLE_LIBAIO=ON pip install python/</code>. See
-<a href="../resources/disk_index.html">Disk Index</a>.</p>
-<h2 id="nodejs-equivalents"><a class="header" href="#nodejs-equivalents">Node.js Equivalents</a></h2>
-<p>The Node.js <code>calcDistancesById(query, ids)</code> and legacy <code>calDistanceById(query, ids)</code> return a 1D
-<code>Float32Array</code>. They require exactly <code>Float32Array</code> queries and <code>BigInt64Array</code> IDs (other array
-kinds throw <code>TypeError</code>), validate the actual query length through the C++ Dataset API, and throw
-<code>Error</code> with the C++ message on operation failure. Missing or removed IDs produce a <code>NaN</code>
-distance (test with <code>Number.isNaN</code>); they are not operation failures.</p>
+<p>See <a href="../tuning/diagnostics.html">Online Optimization and Diagnostics</a> and <a href="../tuning/autotune_and_eval.html">Automated Tuning and Evaluation</a> for full CLI flags, report schemas, and <code>pyvsag.eval</code> workflows.</p>
+<h2 id="error-handling-logging-and-concurrency"><a class="header" href="#error-handling-logging-and-concurrency">Error handling, logging, and concurrency</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Failure category</th><th>Exception raised</th><th>Details</th></tr>
+</thead>
+<tbody>
+<tr><td>Native index operation failure (<code>build</code>, <code>add</code>, <code>remove</code>, search, <code>calc_distances_by_id</code>)</td><td><code>pyvsag.VsagError</code></td><td>Subclass of <code>RuntimeError</code> exposing positive integer <code>.code</code>, method name <code>.operation</code>, and <code>.message</code>.</td></tr>
+<tr><td>File open or stream I/O failure in <code>save</code> / <code>load</code></td><td><code>OSError</code></td><td>Failed <code>save</code> calls are not transactional and may leave partial output files; write to a temp file and rename atomically in production.</td></tr>
+<tr><td>Invalid dtype, shape, contiguity, byte order, or value range</td><td><code>ValueError</code> / <code>TypeError</code></td><td>Raised before crossing the C ABI boundary (<code>NotImplementedError</code> if <code>filter</code> is non-<code>None</code> in <code>analyze</code>).</td></tr>
+<tr><td>Constructor, <code>Index.from_file</code>, or native <code>analyze</code> failure</td><td><code>RuntimeError</code></td><td><code>Index(...)</code> raises <code>RuntimeError</code> on unsupported index names or malformed creation JSON.</td></tr>
+</tbody>
+</table>
+</div>
+<pre><code class="language-python">try:
+    result_ids, distances = index.knn_search(query, 10, {"hgraph": {"ef_search": 100}})
+except pyvsag.VsagError as err:
+    print(err.operation, err.code, err.message)
+</code></pre>
+<p>Logging and runtime controls:</p>
+<pre><code class="language-python">pyvsag.set_logger_off()     # disable native VSAG log output
+pyvsag.set_logger_info()    # log INFO and above
+pyvsag.set_logger_debug()   # log DEBUG and above
+print(pyvsag.__version__)
+</code></pre>
+<ul>
+<li><strong>Threads and GIL:</strong> Every native call releases the Python GIL. Concurrent <code>knn_search</code> and <code>range_search</code> calls from multiple Python threads are safe; internal OpenMP build/search parallelism is controlled via <code>OMP_NUM_THREADS</code>.</li>
+<li><strong>OpenMP coexistence and <code>multiprocessing</code>:</strong> <code>pyvsag</code> isolates its bundled OpenMP symbols so it can be imported alongside PyTorch and scikit-learn in any order (verified against <code>torch==2.15.0</code> and <code>scikit-learn==1.9.1</code> with <code>KMP_DUPLICATE_LIB_OK=FALSE</code>). With <code>multiprocessing</code>, always use the <code>spawn</code> start method — never share an <code>Index</code> across <code>fork</code>.</li>
+<li><strong>Shallow copies:</strong> <code>copy.copy(index)</code> shares the underlying native handle; the native index is destroyed when the last Python reference is garbage-collected.</li>
+</ul>
+<h2 id="next-steps"><a class="header" href="#next-steps">Next steps</a></h2>
+<ul>
+<li><a href="quickstart.html">5-Minute Quickstart</a> and <a href="core_concepts.html">Core Concepts</a> — review end-to-end index creation, distance metrics, and JSON parameter structure.</li>
+<li><a href="../scenarios/dense_search.html">Dense Vector Search</a> and <a href="../scenarios/sparse_search.html">Sparse and Lexical Search</a> — choose Tier 1 configurations for <code>hgraph</code>, <code>ivf</code>, and <code>sindi_v2</code>.</li>
+<li><a href="../scenarios/persistence.html">Persistence and Serialization</a> and <a href="../scenarios/index_lifecycle.html">Index Lifecycle and Mutability</a> — manage snapshots, incremental <code>add</code> / <code>remove</code>, and cross-language C++/Python loading.</li>
+<li><a href="../tuning/diagnostics.html">Online Optimization and Diagnostics</a> and <a href="../tuning/autotune_and_eval.html">Automated Tuning and Evaluation</a> — run <code>pyvsag analyze</code> and <code>pyvsag.eval</code>.</li>
+<li><a href="../api/">C++ API Reference</a>, <a href="c_api.html">C API</a>, and <a href="../api/typescript.html">Node.js / TypeScript (<code>vsag</code>)</a> — compare capabilities across language bindings.</li>
+</ul>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../guide/c_api.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../api/types.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../indexes/index.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../guide/c_api.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -738,11 +816,11 @@ distance (test with <code>Number.isNaN</code>); they are not operation failures.
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../guide/c_api.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../api/types.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../indexes/index.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../guide/c_api.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

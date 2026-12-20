@@ -28,13 +28,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -49,14 +51,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -89,16 +118,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -134,14 +334,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -156,6 +376,6 @@
         <!-- Custom theme stylesheets -->
     </head>
     <body class="sidebar-iframe-inner">
-        <ol class="chapter"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="index.html" target="_parent">介绍</a></span></li><li class="chapter-item expanded "><li class="part-title">用户指南</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/installation.html" target="_parent"><strong aria-hidden="true">1.</strong> 安装</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/quickstart.html" target="_parent"><strong aria-hidden="true">2.</strong> 5 分钟快速上手</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/search_statistics.html" target="_parent"><strong aria-hidden="true">3.</strong> 查询统计信息</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/c_api.html" target="_parent"><strong aria-hidden="true">4.</strong> C API</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/pyvsag.html" target="_parent"><strong aria-hidden="true">5.</strong> pyvsag</a></span></li><li class="chapter-item expanded "><li class="part-title">索引</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/index.html" target="_parent"><strong aria-hidden="true">6.</strong> 总览</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/index_parameters.html" target="_parent"><strong aria-hidden="true">7.</strong> 索引参数</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/hgraph.html" target="_parent"><strong aria-hidden="true">8.</strong> HGraph</a></span><ol class="section"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/adaptive_pruning.html" target="_parent"><strong aria-hidden="true">8.1.</strong> 自适应邻居剪枝</a></span></li></ol><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/lazy_hgraph.html" target="_parent"><strong aria-hidden="true">9.</strong> LazyHGraph</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/ivf.html" target="_parent"><strong aria-hidden="true">10.</strong> IVF</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/sindi.html" target="_parent"><strong aria-hidden="true">11.</strong> SINDI</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/sindi_v2.html" target="_parent"><strong aria-hidden="true">12.</strong> SINDI_V2</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/simq.html" target="_parent"><strong aria-hidden="true">13.</strong> SIMQ</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/pyramid.html" target="_parent"><strong aria-hidden="true">14.</strong> Pyramid</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/brute_force.html" target="_parent"><strong aria-hidden="true">15.</strong> BruteForce</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/warp.html" target="_parent"><strong aria-hidden="true">16.</strong> WARP</a></span></li><li class="chapter-item expanded "><li class="part-title">量化</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/index.html" target="_parent"><strong aria-hidden="true">17.</strong> 总览</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/fp32.html" target="_parent"><strong aria-hidden="true">18.</strong> FP32（基线）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/fp16_bf16.html" target="_parent"><strong aria-hidden="true">19.</strong> 半精度浮点（FP16 / BF16）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/sq.html" target="_parent"><strong aria-hidden="true">20.</strong> 标量量化（SQ4 / SQ8）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/sq_uniform.html" target="_parent"><strong aria-hidden="true">21.</strong> Uniform 标量量化（SQ4 / SQ8 Uniform）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/pq.html" target="_parent"><strong aria-hidden="true">22.</strong> 乘积量化（PQ）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/pqfs.html" target="_parent"><strong aria-hidden="true">23.</strong> PQ FastScan</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/rabitq.html" target="_parent"><strong aria-hidden="true">24.</strong> RaBitQ</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/saq.html" target="_parent"><strong aria-hidden="true">25.</strong> SAQ（分段码字调整量化）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/rabitq_split.html" target="_parent"><strong aria-hidden="true">26.</strong> RaBitQ x+y Split</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/quantization_transform.html" target="_parent"><strong aria-hidden="true">27.</strong> 量化变换（TQ）</a></span></li><li class="chapter-item expanded "><li class="part-title">开发者指南</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/code_structure.html" target="_parent"><strong aria-hidden="true">28.</strong> 代码目录结构</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/lite_first.html" target="_parent"><strong aria-hidden="true">29.</strong> VSAG Lite</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/lite_rabitq_design.html" target="_parent"><strong aria-hidden="true">30.</strong> Lite RaBitQ 设计</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/coding_style.html" target="_parent"><strong aria-hidden="true">31.</strong> C++ 编码指南</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/new_index_checklist.html" target="_parent"><strong aria-hidden="true">32.</strong> 新索引接入检查清单</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/building.html" target="_parent"><strong aria-hidden="true">33.</strong> 编译构建</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/offline_build.html" target="_parent"><strong aria-hidden="true">34.</strong> 离线 / 内网环境构建</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/testing.html" target="_parent"><strong aria-hidden="true">35.</strong> 运行测试</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/contributing.html" target="_parent"><strong aria-hidden="true">36.</strong> 贡献到 VSAG</a></span></li><li class="chapter-item expanded "><li class="part-title">高级功能</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/search_reasoning.html" target="_parent"><strong aria-hidden="true">37.</strong> 搜索归因分析</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/build_and_train.html" target="_parent"><strong aria-hidden="true">38.</strong> 索引构建与训练</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/build_cache.html" target="_parent"><strong aria-hidden="true">39.</strong> HGraph 构建缓存</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/range_search.html" target="_parent"><strong aria-hidden="true">40.</strong> 范围搜索</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/calc_distance_by_id.html" target="_parent"><strong aria-hidden="true">41.</strong> 按 ID 计算距离</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/filtered_search.html" target="_parent"><strong aria-hidden="true">42.</strong> 过滤与混合搜索</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/iterator_search.html" target="_parent"><strong aria-hidden="true">43.</strong> 迭代式搜索</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/serialization.html" target="_parent"><strong aria-hidden="true">44.</strong> 序列化格式</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/new_serialization.html" target="_parent"><strong aria-hidden="true">45.</strong> 新序列化格式</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/chunked_serialization.html" target="_parent"><strong aria-hidden="true">46.</strong> 分块序列化格式</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/parallel_deserialization.html" target="_parent"><strong aria-hidden="true">47.</strong> 并行反序列化</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/memory.html" target="_parent"><strong aria-hidden="true">48.</strong> 内存管理</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/search_allocator.html" target="_parent"><strong aria-hidden="true">49.</strong> 搜索路径 Allocator</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/introspection.html" target="_parent"><strong aria-hidden="true">50.</strong> 索引自省</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/extensibility.html" target="_parent"><strong aria-hidden="true">51.</strong> 可扩展性</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/user_defined_io.html" target="_parent"><strong aria-hidden="true">52.</strong> 用户自定义 IO</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/enhance_graph.html" target="_parent"><strong aria-hidden="true">53.</strong> 图索引增强</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/extra_info.html" target="_parent"><strong aria-hidden="true">54.</strong> Extra Info（附加信息）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/index_lifecycle.html" target="_parent"><strong aria-hidden="true">55.</strong> 索引生命周期管理</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/hgraph_mci_companion.html" target="_parent"><strong aria-hidden="true">56.</strong> HGraph MCI 挂件</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/rpt_partition.html" target="_parent"><strong aria-hidden="true">57.</strong> 随机投影树分区</a></span></li><li class="chapter-item expanded "><li class="part-title">API 参考</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/index.html" target="_parent"><strong aria-hidden="true">58.</strong> 总览</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/factory_engine.html" target="_parent"><strong aria-hidden="true">59.</strong> Factory 与 Engine</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/index_class.html" target="_parent"><strong aria-hidden="true">60.</strong> Index</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/dataset.html" target="_parent"><strong aria-hidden="true">61.</strong> Dataset</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/search.html" target="_parent"><strong aria-hidden="true">62.</strong> 搜索请求与过滤器</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/serialization.html" target="_parent"><strong aria-hidden="true">63.</strong> 序列化类型</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/resource.html" target="_parent"><strong aria-hidden="true">64.</strong> 资源管理</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/types.html" target="_parent"><strong aria-hidden="true">65.</strong> 辅助类型</a></span></li><li class="chapter-item expanded "><li class="part-title">性能与调优</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/best_practices.html" target="_parent"><strong aria-hidden="true">66.</strong> 最佳实践</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/disk_index.html" target="_parent"><strong aria-hidden="true">67.</strong> 磁盘索引最佳实践</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/metric_semantics.html" target="_parent"><strong aria-hidden="true">68.</strong> 度量语义</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/optimizer.html" target="_parent"><strong aria-hidden="true">69.</strong> 优化器</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/performance.html" target="_parent"><strong aria-hidden="true">70.</strong> 标准环境性能参考</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/eval.html" target="_parent"><strong aria-hidden="true">71.</strong> 性能评估工具</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/autotune.html" target="_parent"><strong aria-hidden="true">72.</strong> AutoTune 工具</a></span><ol class="section"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/autotune_api_v1.html" target="_parent"><strong aria-hidden="true">72.1.</strong> AutoTune V1 CLI JSON 契约</a></span></li></ol><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/dataset_format.html" target="_parent"><strong aria-hidden="true">73.</strong> HDF5 数据集格式</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/analyze_index.html" target="_parent"><strong aria-hidden="true">74.</strong> 索引分析</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/check_compatibility.html" target="_parent"><strong aria-hidden="true">75.</strong> 兼容性检查工具</a></span></li><li class="chapter-item expanded "><li class="part-title">资源</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/faq.html" target="_parent"><strong aria-hidden="true">76.</strong> FAQ 常见问题</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/release_notes.html" target="_parent"><strong aria-hidden="true">77.</strong> 版本日志</a></span><ol class="section"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/release_notes/v1.0.html" target="_parent"><strong aria-hidden="true">77.1.</strong> VSAG 1.0</a></span></li></ol><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/roadmap_2025.html" target="_parent"><strong aria-hidden="true">78.</strong> VSAG 1.0 历史路线图</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/community.html" target="_parent"><strong aria-hidden="true">79.</strong> 开源社区</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/filing_issues_with_agent.html" target="_parent"><strong aria-hidden="true">80.</strong> 使用 AI Agent 创建 Issue</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/related_projects.html" target="_parent"><strong aria-hidden="true">81.</strong> 关联项目</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/research_papers.html" target="_parent"><strong aria-hidden="true">82.</strong> 科研论文</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="misc/contributors.html" target="_parent"><strong aria-hidden="true">83.</strong> 贡献者列表</a></span></li></ol>
+        <ol class="chapter"><li class="chapter-item expanded "><li class="part-title">快速上手与核心概念</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="index.html" target="_parent"><strong aria-hidden="true">1.</strong> 总览</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/installation.html" target="_parent"><strong aria-hidden="true">2.</strong> 安装</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/quickstart.html" target="_parent"><strong aria-hidden="true">3.</strong> 5 分钟快速上手</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/core_concepts.html" target="_parent"><strong aria-hidden="true">4.</strong> 核心概念</a></span></li><li class="chapter-item expanded "><li class="part-title">场景实战指南</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="scenarios/dense_search.html" target="_parent"><strong aria-hidden="true">5.</strong> 稠密向量检索</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="scenarios/sparse_search.html" target="_parent"><strong aria-hidden="true">6.</strong> 稀疏向量检索</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="scenarios/multi_vector_search.html" target="_parent"><strong aria-hidden="true">7.</strong> 多向量检索（ColBERT / MaxSim）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/filtered_search.html" target="_parent"><strong aria-hidden="true">8.</strong> 过滤与混合搜索</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/extra_info.html" target="_parent"><strong aria-hidden="true">9.</strong> Extra Info（附加信息）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="scenarios/query_modes.html" target="_parent"><strong aria-hidden="true">10.</strong> 查询模式：范围、迭代与按 ID 算距离</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="scenarios/multi_tenant_search.html" target="_parent"><strong aria-hidden="true">11.</strong> 多租户与分区检索</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="scenarios/disk_search.html" target="_parent"><strong aria-hidden="true">12.</strong> 磁盘与低内存检索</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="scenarios/persistence.html" target="_parent"><strong aria-hidden="true">13.</strong> 持久化与加载</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="scenarios/index_lifecycle.html" target="_parent"><strong aria-hidden="true">14.</strong> 索引生命周期与增量更新</a></span></li><li class="chapter-item expanded "><li class="part-title">选型、调优与生产集成</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="tuning/selection_guide.html" target="_parent"><strong aria-hidden="true">15.</strong> 索引与量化选型指南</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="tuning/autotune_and_eval.html" target="_parent"><strong aria-hidden="true">16.</strong> 自动调优与性能评估</a></span><ol class="section"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/autotune_api_v1.html" target="_parent"><strong aria-hidden="true">16.1.</strong> AutoTune V1 CLI JSON 契约</a></span></li></ol><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="tuning/diagnostics.html" target="_parent"><strong aria-hidden="true">17.</strong> 在线调优与索引诊断</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="tuning/runtime_integration.html" target="_parent"><strong aria-hidden="true">18.</strong> 生产运行时与内核集成</a></span></li><li class="chapter-item expanded "><li class="part-title">参考手册</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/index.html" target="_parent"><strong aria-hidden="true">19.</strong> 索引</a></span><ol class="section"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/hgraph.html" target="_parent"><strong aria-hidden="true">19.1.</strong> HGraph</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/ivf.html" target="_parent"><strong aria-hidden="true">19.2.</strong> IVF</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/sindi_v2.html" target="_parent"><strong aria-hidden="true">19.3.</strong> SINDI_V2</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/simq.html" target="_parent"><strong aria-hidden="true">19.4.</strong> SIMQ</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/lazy_hgraph.html" target="_parent"><strong aria-hidden="true">19.5.</strong> LazyHGraph</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/pyramid.html" target="_parent"><strong aria-hidden="true">19.6.</strong> Pyramid</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/brute_force.html" target="_parent"><strong aria-hidden="true">19.7.</strong> BruteForce</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/warp.html" target="_parent"><strong aria-hidden="true">19.8.</strong> WARP</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/sindi.html" target="_parent"><strong aria-hidden="true">19.9.</strong> SINDI（旧版）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/adaptive_pruning.html" target="_parent"><strong aria-hidden="true">19.10.</strong> 自适应邻居剪枝（实验性）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/hgraph_mci_companion.html" target="_parent"><strong aria-hidden="true">19.11.</strong> HGraph MCI 伴随索引（实验性）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/enhance_graph.html" target="_parent"><strong aria-hidden="true">19.12.</strong> 图索引增强（实验性）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/rpt_partition.html" target="_parent"><strong aria-hidden="true">19.13.</strong> 随机投影树分区（实验性）</a></span></li></ol><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/index.html" target="_parent"><strong aria-hidden="true">20.</strong> 量化</a></span><ol class="section"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/fp32.html" target="_parent"><strong aria-hidden="true">20.1.</strong> FP32（基线）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/fp16_bf16.html" target="_parent"><strong aria-hidden="true">20.2.</strong> 半精度浮点（FP16 / BF16）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/sq.html" target="_parent"><strong aria-hidden="true">20.3.</strong> 标量量化（SQ4 / SQ8）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/sq_uniform.html" target="_parent"><strong aria-hidden="true">20.4.</strong> Uniform 标量量化（SQ4 / SQ8 Uniform）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/rabitq.html" target="_parent"><strong aria-hidden="true">20.5.</strong> RaBitQ</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/rabitq_split.html" target="_parent"><strong aria-hidden="true">20.6.</strong> RaBitQ x+y Split</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/pq.html" target="_parent"><strong aria-hidden="true">20.7.</strong> 乘积量化（PQ）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/pqfs.html" target="_parent"><strong aria-hidden="true">20.8.</strong> PQ FastScan</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/saq.html" target="_parent"><strong aria-hidden="true">20.9.</strong> SAQ（分段码字调整量化）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/quantization_transform.html" target="_parent"><strong aria-hidden="true">20.10.</strong> 量化变换（TQ）</a></span></li></ol><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/index_parameters.html" target="_parent"><strong aria-hidden="true">21.</strong> 索引参数</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/index.html" target="_parent"><strong aria-hidden="true">22.</strong> C++ API 参考</a></span><ol class="section"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/factory_engine.html" target="_parent"><strong aria-hidden="true">22.1.</strong> Factory 与 Engine</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/index_class.html" target="_parent"><strong aria-hidden="true">22.2.</strong> Index</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/dataset.html" target="_parent"><strong aria-hidden="true">22.3.</strong> Dataset</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/search.html" target="_parent"><strong aria-hidden="true">22.4.</strong> 搜索请求与过滤器</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/serialization.html" target="_parent"><strong aria-hidden="true">22.5.</strong> 序列化类型</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/resource.html" target="_parent"><strong aria-hidden="true">22.6.</strong> 资源管理</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/types.html" target="_parent"><strong aria-hidden="true">22.7.</strong> 辅助类型</a></span></li></ol><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/pyvsag.html" target="_parent"><strong aria-hidden="true">23.</strong> Python (pyvsag)</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/c_api.html" target="_parent"><strong aria-hidden="true">24.</strong> C API</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/typescript.html" target="_parent"><strong aria-hidden="true">25.</strong> Node.js / TypeScript（vsag）</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/lite_first.html" target="_parent"><strong aria-hidden="true">26.</strong> VSAG Lite（实验性）</a></span></li><li class="chapter-item expanded "><li class="part-title">架构、贡献与项目资源</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/building.html" target="_parent"><strong aria-hidden="true">27.</strong> 编译构建</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/offline_build.html" target="_parent"><strong aria-hidden="true">28.</strong> 离线 / 内网环境构建</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/code_structure.html" target="_parent"><strong aria-hidden="true">29.</strong> 代码目录结构</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/coding_style.html" target="_parent"><strong aria-hidden="true">30.</strong> C++ 编码指南</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/new_index_checklist.html" target="_parent"><strong aria-hidden="true">31.</strong> 新索引接入检查清单</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/testing.html" target="_parent"><strong aria-hidden="true">32.</strong> 运行测试</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/contributing.html" target="_parent"><strong aria-hidden="true">33.</strong> 贡献到 VSAG</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/filing_issues_with_agent.html" target="_parent"><strong aria-hidden="true">34.</strong> 使用 AI Agent 创建 Issue</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/faq.html" target="_parent"><strong aria-hidden="true">35.</strong> FAQ 常见问题</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/release_notes.html" target="_parent"><strong aria-hidden="true">36.</strong> 版本日志</a></span><ol class="section"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/release_notes/v1.1.html" target="_parent"><strong aria-hidden="true">36.1.</strong> VSAG 1.1</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/release_notes/v1.0.html" target="_parent"><strong aria-hidden="true">36.2.</strong> VSAG 1.0</a></span></li></ol><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/research_papers.html" target="_parent"><strong aria-hidden="true">37.</strong> 科研论文</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/related_projects.html" target="_parent"><strong aria-hidden="true">38.</strong> 关联项目</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/community.html" target="_parent"><strong aria-hidden="true">39.</strong> 开源社区</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="misc/contributors.html" target="_parent"><strong aria-hidden="true">40.</strong> 贡献者列表</a></span></li></ol>
     </body>
 </html>

@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,27 +524,30 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="resource-management"><a class="header" href="#resource-management">Resource Management</a></h1>
-<p>VSAG lets you take control of the memory and threads it uses. This page covers
-<a href="#allocator"><code>Allocator</code></a> (custom memory management), <a href="#threadpool"><code>ThreadPool</code></a> (custom
-concurrency), <a href="#resource"><code>Resource</code></a> (a bundle of the two shared by an <a href="factory_engine.html#engine"><code>Engine</code></a>),
-the process-wide <a href="#options"><code>Options</code></a> singleton, and the pluggable <a href="#logger"><code>Logger</code></a>.</p>
-<p>Runnable samples: <code>examples/cpp/201_custom_allocator.cpp</code>, <code>202_custom_logger.cpp</code>, and
-<code>203_custom_thread_pool.cpp</code>. See also <a href="../advanced/memory.html">Memory Management</a> and
-<a href="../advanced/extensibility.html">Extensibility</a>.</p>
+                        <!-- vsag-doc
+tier: 1
+category: api
+status: recommended
+languages: cpp
+-->
+<h1 id="resource-management"><a class="header" href="#resource-management">Resource Management</a></h1>
+<p>VSAG lets host applications control memory allocation, background worker threads, and logging. This page covers <a href="#allocator"><code>Allocator</code></a> (plus <code>AllocatorWrapper&lt;T&gt;</code>), <a href="#threadpool"><code>ThreadPool</code></a>, <a href="#resource"><code>Resource</code></a>, <a href="#searchresource"><code>SearchResource</code></a>, the process-wide <a href="#options"><code>Options</code></a> singleton, and the pluggable <a href="#logger"><code>Logger</code></a>.</p>
+<p>Runnable samples: <code>examples/cpp/201_custom_allocator.cpp</code>, <code>examples/cpp/202_custom_logger.cpp</code>, and <code>examples/cpp/203_custom_thread_pool.cpp</code>. See also <a href="../tuning/runtime_integration.html#memory-and-resource-management">Memory and resource management</a> and <a href="../tuning/runtime_integration.html#extensibility">Logging and runtime extensibility</a>.</p>
 <h2 id="allocator"><a class="header" href="#allocator"><code>Allocator</code></a></h2>
-<p>Declared in <code>vsag/allocator.h</code>. An abstract interface for custom memory management. Implement it to
-route all of an index’s allocations through your own pool, arena, or accounting layer, then pass it to
-<a href="factory_engine.html#createindex"><code>Factory::CreateIndex</code></a> or a <a href="#resource"><code>Resource</code></a>.</p>
+<p>Declared in <code>include/vsag/allocator.h</code>. Abstract interface for custom memory management. Implement <code>Allocator</code> to route index or search allocations through an application pool, arena, or quota tracker, then pass it to <a href="factory_engine.html#createindex"><code>Factory::CreateIndex</code></a>, <a href="#resource"><code>Resource</code></a>, or <a href="search.html#resource--iterator-fields"><code>SearchRequest::search_allocator_</code></a>.</p>
 <pre><code class="language-cpp">class Allocator {
 public:
+    virtual ~Allocator() = default;
     virtual std::string Name() = 0;
     virtual void* Allocate(uint64_t size) = 0;
     virtual void Deallocate(void* p) = 0;
     virtual void* Reallocate(void* p, uint64_t size) = 0;
 
-    template &lt;typename T, typename... Args&gt; T* New(Args&amp;&amp;... args);  // Allocate + construct
-    template &lt;typename T&gt; void Delete(T* p);                          // destruct + Deallocate
+    template &lt;typename T, typename... Args&gt;
+    T* New(Args&amp;&amp;... args);  // Allocate + placement construct
+
+    template &lt;typename T&gt;
+    void Delete(T* p);       // destruct + Deallocate
 };
 </code></pre>
 <div class="table-wrapper">
@@ -333,22 +556,25 @@ public:
 <tr><th>Member</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>Name()</code></td><td>Identifier for the allocator implementation (used in diagnostics).</td></tr>
-<tr><td><code>Allocate(size)</code></td><td>Return a block of at least <code>size</code> bytes.</td></tr>
-<tr><td><code>Deallocate(p)</code></td><td>Free a block previously returned by this allocator.</td></tr>
-<tr><td><code>Reallocate(p, size)</code></td><td>Resize a block, preserving contents.</td></tr>
-<tr><td><code>New&lt;T&gt;(args...)</code></td><td>Helper: allocate and construct a <code>T</code>; frees and rethrows if the constructor throws.</td></tr>
-<tr><td><code>Delete&lt;T&gt;(p)</code></td><td>Helper: destruct <code>*p</code> and free its storage (null-safe).</td></tr>
+<tr><td><code>Name()</code></td><td>Identifier string for this allocator implementation.</td></tr>
+<tr><td><code>Allocate(size)</code></td><td>Allocates a block of at least <code>size</code> bytes.</td></tr>
+<tr><td><code>Deallocate(p)</code></td><td>Frees a block previously allocated by this allocator.</td></tr>
+<tr><td><code>Reallocate(p, size)</code></td><td>Resizes a block allocated by this allocator while preserving prefix contents.</td></tr>
+<tr><td><code>New&lt;T&gt;(args...)</code></td><td>Allocates and placement-constructs <code>T</code>; frees memory and rethrows if <code>T(...)</code> throws.</td></tr>
+<tr><td><code>Delete&lt;T&gt;(p)</code></td><td>Runs <code>p-&gt;~T()</code> and frees storage (<code>nullptr</code>-safe).</td></tr>
 </tbody>
 </table>
 </div>
-<p>An allocator passed to an index must outlive that index. VSAG’s built-in allocator is available via
-<a href="factory_engine.html#static-resource-helpers"><code>Engine::CreateDefaultAllocator</code></a>.</p>
+<ul>
+<li>An external <code>Allocator</code> passed to an index or <code>Dataset</code> must outlive every object using it, and must be thread-safe when concurrent builds, searches, or <code>ParallelDeserialize</code> share it.</li>
+<li>Create VSAG’s default allocator via <a href="factory_engine.html#static-resource-helpers"><code>Engine::CreateDefaultAllocator</code></a>.</li>
+<li><code>include/vsag/allocator.h</code> also provides <code>template &lt;typename T&gt; class AllocatorWrapper</code>, an STL-compatible allocator adapter backed by <code>Allocator*</code> (used by <a href="types.html#utility-functions"><code>RPTPartitionResult</code></a>).</li>
+</ul>
 <h2 id="threadpool"><a class="header" href="#threadpool"><code>ThreadPool</code></a></h2>
-<p>Declared in <code>vsag/thread_pool.h</code>. An abstract task executor. Supply your own to make VSAG share your
-application’s threads instead of spawning its own.</p>
+<p>Declared in <code>include/vsag/thread_pool.h</code>. Abstract task executor allowing VSAG to schedule concurrent work onto an application-managed thread pool instead of spawning private threads.</p>
 <pre><code class="language-cpp">class ThreadPool {
 public:
+    virtual ~ThreadPool() = default;
     virtual void WaitUntilEmpty() = 0;
     virtual void SetQueueSizeLimit(std::uint64_t limit) = 0;
     virtual void SetPoolSize(std::uint64_t limit) = 0;
@@ -361,28 +587,26 @@ public:
 <tr><th>Member</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>WaitUntilEmpty()</code></td><td>Block until all enqueued tasks finish.</td></tr>
-<tr><td><code>SetQueueSizeLimit(limit)</code></td><td>Cap the pending-task queue; behavior past the cap is implementation-defined.</td></tr>
-<tr><td><code>SetPoolSize(limit)</code></td><td>Cap the number of worker threads.</td></tr>
-<tr><td><code>Enqueue(task)</code></td><td>Submit a task; returns a <code>std::future&lt;void&gt;</code> for its completion.</td></tr>
+<tr><td><code>WaitUntilEmpty()</code></td><td>Blocks until all currently enqueued tasks finish executing.</td></tr>
+<tr><td><code>SetQueueSizeLimit(limit)</code></td><td>Sets the maximum pending task queue capacity.</td></tr>
+<tr><td><code>SetPoolSize(limit)</code></td><td>Sets the maximum worker thread count.</td></tr>
+<tr><td><code>Enqueue(task)</code></td><td>Submits <code>task</code> for asynchronous execution and returns its <code>std::future&lt;void&gt;</code>.</td></tr>
 </tbody>
 </table>
 </div>
-<p>A ready-made pool can be created with
-<a href="factory_engine.html#static-resource-helpers"><code>Engine::CreateThreadPool</code></a>.</p>
+<p>Obtain VSAG’s built-in thread pool with <a href="factory_engine.html#static-resource-helpers"><code>Engine::CreateThreadPool</code></a>.</p>
 <h2 id="resource"><a class="header" href="#resource"><code>Resource</code></a></h2>
-<p>Declared in <code>vsag/resource.h</code>. A <code>Resource</code> bundles an <a href="#allocator"><code>Allocator</code></a> and a
-<a href="#threadpool"><code>ThreadPool</code></a> so that an <a href="factory_engine.html#engine"><code>Engine</code></a> — and every index it
-creates — can share them.</p>
+<p>Declared in <code>include/vsag/resource.h</code>. Bundles an <a href="#allocator"><code>Allocator</code></a> and a <a href="#threadpool"><code>ThreadPool</code></a> so an <a href="factory_engine.html#engine"><code>Engine</code></a> and all indexes created from it share one resource configuration.</p>
 <pre><code class="language-cpp">class Resource {
 public:
     explicit Resource(Allocator* allocator, ThreadPool* thread_pool);
     explicit Resource(const std::shared_ptr&lt;Allocator&gt;&amp; allocator,
                       const std::shared_ptr&lt;ThreadPool&gt;&amp; thread_pool);
     explicit Resource();  // default allocator, no thread pool
+    virtual ~Resource() = default;
 
-    std::shared_ptr&lt;Allocator&gt; GetAllocator() const;
-    std::shared_ptr&lt;ThreadPool&gt; GetThreadPool() const;
+    virtual std::shared_ptr&lt;Allocator&gt; GetAllocator() const;
+    virtual std::shared_ptr&lt;ThreadPool&gt; GetThreadPool() const;
 };
 </code></pre>
 <div class="table-wrapper">
@@ -391,25 +615,68 @@ public:
 <tr><th>Constructor / method</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>Resource(Allocator*, ThreadPool*)</code></td><td>Use raw pointers you own. A null allocator means “create and own a default”; a null thread pool means “no pool”.</td></tr>
-<tr><td><code>Resource(shared_ptr, shared_ptr)</code></td><td>Same, with shared ownership.</td></tr>
-<tr><td><code>Resource()</code></td><td>Default allocator, no thread pool.</td></tr>
-<tr><td><code>GetAllocator()</code></td><td>The resource’s allocator (a default one if none was supplied).</td></tr>
-<tr><td><code>GetThreadPool()</code></td><td>The resource’s thread pool, or null if none was supplied.</td></tr>
+<tr><td><code>Resource(Allocator*, ThreadPool*)</code></td><td>Wraps caller-owned raw pointers (<code>nullptr</code> allocator creates a default; <code>nullptr</code> pool disables pooling).</td></tr>
+<tr><td><code>Resource(shared_ptr, shared_ptr)</code></td><td>Shares ownership of <code>allocator</code> and <code>thread_pool</code> (same null fallbacks).</td></tr>
+<tr><td><code>Resource()</code></td><td>Creates and owns a default allocator with no thread pool.</td></tr>
+<tr><td><code>GetAllocator()</code></td><td>Returns the active allocator (<code>std::shared_ptr&lt;Allocator&gt;</code>).</td></tr>
+<tr><td><code>GetThreadPool()</code></td><td>Returns the bound thread pool, or <code>nullptr</code> when none was configured.</td></tr>
 </tbody>
 </table>
 </div>
-<pre><code class="language-cpp">auto alloc = vsag::Engine::CreateDefaultAllocator();
-auto pool = vsag::Engine::CreateThreadPool(4).value();
-vsag::Resource resource(alloc, pool);
-vsag::Engine engine(&amp;resource);
-auto index = engine.CreateIndex("hgraph", params);
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+void
+shared_resource_example(const char* params) {
+    auto alloc = vsag::Engine::CreateDefaultAllocator();
+    auto pool = vsag::Engine::CreateThreadPool(4).value();
+    vsag::Resource resource(alloc, pool);
+    vsag::Engine engine(&amp;resource);
+    auto index = engine.CreateIndex("hgraph", params);
+    (void)index;
+    engine.Shutdown();
+}
 </code></pre>
+<h2 id="searchresource"><a class="header" href="#searchresource"><code>SearchResource</code></a></h2>
+<p>Declared in <code>include/vsag/search_resource.h</code>. Optional <code>Resource</code> subclass that attaches shared background query helpers and isolated blocking-read worker pools to an <a href="factory_engine.html#engine"><code>Engine</code></a> without changing the base <code>Resource</code> ABI:</p>
+<pre><code class="language-cpp">struct SearchResourceOptions {
+    std::optional&lt;uint32_t&gt; max_background_workers;  // omitted: visible CPUs - 1 (&lt;= 512); 0: no helpers
+};
+
+struct SearchIOResourceOptions {
+    std::optional&lt;uint32_t&gt; workers;  // omitted: min(32, max(4, 2 * CPUs)); 0: caller-thread reads
+};
+
+enum class SearchHelperPolicy { ONCE, ELASTIC };
+
+struct SearchExecutionOptions {
+    SearchHelperPolicy helper_policy{SearchHelperPolicy::ONCE};
+    std::optional&lt;SearchIOResourceOptions&gt; io;
+};
+
+class SearchResource : public Resource {
+public:
+    explicit SearchResource(const Resource&amp; common_resources,
+                            const SearchResourceOptions&amp; options = {});
+    SearchResource(const Resource&amp; common_resources,
+                   const SearchResourceOptions&amp; options,
+                   const SearchExecutionOptions&amp; execution_options);
+    SearchResource(const Resource&amp; common_resources, const SearchResource&amp; shared_search);
+    ~SearchResource() override;
+};
+</code></pre>
+<ul>
+<li>Keep <code>SearchResource</code> alive while any <code>Engine</code> borrows <code>&amp;search_resource</code>; indexes created by that engine retain the shared query execution context.</li>
+<li>Use <code>SearchResource(common_resources, shared_search)</code> to share one query worker group across multiple engines that use distinct allocators or build thread pools.</li>
+</ul>
 <h2 id="options"><a class="header" href="#options"><code>Options</code></a></h2>
-<p>Declared in <code>vsag/options.h</code>. A process-wide singleton for global configuration, accessed via
-<code>Options::Instance()</code>. Thread-safe. <code>Option</code> is a type alias for <code>Options</code>.</p>
-<pre><code class="language-cpp">vsag::Options::Instance().set_num_threads_building(8);
-vsag::Options::Instance().set_logger(&amp;my_logger);
+<p>Declared in <code>include/vsag/options.h</code>. Thread-safe process-wide singleton accessed through <code>Options::Instance()</code> (<code>Option</code> is a compatibility type alias for <code>Options</code>).</p>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+void
+configure_global_options(vsag::Logger* my_logger) {
+    vsag::Options::Instance().set_num_threads_building(8);
+    vsag::Options::Instance().set_logger(my_logger);
+}
 </code></pre>
 <div class="table-wrapper">
 <table>
@@ -417,39 +684,37 @@ vsag::Options::Instance().set_logger(&amp;my_logger);
 <tr><th>Setting</th><th>Accessors</th><th>Default</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td>Build threads</td><td><code>num_threads_building()</code> / <code>set_num_threads_building(n)</code></td><td><code>4</code></td><td>Threads for constructing an index.</td></tr>
-<tr><td>Block size limit</td><td><code>block_size_limit()</code> / <code>set_block_size_limit(bytes)</code></td><td><code>128 MB</code></td><td>Max bytes per allocation block (must be &gt; 2 MB).</td></tr>
-<tr><td>Direct-IO align</td><td><code>direct_IO_object_align_bit()</code> / <code>set_direct_IO_object_align_bit(bits)</code></td><td><code>9</code></td><td>Direct-IO object alignment, in bits (&lt; 21).</td></tr>
-<tr><td>Logger</td><td><code>logger()</code> / <code>set_logger(Logger*)</code></td><td><code>nullptr</code></td><td>Active <a href="#logger"><code>Logger</code></a>; returns <code>true</code> on set.</td></tr>
+<tr><td>Build threads</td><td><code>num_threads_building()</code> / <code>set_num_threads_building(n)</code></td><td><code>4</code></td><td>Default worker threads for single-index construction.</td></tr>
+<tr><td>Block size limit</td><td><code>block_size_limit()</code> / <code>set_block_size_limit(bytes)</code></td><td><code>128 MB</code></td><td>Maximum bytes per internal memory block (<code>&gt; 2 MB</code>).</td></tr>
+<tr><td>Direct-IO alignment</td><td><code>direct_IO_object_align_bit()</code> / <code>set_direct_IO_object_align_bit(bits)</code></td><td><code>9</code></td><td>Direct-IO alignment exponent in bits (<code>&lt; 21</code>, set at most once).</td></tr>
+<tr><td>Logger</td><td><code>logger()</code> / <code>set_logger(Logger*)</code></td><td><code>nullptr</code></td><td>Active process-wide <a href="#logger"><code>Logger</code></a> (<code>set_logger</code> returns <code>true</code>).</td></tr>
 </tbody>
 </table>
 </div>
 <h2 id="logger"><a class="header" href="#logger"><code>Logger</code></a></h2>
-<p>Declared in <code>vsag/logger.h</code>. An abstract logging sink. Implement it and register it via
-<code>Options::set_logger</code> to route VSAG’s log output through your application’s logging system.</p>
-<p>The built-in logger defaults to <code>info</code>. Set <code>VSAG_LOG_LEVEL</code> before the built-in logger is
-created to choose <code>trace</code>, <code>debug</code>, <code>info</code>, <code>warn</code>/<code>warning</code>, <code>error</code>, <code>critical</code>, or <code>off</code>. Invalid
-values are ignored and keep the default level. An explicit <code>SetLevel</code> call still overrides the
-environment-derived level.</p>
+<p>Declared in <code>include/vsag/logger.h</code>. Abstract logging sink registered via <code>Options::Instance().set_logger(&amp;logger)</code> to forward VSAG diagnostics into an application logger.</p>
+<p>The built-in logger defaults to <code>info</code>. Set <code>VSAG_LOG_LEVEL</code> before the built-in logger initializes to choose <code>trace</code>, <code>debug</code>, <code>info</code>, <code>warn</code> / <code>warning</code>, <code>error</code>, <code>critical</code>, or <code>off</code> (invalid strings keep the default; explicit <code>SetLevel</code> calls override the environment variable).</p>
 <h3 id="startup-init-banner"><a class="header" href="#startup-init-banner">Startup init banner</a></h3>
-<p>VSAG logs a startup initialization banner when <code>vsag::init()</code> runs. To suppress that banner, set
-<code>VSAG_SUPPRESS_INIT_BANNER</code> before starting the process. This is useful for tests, CI jobs, or
-applications that need quieter startup logs.</p>
-<p>Truthy values are <code>1</code>, <code>on</code>, and <code>true</code>; matching for <code>on</code> and <code>true</code> is ASCII case-insensitive, so
-<code>ON</code>, <code>On</code>, and <code>TRUE</code> also work. Other values leave the banner enabled.</p>
-<p>Set the variable before process start. VSAG also runs <code>vsag::init()</code> during static initialization,
-so setting the variable later from inside the process cannot suppress the first banner.</p>
-<p>The banner includes an <code>instance spec</code> value such as <code>48C503G</code>, combining the cpuinfo core count
-with total physical memory. Memory is reported in whole GiB using floor division by <code>1024^3</code>; if the
-platform query fails, the memory portion is shown as <code>?G</code>. SIMD lines, including <code>neon</code> and <code>sve</code>,
-retain their existing distribution/platform/using capability semantics.</p>
+<p>VSAG logs a startup hardware/SIMD banner when <code>vsag::init()</code> runs (including during static library initialization). Set <code>VSAG_SUPPRESS_INIT_BANNER</code> in the environment before starting the process to silence that banner in services, tests, or CI jobs:</p>
+<ul>
+<li>Truthy values are <code>1</code>, <code>on</code>, and <code>true</code> (case-insensitive for <code>on</code> and <code>true</code>).</li>
+<li>The banner’s <code>instance spec</code> field reports <code>&lt;cores&gt;C&lt;GiB&gt;G</code> (floor-divided physical memory in GiB, or <code>?G</code> if memory detection fails) alongside active SIMD capabilities (<code>sse</code>, <code>avx2</code>, <code>avx512</code>, <code>neon</code>, <code>sve</code>).</li>
+</ul>
 <pre><code class="language-bash">VSAG_SUPPRESS_INIT_BANNER=1 ./your_vsag_app
-VSAG_SUPPRESS_INIT_BANNER=true ./your_vsag_test
 </code></pre>
 <pre><code class="language-cpp">class Logger {
 public:
+    virtual ~Logger() = default;
+
     enum Level : int {
-        kTRACE = 0, kDEBUG = 1, kINFO = 2, kWARN = 3, kERR = 4, kCRITICAL = 5, kOFF = 6, kN_LEVELS
+        kTRACE = 0,
+        kDEBUG = 1,
+        kINFO = 2,
+        kWARN = 3,
+        kERR = 4,
+        kCRITICAL = 5,
+        kOFF = 6,
+        kN_LEVELS
     };
 
     virtual void SetLevel(Level log_level) = 0;
@@ -467,17 +732,17 @@ public:
 <tr><th>Member</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>SetLevel(level)</code></td><td>Only messages at or above <code>level</code> are emitted. <code>kOFF</code> disables logging.</td></tr>
-<tr><td><code>Trace</code> / <code>Debug</code> / <code>Info</code> / <code>Warn</code> / <code>Error</code> / <code>Critical</code></td><td>Emit a message at the corresponding severity.</td></tr>
+<tr><td><code>SetLevel(log_level)</code></td><td>Emits only messages at or above <code>log_level</code>; <code>kOFF</code> disables logging.</td></tr>
+<tr><td><code>Trace</code> / <code>Debug</code> / <code>Info</code> / <code>Warn</code> / <code>Error</code> / <code>Critical</code></td><td>Emits one log message at the corresponding severity level.</td></tr>
 </tbody>
 </table>
 </div>
 <p>See <code>examples/cpp/202_custom_logger.cpp</code>.</p>
 <h2 id="see-also"><a class="header" href="#see-also">See also</a></h2>
 <ul>
-<li><a href="factory_engine.html">Factory &amp; Engine</a> — how <code>Engine</code> consumes a <code>Resource</code>.</li>
-<li><a href="index_class.html">Index</a> — per-call allocators on retrieval and search methods.</li>
-<li><a href="search.html#resource--iterator-fields">Search Request &amp; Filters</a> — the per-search allocator field.</li>
+<li><a href="factory_engine.html">Factory &amp; Engine</a> — binding <code>Resource</code> or <code>SearchResource</code> to <code>Engine</code>.</li>
+<li><a href="index_class.html">Index</a> — per-call allocators on <code>OpenSearchSession</code>, <code>GetRawVectorByIds</code>, <code>Clone</code>, and <code>Index::Load</code>.</li>
+<li><a href="search.html#resource--iterator-fields">Search Request &amp; Filters</a> — <code>SearchRequest::search_allocator_</code>.</li>
 </ul>
 
                     </main>

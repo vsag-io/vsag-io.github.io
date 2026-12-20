@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,41 +524,45 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="index"><a class="header" href="#index">Index</a></h1>
-<p><code>vsag::Index</code> (declared in <code>vsag/index.h</code>) is the central abstraction of the library. Every concrete
-index type — HGraph, IVF, BruteForce, SINDI, Pyramid, and so on — implements this
-interface. You never instantiate <code>Index</code> directly; obtain one from
-<a href="factory_engine.html#createindex"><code>Factory::CreateIndex</code></a> or <a href="factory_engine.html#createindex-1"><code>Engine::CreateIndex</code></a>
-and hold it through <code>IndexPtr</code> (<code>std::shared_ptr&lt;Index&gt;</code>).</p>
+                        <!-- vsag-doc
+tier: 1
+category: api
+status: recommended
+languages: cpp
+-->
+<h1 id="index"><a class="header" href="#index">Index</a></h1>
+<p><code>vsag::Index</code> (declared in <code>include/vsag/index.h</code>) is the central interface implemented by every VSAG index (<code>hgraph</code>, <code>ivf</code>, <code>sindi_v2</code>, <code>simq</code>, <code>lazy_hgraph</code>, <code>pyramid</code>, <code>brute_force</code>, <code>warp</code>, and legacy <code>sindi</code>). Callers never instantiate <code>Index</code> directly; obtain an instance from <a href="factory_engine.html#createindex"><code>Factory::CreateIndex</code></a>, <a href="factory_engine.html#createindex-1"><code>Engine::CreateIndex</code></a>, or <a href="#serialization"><code>Index::Load</code></a> and hold it through <code>IndexPtr</code>:</p>
 <pre><code class="language-cpp">using IndexPtr = std::shared_ptr&lt;Index&gt;;
 </code></pre>
 <h2 id="how-to-read-this-reference"><a class="header" href="#how-to-read-this-reference">How to read this reference</a></h2>
-<p><code>Index</code> exposes many optional capabilities. The base class provides a <strong>default implementation</strong> for
-almost every method:</p>
+<p><code>Index</code> defines both core operations and optional algorithm-specific capabilities:</p>
 <ul>
-<li>Most methods return <code>tl::unexpected(Error(ErrorType::UNSUPPORTED_INDEX_OPERATION, ...))</code> when the
-concrete index does not implement them.</li>
-<li>A handful of statistics accessors instead <strong>throw <code>std::runtime_error</code></strong> (called out explicitly
-below). Wrap those in <code>try/catch</code> if you call them on an index that may not support them.</li>
+<li>Methods marked <em>(pure virtual)</em> are implemented by every concrete index.</li>
+<li>Most optional virtual methods return <code>tl::unexpected(Error(ErrorType::UNSUPPORTED_INDEX_OPERATION, ...))</code> when a concrete index does not implement them.</li>
+<li>Legacy statistics accessors marked <strong>Throws</strong> raise <code>std::runtime_error</code> instead of returning <code>tl::expected</code> when unsupported; guard calls with <a href="#checkfeature"><code>CheckFeature</code></a> or <code>try</code>/<code>catch</code>.</li>
 </ul>
-<p>Because “unsupported” is a normal, expected outcome, probe capabilities up front with
-<a href="#checkfeature"><code>CheckFeature</code></a> rather than assuming a method works. Methods marked <em>(pure virtual)</em>
-must be implemented by every index and are always safe to call.</p>
-<p>Pointer/handle types used throughout this page: <code>DatasetPtr</code> (<a href="dataset.html">Dataset</a>), <code>FilterPtr</code>
-(<a href="search.html#filter">Filter</a>), <code>BitsetPtr</code> (<a href="search.html#bitset">Bitset</a>), <code>BinarySet</code> /
-<code>ReaderSet</code> (<a href="serialization.html">Serialization Types</a>).</p>
+<p>Common handle types on this page: <code>DatasetPtr</code> (<a href="dataset.html">Dataset</a>), <code>FilterPtr</code> (<a href="search.html#filter">Filter</a>), <code>BitsetPtr</code> (<a href="search.html#bitset">Bitset</a>), and <code>BinarySet</code> / <code>ReaderSet</code> / <code>LoadParameters</code> (<a href="serialization.html">Serialization Types</a>).</p>
 <h2 id="enumerations-and-helper-types"><a class="header" href="#enumerations-and-helper-types">Enumerations and helper types</a></h2>
 <h3 id="indextype"><a class="header" href="#indextype"><code>IndexType</code></a></h3>
 <pre><code class="language-cpp">enum class IndexType {
-    HGRAPH = 2, IVF = 3, PYRAMID = 4, BRUTEFORCE = 5, SPARSE = 6, SINDI = 7,
-    WARP = 8, LAZY_HGRAPH = 9, SIMQ = 10
+    // Ordinals 0 and 1 were retired HNSW and DiskANN values and remain reserved.
+    HGRAPH = 2,
+    IVF = 3,
+    PYRAMID = 4,
+    BRUTEFORCE = 5,
+    SPARSE = 6,
+    SINDI = 7,
+    WARP = 8,
+    LAZY_HGRAPH = 9,
+    SIMQ = 10,
+    SINDI_V2 = 11
 };
 </code></pre>
 <p>Returned by <a href="#getindextype"><code>GetIndexType</code></a>.</p>
 <h3 id="removemode"><a class="header" href="#removemode"><code>RemoveMode</code></a></h3>
 <pre><code class="language-cpp">enum class RemoveMode {
-    MARK_REMOVE = 0,   // mark as deleted; no shrink/repair — fast
-    FORCE_REMOVE = 1,  // physically remove and repair the graph — heavy
+    MARK_REMOVE = 0,   // tombstone mark only; no graph shrink or repair (fast)
+    FORCE_REMOVE = 1,  // physically reclaim slot and repair graph links (heavy)
 };
 </code></pre>
 <p>Passed to <a href="#remove"><code>Remove</code></a>.</p>
@@ -346,34 +570,33 @@ must be implemented by every index and are always safe to call.</p>
 <pre><code class="language-cpp">using IdMapFunction = std::function&lt;std::tuple&lt;bool, int64_t&gt;(int64_t)&gt;;
 
 struct MergeUnit {
-    IndexPtr index = nullptr;         // source sub-index to merge from
-    IdMapFunction id_map_func = nullptr;  // per-id filter + remap
+    IndexPtr index = nullptr;             // source sub-index to merge from
+    IdMapFunction id_map_func = nullptr;  // per-ID filter and target-ID remap
 };
 </code></pre>
-<p>For each source id, <code>id_map_func</code> returns <code>{keep, new_id}</code>: <code>keep == true</code> includes the vector under
-target id <code>new_id</code>. Used by <a href="#merge"><code>Merge</code></a>.</p>
+<p>For each source ID, <code>id_map_func</code> returns <code>{keep, target_id}</code>; when <code>keep</code> is <code>true</code>, the vector enters the destination index under <code>target_id</code>. Consumed by <a href="#merge"><code>Merge</code></a>.</p>
 <h3 id="checkpoint"><a class="header" href="#checkpoint"><code>Checkpoint</code></a></h3>
 <pre><code class="language-cpp">struct Index::Checkpoint {
-    BinarySet data;       // intermediate state
-    bool finish = false;  // true once the build is complete
+    BinarySet data;       // serialized intermediate build state
+    bool finish = false;  // true once the incremental build finishes
 };
 </code></pre>
-<p>Returned by <a href="#continuebuild"><code>ContinueBuild</code></a> to drive incremental builds.</p>
+<p>Returned by <a href="#continuebuild"><code>ContinueBuild</code></a>.</p>
 <h3 id="data-selection-flags"><a class="header" href="#data-selection-flags">Data-selection flags</a></h3>
-<p>Bit flags for <a href="#getdatabyidswithflag"><code>GetDataByIdsWithFlag</code></a>, combined with bitwise OR:</p>
+<p>Bit flags passed to <a href="#getdatabyidswithflag"><code>GetDataByIdsWithFlag</code></a>, combinable with bitwise OR:</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Macro</th><th>Value</th><th>Selects</th></tr>
+<tr><th>Macro</th><th>Value</th><th>Selected payload</th></tr>
 </thead>
 <tbody>
-<tr><td><code>DATA_FLAG_FLOAT32_VECTOR</code></td><td><code>0x01</code></td><td>float32 vectors</td></tr>
-<tr><td><code>DATA_FLAG_INT8_VECTOR</code></td><td><code>0x02</code></td><td>int8 vectors</td></tr>
-<tr><td><code>DATA_FLAG_SPARSE_VECTOR</code></td><td><code>0x04</code></td><td>sparse vectors</td></tr>
-<tr><td><code>DATA_FLAG_EXTRA_INFO</code></td><td><code>0x10</code></td><td>extra info blobs</td></tr>
-<tr><td><code>DATA_FLAG_ATTRIBUTE</code></td><td><code>0x20</code></td><td>attributes</td></tr>
-<tr><td><code>DATA_FLAG_ID</code></td><td><code>0x40</code></td><td>ids</td></tr>
-<tr><td><code>DATA_FLAG_PATH</code></td><td><code>0x80</code></td><td>Pyramid paths retained with <code>store_paths</code></td></tr>
+<tr><td><code>DATA_FLAG_FLOAT32_VECTOR</code></td><td><code>0x01</code></td><td><code>float32</code> vectors</td></tr>
+<tr><td><code>DATA_FLAG_INT8_VECTOR</code></td><td><code>0x02</code></td><td><code>int8</code> vectors</td></tr>
+<tr><td><code>DATA_FLAG_SPARSE_VECTOR</code></td><td><code>0x04</code></td><td>Sparse vectors (<code>SparseVector</code>)</td></tr>
+<tr><td><code>DATA_FLAG_EXTRA_INFO</code></td><td><code>0x10</code></td><td>Extra-info byte blobs</td></tr>
+<tr><td><code>DATA_FLAG_ATTRIBUTE</code></td><td><code>0x20</code></td><td>Structured attributes (<code>AttributeSet</code>)</td></tr>
+<tr><td><code>DATA_FLAG_ID</code></td><td><code>0x40</code></td><td>Element IDs</td></tr>
+<tr><td><code>DATA_FLAG_PATH</code></td><td><code>0x80</code></td><td>Pyramid hierarchy paths retained with <code>store_paths: true</code></td></tr>
 </tbody>
 </table>
 </div>
@@ -382,8 +605,24 @@ target id <code>new_id</code>. Used by <a href="#merge"><code>Merge</code></a>.<
 using SizeType = uint64_t;
 using WriteFuncType = std::function&lt;void(OffsetType, SizeType, const void*)&gt;;
 </code></pre>
-<p>A sink callback for streaming <a href="#serialize"><code>Serialize</code></a>. Each call asks you to persist <code>SizeType</code>
-bytes (at the given source pointer) at logical <code>OffsetType</code> in the output.</p>
+<p>Callback sink for <a href="#serialize"><code>Serialize(WriteFuncType)</code></a>; each invocation writes <code>SizeType</code> bytes from the source buffer to logical offset <code>OffsetType</code>.</p>
+<h3 id="streamingblocklayout-and-streamingindexmetadata"><a class="header" href="#streamingblocklayout-and-streamingindexmetadata"><code>StreamingBlockLayout</code> and <code>StreamingIndexMetadata</code></a></h3>
+<pre><code class="language-cpp">struct StreamingBlockLayout {
+    std::string name;
+    uint32_t tag{0};
+    uint32_t version{0};
+    bool critical{false};
+    uint64_t header_offset{0};
+    uint64_t payload_offset{0};
+    uint64_t payload_size{0};
+};
+
+struct StreamingIndexMetadata {
+    std::string metadata_json;
+    std::vector&lt;StreamingBlockLayout&gt; blocks;
+};
+</code></pre>
+<p>Returned by <a href="#serialization"><code>Index::GetStreamingMetadata</code></a> when inspecting a streaming index file without loading its vector/graph blocks.</p>
 <h2 id="build--train"><a class="header" href="#build--train">Build &amp; train</a></h2>
 <div class="table-wrapper">
 <table>
@@ -391,15 +630,19 @@ bytes (at the given source pointer) at logical <code>OffsetType</code> in the ou
 <tr><th>Method</th><th>Signature</th><th>Notes</th></tr>
 </thead>
 <tbody>
-<tr><td><code>Build</code></td><td><code>tl::expected&lt;std::vector&lt;int64_t&gt;, Error&gt; Build(const DatasetPtr&amp; base)</code></td><td><em>(pure virtual)</em> Builds the index from all vectors. Returns the ids that failed to insert.</td></tr>
-<tr><td><code>Train</code></td><td><code>tl::expected&lt;void, Error&gt; Train(const DatasetPtr&amp; data)</code></td><td>Trains an index (e.g. IVF centroids, quantizer) without inserting.</td></tr>
-<tr><td><code>Tune</code></td><td><code>tl::expected&lt;bool, Error&gt; Tune(const std::string&amp; parameters, bool disable_future_tuning = false)</code></td><td>Applies runtime tuning. See <a href="../advanced/optimizer.html">Optimizer (Tune)</a>.</td></tr>
-<tr><td><a id="continuebuild"></a><code>ContinueBuild</code></td><td><code>tl::expected&lt;Checkpoint, Error&gt; ContinueBuild(const DatasetPtr&amp; base, const BinarySet&amp; binary_set)</code></td><td>Adds dynamism to indexes that cannot insert incrementally; drive it with the returned <a href="#checkpoint"><code>Checkpoint</code></a>.</td></tr>
-<tr><td><code>Add</code></td><td><code>tl::expected&lt;std::vector&lt;int64_t&gt;, Error&gt; Add(const DatasetPtr&amp; base)</code></td><td>Inserts new vectors into an already-built index. Returns ids that failed to insert.</td></tr>
+<tr><td><code>Build</code></td><td><code>tl::expected&lt;std::vector&lt;int64_t&gt;, Error&gt; Build(const DatasetPtr&amp; base)</code></td><td><em>(pure virtual)</em> Builds the index from <code>base</code> and returns any IDs that failed insertion.</td></tr>
+<tr><td><code>Train</code></td><td><code>tl::expected&lt;void, Error&gt; Train(const DatasetPtr&amp; data)</code></td><td>Trains centroids or quantizer codebooks on <code>data</code> without inserting vectors.</td></tr>
+<tr><td><code>Add</code></td><td><code>tl::expected&lt;std::vector&lt;int64_t&gt;, Error&gt; Add(const DatasetPtr&amp; base)</code></td><td>Inserts new vectors into an empty or already-built index; returns failed IDs.</td></tr>
+<tr><td><code>Tune</code></td><td><code>tl::expected&lt;bool, Error&gt; Tune(const std::string&amp; parameters, bool disable_future_tuning = false)</code></td><td>Applies runtime tuning; pass <code>true</code> to lock further tuning. See <a href="../tuning/diagnostics.html#online-tuning">Online tuning</a>.</td></tr>
+<tr><td><a id="continuebuild"></a><code>ContinueBuild</code></td><td><code>tl::expected&lt;Checkpoint, Error&gt; ContinueBuild(const DatasetPtr&amp; base, const BinarySet&amp; binary_set)</code></td><td>Advances staged construction using the previous <a href="#checkpoint"><code>Checkpoint</code></a> <code>BinarySet</code>.</td></tr>
+<tr><td><code>RebuildIVFBucketGraphs</code></td><td><code>tl::expected&lt;void, Error&gt; RebuildIVFBucketGraphs()</code></td><td>Rebuilds internal bucket graphs on IVF indexes (<code>graph_build_threshold &gt; 0</code>) after <code>Add</code> calls.</td></tr>
 </tbody>
 </table>
 </div>
-<p>See <a href="../advanced/build_and_train.html">Build and Train</a> and <code>examples/cpp/311_feature_train.cpp</code>.</p>
+<ul>
+<li><code>RebuildIVFBucketGraphs</code> requires exclusive access: do not run concurrently with <code>Add</code>, <code>Remove</code>, <code>Build</code>, or <code>Serialize</code>.</li>
+<li>See <a href="../scenarios/index_lifecycle.html#build-and-train">Index Lifecycle and Updates</a> and <code>examples/cpp/311_feature_train.cpp</code>.</li>
+</ul>
 <h2 id="update--remove"><a class="header" href="#update--remove">Update &amp; remove</a></h2>
 <div class="table-wrapper">
 <table>
@@ -407,91 +650,116 @@ bytes (at the given source pointer) at logical <code>OffsetType</code> in the ou
 <tr><th>Method</th><th>Signature</th><th>Notes</th></tr>
 </thead>
 <tbody>
-<tr><td><a id="remove"></a><code>Remove</code></td><td><code>tl::expected&lt;uint32_t, Error&gt; Remove(const std::vector&lt;int64_t&gt;&amp; ids, RemoveMode mode = RemoveMode::MARK_REMOVE)</code></td><td>Removes many ids; returns the count removed.</td></tr>
-<tr><td><code>Remove</code></td><td><code>tl::expected&lt;uint32_t, Error&gt; Remove(int64_t id, RemoveMode mode = RemoveMode::MARK_REMOVE)</code></td><td>Single-id convenience overload.</td></tr>
-<tr><td><code>UpdateId</code></td><td><code>tl::expected&lt;bool, Error&gt; UpdateId(int64_t old_id, int64_t new_id)</code></td><td>Relabels a base point.</td></tr>
-<tr><td><code>UpdateVector</code></td><td><code>tl::expected&lt;bool, Error&gt; UpdateVector(int64_t id, const DatasetPtr&amp; new_base, bool force_update = false)</code></td><td>Replaces the vector for <code>id</code>. <code>force_update = false</code> performs a connectivity check.</td></tr>
-<tr><td><code>UpdateExtraInfo</code></td><td><code>tl::expected&lt;bool, Error&gt; UpdateExtraInfo(const DatasetPtr&amp; new_base)</code></td><td>Updates stored extra-info blobs.</td></tr>
-<tr><td><code>UpdateAttribute</code></td><td><code>tl::expected&lt;void, Error&gt; UpdateAttribute(int64_t id, const AttributeSet&amp; new_attrs)</code></td><td>Replaces attributes of <code>id</code>.</td></tr>
-<tr><td><code>UpdateAttribute</code></td><td><code>tl::expected&lt;void, Error&gt; UpdateAttribute(int64_t id, const AttributeSet&amp; new_attrs, const AttributeSet&amp; origin_attrs)</code></td><td>Same, but supplies the previous attributes for a faster in-place update.</td></tr>
+<tr><td><a id="remove"></a><code>Remove</code></td><td><code>tl::expected&lt;uint32_t, Error&gt; Remove(const std::vector&lt;int64_t&gt;&amp; ids, RemoveMode mode = RemoveMode::MARK_REMOVE)</code></td><td>Removes a batch of IDs and returns the count actually removed.</td></tr>
+<tr><td><code>Remove</code></td><td><code>tl::expected&lt;uint32_t, Error&gt; Remove(int64_t id, RemoveMode mode = RemoveMode::MARK_REMOVE)</code></td><td>Convenience overload for removing a single ID.</td></tr>
+<tr><td><code>UpdateId</code></td><td><code>tl::expected&lt;bool, Error&gt; UpdateId(int64_t old_id, int64_t new_id)</code></td><td>Relabels an existing vector from <code>old_id</code> to <code>new_id</code> in place.</td></tr>
+<tr><td><code>UpdateVector</code></td><td><code>tl::expected&lt;bool, Error&gt; UpdateVector(int64_t id, const DatasetPtr&amp; new_base, bool force_update = false)</code></td><td>Replaces the vector stored at <code>id</code>; <code>force_update = false</code> checks neighborhood connectivity first.</td></tr>
+<tr><td><code>UpdateExtraInfo</code></td><td><code>tl::expected&lt;bool, Error&gt; UpdateExtraInfo(const DatasetPtr&amp; new_base)</code></td><td>Replaces stored extra-info blobs for the IDs in <code>new_base</code>.</td></tr>
+<tr><td><code>UpdateAttribute</code></td><td><code>tl::expected&lt;void, Error&gt; UpdateAttribute(int64_t id, const AttributeSet&amp; new_attrs)</code></td><td>Replaces the attributes attached to <code>id</code>.</td></tr>
+<tr><td><code>UpdateAttribute</code></td><td><code>tl::expected&lt;void, Error&gt; UpdateAttribute(int64_t id, const AttributeSet&amp; new_attrs, const AttributeSet&amp; origin_attrs)</code></td><td>Updates <code>id</code>’s attributes using <code>origin_attrs</code> to accelerate inverted-index updates.</td></tr>
 </tbody>
 </table>
 </div>
-<p>See <code>examples/cpp/303_feature_remove.cpp</code>.</p>
+<p>See <a href="../scenarios/index_lifecycle.html#incremental-updates">Incremental updates and deletion</a>, <code>examples/cpp/303_feature_remove.cpp</code>, and <code>examples/cpp/305_feature_update.cpp</code>.</p>
 <h2 id="search"><a class="header" href="#search">Search</a></h2>
-<p>The recommended entry point is <a href="#searchwithrequest"><code>SearchWithRequest</code></a>, which takes a single
-<a href="search.html#searchrequest"><code>SearchRequest</code></a> carrying the query, mode, top-k / radius, and any filters.
-The older per-argument <code>KnnSearch</code> / <code>RangeSearch</code> overloads remain for compatibility.</p>
-<p>Every search returns a <code>DatasetPtr</code>: single-query KNN has <code>num_elements == 1</code>; HGraph and IVF also
-support batched KNN with a row-major <code>num_elements x dim</code> result. HGraph pads missing neighbors with
-<code>id == -1</code> and infinite distance. For range search, the result length is the number of matches. See
-<a href="dataset.html">Dataset</a> for how to read results.</p>
+<p>Use <a href="#searchwithrequest"><code>SearchWithRequest</code></a> for new C++ code: it accepts a single <a href="search.html#searchrequest"><code>SearchRequest</code></a> combining query payload, KNN or range parameters, attribute/callback/bitset filters, custom distance callbacks, and iterator state. For multi-page continuation over a fixed query, use <code>OpenSearchSession</code>.</p>
+<p>Every search call returns a <code>DatasetPtr</code>:</p>
+<ul>
+<li>Single-query KNN sets <code>GetNumElements() == 1</code> and <code>GetDim()</code> to the returned neighbor count.</li>
+<li>Batched HGraph and IVF KNN return a row-major <code>GetNumElements() x GetDim()</code> matrix (HGraph pads missing slots with <code>id == -1</code> and <code>+infinity</code> distance, and rejects active label <code>-1</code> in batch mode).</li>
+<li>Range search sets <code>GetNumElements() == 1</code> and <code>GetDim()</code> to the match count.</li>
+</ul>
 <h3 id="searchwithrequest"><a class="header" href="#searchwithrequest"><code>SearchWithRequest</code></a></h3>
-<pre><code class="language-cpp">[[nodiscard]] tl::expected&lt;DatasetPtr, Error&gt;
+<pre><code class="language-cpp">[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
 SearchWithRequest(const SearchRequest&amp; request) const;
 </code></pre>
-<p>Unified KNN or range search driven by <a href="search.html#searchrequest"><code>SearchRequest</code></a>. This is the
-preferred API for new code; it supports attribute filters, callback filters, bitset filters, a
-per-search allocator, and iterator search through one struct.</p>
-<h3 id="knnsearch-overloads"><a class="header" href="#knnsearch-overloads"><code>KnnSearch</code> overloads</a></h3>
-<pre><code class="language-cpp">// (1) bitset pre-filter — pure virtual
-tl::expected&lt;DatasetPtr, Error&gt;
-KnnSearch(const DatasetPtr&amp; query, int64_t k, const std::string&amp; parameters,
-          BitsetPtr invalid = nullptr) const;
+<p>Executes KNN or range search configured by <a href="search.html#searchrequest"><code>SearchRequest</code></a>.</p>
+<h3 id="opensearchsession"><a class="header" href="#opensearchsession"><code>OpenSearchSession</code></a></h3>
+<pre><code class="language-cpp">[[nodiscard]] tl::expected&lt;std::unique_ptr&lt;SearchSession&gt;, Error&gt;
+OpenSearchSession(const DatasetPtr&amp; query, Allocator* allocator = nullptr) const;
 
-// (2) callback pre-filter — pure virtual
-tl::expected&lt;DatasetPtr, Error&gt;
-KnnSearch(const DatasetPtr&amp; query, int64_t k, const std::string&amp; parameters,
-          const std::function&lt;bool(int64_t)&gt;&amp; filter) const;
+[[nodiscard]] tl::expected&lt;std::unique_ptr&lt;SearchSession&gt;, Error&gt;
+OpenSearchSession(const DatasetPtr&amp; query,
+                  int64_t k_per_call,
+                  const std::string&amp; parameters,
+                  const FilterPtr&amp; filter = nullptr,
+                  Allocator* allocator = nullptr) const;
+</code></pre>
+<p>Opens an owning, single-consumer <a href="search.html#searchsession"><code>SearchSession</code></a> for progressive candidate pagination (currently supported on <code>hgraph</code>, probed via <code>SUPPORT_CONTINUE_SEARCH_SESSION</code>). Do not mutate the index while a session is open, and ensure any caller-supplied <code>allocator</code> outlives the session. See <a href="../scenarios/query_modes.html#iterator-search">RAII <code>SearchSession</code></a> and <code>examples/cpp/332_feature_search_session.cpp</code>.</p>
+<h3 id="knnsearch-overloads"><a class="header" href="#knnsearch-overloads"><code>KnnSearch</code> overloads</a></h3>
+<pre><code class="language-cpp">// (1) Bitset pre-filter — pure virtual
+[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
+KnnSearch(const DatasetPtr&amp; query,
+          int64_t k,
+          const std::string&amp; parameters,
+          BitsetPtr invalid = nullptr) const = 0;
+
+// (2) Callback pre-filter — pure virtual
+[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
+KnnSearch(const DatasetPtr&amp; query,
+          int64_t k,
+          const std::string&amp; parameters,
+          const std::function&lt;bool(int64_t)&gt;&amp; filter) const = 0;
 
 // (3) Filter object
-tl::expected&lt;DatasetPtr, Error&gt;
-KnnSearch(const DatasetPtr&amp; query, int64_t k, const std::string&amp; parameters,
+[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
+KnnSearch(const DatasetPtr&amp; query,
+          int64_t k,
+          const std::string&amp; parameters,
           const FilterPtr&amp; filter) const;
 
 // (4) Filter + iterator context
-tl::expected&lt;DatasetPtr, Error&gt;
-KnnSearch(const DatasetPtr&amp; query, int64_t k, const std::string&amp; parameters,
-          const FilterPtr&amp; filter, IteratorContext*&amp; iter_ctx, bool is_last_search) const;
+[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
+KnnSearch(const DatasetPtr&amp; query,
+          int64_t k,
+          const std::string&amp; parameters,
+          const FilterPtr&amp; filter,
+          IteratorContext*&amp; iter_ctx,
+          bool is_last_search) const;
 
-// (5) SearchParam — [[deprecated]], use SearchWithRequest
-tl::expected&lt;DatasetPtr, Error&gt;
+// (5) SearchParam — [[deprecated("use SearchWithrequest instead")]]
+[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
 KnnSearch(const DatasetPtr&amp; query, int64_t k, SearchParam&amp; search_param) const;
 </code></pre>
-<p>Notes on the filter argument:</p>
+<p>Filter polarity notes:</p>
 <ul>
-<li>In overloads (1)/(2) the predicate/bitset marks vectors <strong>filtered out</strong>. For a <code>bitset</code>,
-<code>Test(id) == true</code> means id is excluded. For the <code>std::function</code> predicate, returning <code>true</code> means
-the id is excluded.</li>
-<li>Overload (3)/(4) take a <a href="search.html#filter"><code>Filter</code></a> object, whose <code>CheckValid(id)</code> uses the
-opposite convention (<code>true</code> means <em>keep</em>). See <a href="../advanced/filtered_search.html">Filtered Search</a>
-for the full semantics, and <code>examples/cpp/301_feature_filter.cpp</code>.</li>
-<li>Overload (4) powers <a href="../advanced/iterator_search.html">Iterator Search</a>; pass the same <code>iter_ctx</code>
-across calls and set <code>is_last_search</code> on the final call.</li>
+<li>In overloads <code>(1)</code> and <code>(2)</code>, <code>true</code> means <strong>exclude</strong>: <code>invalid-&gt;Test(id) == true</code> or <code>filter(id) == true</code> filters <code>id</code> out.</li>
+<li>In overloads <code>(3)</code> and <code>(4)</code>, <a href="search.html#filter"><code>Filter::CheckValid(id)</code></a> uses the opposite polarity (<code>true</code> means <strong>keep</strong>). See <a href="../advanced/filtered_search.html">Filtering and Hybrid Search</a> and <code>examples/cpp/301_feature_filter.cpp</code>.</li>
+<li>Overload <code>(4)</code> drives stateful pagination via <a href="search.html#iteratorcontext"><code>IteratorContext</code></a>; reuse <code>iter_ctx</code> across calls and pass <code>is_last_search = true</code> on the final call.</li>
 </ul>
 <h3 id="rangesearch-overloads"><a class="header" href="#rangesearch-overloads"><code>RangeSearch</code> overloads</a></h3>
-<pre><code class="language-cpp">// (1) plain — pure virtual
-tl::expected&lt;DatasetPtr, Error&gt;
-RangeSearch(const DatasetPtr&amp; query, float radius, const std::string&amp; parameters,
-            int64_t limited_size = -1) const;
+<pre><code class="language-cpp">// (1) Unfiltered — pure virtual
+[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
+RangeSearch(const DatasetPtr&amp; query,
+            float radius,
+            const std::string&amp; parameters,
+            int64_t limited_size = -1) const = 0;
 
-// (2) bitset pre-filter — pure virtual
-tl::expected&lt;DatasetPtr, Error&gt;
-RangeSearch(const DatasetPtr&amp; query, float radius, const std::string&amp; parameters,
-            BitsetPtr invalid, int64_t limited_size = -1) const;
+// (2) Bitset pre-filter — pure virtual
+[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
+RangeSearch(const DatasetPtr&amp; query,
+            float radius,
+            const std::string&amp; parameters,
+            BitsetPtr invalid,
+            int64_t limited_size = -1) const = 0;
 
-// (3) callback pre-filter — pure virtual
-tl::expected&lt;DatasetPtr, Error&gt;
-RangeSearch(const DatasetPtr&amp; query, float radius, const std::string&amp; parameters,
-            const std::function&lt;bool(int64_t)&gt;&amp; filter, int64_t limited_size = -1) const;
+// (3) Callback pre-filter — pure virtual
+[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
+RangeSearch(const DatasetPtr&amp; query,
+            float radius,
+            const std::string&amp; parameters,
+            const std::function&lt;bool(int64_t)&gt;&amp; filter,
+            int64_t limited_size = -1) const = 0;
 
 // (4) Filter object
-tl::expected&lt;DatasetPtr, Error&gt;
-RangeSearch(const DatasetPtr&amp; query, float radius, const std::string&amp; parameters,
-            const FilterPtr&amp; filter, int64_t limited_size = -1) const;
+[[nodiscard]] virtual tl::expected&lt;DatasetPtr, Error&gt;
+RangeSearch(const DatasetPtr&amp; query,
+            float radius,
+            const std::string&amp; parameters,
+            const FilterPtr&amp; filter,
+            int64_t limited_size = -1) const;
 </code></pre>
-<p><code>radius</code> bounds the distance; <code>limited_size</code> caps the result count (<code>&lt; 0</code> means no limit, <code>0</code> is an
-error). See <a href="../advanced/range_search.html">Range Search</a> and <code>examples/cpp/302_feature_range_search.cpp</code>.</p>
+<p>Returns neighbors within distance <code>radius</code>. Pass <code>limited_size &lt; 0</code> for no cap or <code>limited_size &gt;= 1</code> to cap returned matches (<code>limited_size == 0</code> returns an error). Filter polarity matches <code>KnnSearch</code>. See <a href="../scenarios/query_modes.html#range-search">Range Search</a> and <code>examples/cpp/302_feature_range_search.cpp</code>.</p>
 <h2 id="distance-by-id"><a class="header" href="#distance-by-id">Distance by id</a></h2>
 <div class="table-wrapper">
 <table>
@@ -499,39 +767,35 @@ error). See <a href="../advanced/range_search.html">Range Search</a> and <code>e
 <tr><th>Method</th><th>Signature</th><th>Notes</th></tr>
 </thead>
 <tbody>
-<tr><td><code>CalcDistanceById</code></td><td><code>tl::expected&lt;float, Error&gt; CalcDistanceById(const float* vector, int64_t id, bool calculate_precise_distance = true) const</code></td><td>Distance from a dense query to the stored vector <code>id</code>. Returns <code>INVALID_ARGUMENT</code> if <code>id</code> does not exist or was removed (no <code>-1</code> sentinel).</td></tr>
-<tr><td><code>CalcDistanceById</code></td><td><code>tl::expected&lt;float, Error&gt; CalcDistanceById(const DatasetPtr&amp; vector, int64_t id, bool calculate_precise_distance = true) const</code></td><td>Same, accepting one native query: dense Float32Vectors, sparse SparseVectors, or WARP/SIMQ MultiVectors with MultiVectorDim. Missing/removed <code>id</code> also yields <code>INVALID_ARGUMENT</code>.</td></tr>
-<tr><td><code>CalcDistancesById</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; CalcDistancesById(const float* query, const int64_t* ids, int64_t count, bool calculate_precise_distance = true, int64_t topk = -1) const</code></td><td>Canonical batch variant; <code>topk &gt; 0</code> returns sorted smallest distances with IDs, and missing IDs are ordered last. Missing IDs hold a <code>NaN</code> distance with <code>GetValids()[i] == false</code>.</td></tr>
-<tr><td><code>CalcDistancesById</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; CalcDistancesById(const DatasetPtr&amp; query, const int64_t* ids, int64_t count, bool calculate_precise_distance = true, int64_t topk = -1) const</code></td><td>Canonical DatasetPtr batch variant. For <code>query-&gt;GetNumElements() &gt; 1</code>, indexes must advertise <code>SUPPORT_BATCH_CALC_DISTANCE_BY_ID</code>; <code>ids</code> contains <code>NumElements * count</code> row-major entries. With <code>topk &gt; 0</code>, each query returns <code>min(topk, count)</code> sorted distances with matching IDs. Missing IDs hold a <code>NaN</code> distance with <code>GetValids()[i] == false</code>.</td></tr>
-<tr><td><code>CalDistanceById</code></td><td>Same signatures as <code>CalcDistancesById</code></td><td>Deprecated public forwarding alias to the canonical virtual <code>CalcDistancesById</code>; new implementations override the canonical name. See <a href="../advanced/calc_distance_by_id.html#c-implementation-migration">C++ implementation migration</a>.</td></tr>
+<tr><td><code>CalcDistanceById</code></td><td><code>tl::expected&lt;float, Error&gt; CalcDistanceById(const float* vector, int64_t id, bool calculate_precise_distance = true) const</code></td><td>Computes distance from a contiguous <code>float32</code> query to <code>id</code>; returns <code>INVALID_ARGUMENT</code> if <code>id</code> is missing.</td></tr>
+<tr><td><code>CalcDistanceById</code></td><td><code>tl::expected&lt;float, Error&gt; CalcDistanceById(const DatasetPtr&amp; vector, int64_t id, bool calculate_precise_distance = true) const</code></td><td>Single-query overload accepting dense <code>Float32Vectors</code>, sparse <code>SparseVectors</code>, or <code>MultiVectors</code> (<code>WARP</code>/<code>SIMQ</code>).</td></tr>
+<tr><td><code>CalcDistancesById</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; CalcDistancesById(const float* query, const int64_t* ids, int64_t count, bool calculate_precise_distance = true, int64_t topk = -1) const</code></td><td>Batch distance lookup for one dense <code>float32</code> query across <code>count</code> target IDs, with optional <code>topk</code> selection.</td></tr>
+<tr><td><code>CalcDistancesById</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; CalcDistancesById(const DatasetPtr&amp; query, const int64_t* ids, int64_t count, bool calculate_precise_distance = true, int64_t topk = -1) const</code></td><td>Dataset-backed single- or multi-query batch lookup (<code>NumElements() * count</code> row-major IDs when <code>SUPPORT_BATCH_CALC_DISTANCE_BY_ID</code> holds).</td></tr>
+<tr><td><code>CalDistanceById</code></td><td>Same signatures as <code>CalcDistancesById</code> (<code>[[deprecated]]</code>)</td><td>Deprecated forwarding alias to <code>CalcDistancesById</code>. See <a href="../scenarios/query_modes.html#c-implementation-migration">C++ implementation migration</a>.</td></tr>
 </tbody>
 </table>
 </div>
-<p><code>calculate_precise_distance = true</code> may load full-precision vectors (possibly from disk) instead of
-quantized codes. See <a href="../advanced/calc_distance_by_id.html">Calculate Distance by ID</a> and
-<code>examples/cpp/306_feature_calculate_distance_by_id.cpp</code>.</p>
-<p>Batch results carry a per-entry validity mask on the returned <code>Dataset</code>, written through
-<code>Dataset::Valids(const bool*)</code> and read through <code>const bool* Dataset::GetValids() const</code>. A <code>false</code>
-entry means the requested ID did not exist or had been removed at lookup time, and its distance is
-<code>NaN</code> (<code>std::numeric_limits&lt;float&gt;::quiet_NaN()</code>). The mask has one entry per entry of
-<code>GetDistances()</code>: one flag per requested ID, in the input ID order (row-major for multi-query), with
-<code>topk == -1</code>; and <code>min(topk, count)</code> flags per query row, aligned with the output order, with
-<code>topk &gt; 0</code>. Batch results always populate <code>NumElements()</code>/<code>Dim()</code>, so the mask length is always
-<code>NumElements() * Dim()</code>. Callers must use the mask rather than the
-distance value to detect missing IDs.</p>
+<p>Batch distance behavior:</p>
+<ul>
+<li>Setting <code>calculate_precise_distance = true</code> evaluates full-precision codes (which may trigger disk I/O); <code>false</code> allows approximate quantized distances.</li>
+<li>When <code>topk == -1</code> (default), <code>GetDim() == count</code> and distances stay in input ID order without returned IDs. When <code>topk &gt; 0</code>, <code>GetDim() == min(topk, count)</code> and each row returns the smallest distances sorted ascending along with matching <code>GetIds()</code> (missing IDs sort last).</li>
+<li>Missing or deleted IDs produce a quiet-<code>NaN</code> distance and <code>GetValids()[i] == false</code> (length <code>GetNumElements() * GetDim()</code>, or <code>nullptr</code> when <code>count == 0</code>). Always inspect <code>GetValids()</code> rather than comparing floating-point distances.</li>
+<li>See <a href="../scenarios/query_modes.html#calculate-distance-by-id">Calculate Distance by ID</a> and <code>examples/cpp/306_feature_calculate_distance_by_id.cpp</code>.</li>
+</ul>
 <h2 id="conjugate-graph-enhancement"><a class="header" href="#conjugate-graph-enhancement">Conjugate-graph enhancement</a></h2>
+<p>Tier 3 <code>[Experimental]</code> methods used with <code>use_conjugate_graph: true</code>:</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Method</th><th>Signature</th><th>Notes</th></tr>
 </thead>
 <tbody>
-<tr><td><code>Pretrain</code></td><td><code>tl::expected&lt;uint32_t, Error&gt; Pretrain(const std::vector&lt;int64_t&gt;&amp; base_tag_ids, uint32_t k, const std::string&amp; parameters)</code></td><td>Enhances chosen base vectors by searching generated queries. Returns successful insertions.</td></tr>
-<tr><td><code>Feedback</code></td><td><code>tl::expected&lt;uint32_t, Error&gt; Feedback(const DatasetPtr&amp; query, int64_t k, const std::string&amp; parameters, int64_t global_optimum_tag_id = INT64_MAX)</code></td><td>Feeds a known optimum back into the conjugate graph.</td></tr>
+<tr><td><code>Pretrain</code></td><td><code>tl::expected&lt;uint32_t, Error&gt; Pretrain(const std::vector&lt;int64_t&gt;&amp; base_tag_ids, uint32_t k, const std::string&amp; parameters)</code></td><td><code>[Experimental]</code> Enhances selected base IDs with perturbed queries; returns added conjugate edges.</td></tr>
+<tr><td><code>Feedback</code></td><td><code>tl::expected&lt;uint32_t, Error&gt; Feedback(const DatasetPtr&amp; query, int64_t k, const std::string&amp; parameters, int64_t global_optimum_tag_id = INT64_MAX)</code></td><td><code>[Experimental]</code> Records missed-neighbor feedback edges into the conjugate graph.</td></tr>
 </tbody>
 </table>
 </div>
-<p>See <a href="../advanced/enhance_graph.html">Graph Enhancement</a>.</p>
+<p>See <a href="../indexes/enhance_graph.html">Graph Enhancement (Experimental)</a>.</p>
 <h2 id="data-retrieval"><a class="header" href="#data-retrieval">Data retrieval</a></h2>
 <div class="table-wrapper">
 <table>
@@ -539,18 +803,17 @@ distance value to detect missing IDs.</p>
 <tr><th>Method</th><th>Signature</th><th>Notes</th></tr>
 </thead>
 <tbody>
-<tr><td><code>GetMinAndMaxId</code></td><td><code>tl::expected&lt;std::pair&lt;int64_t, int64_t&gt;, Error&gt; GetMinAndMaxId() const</code></td><td>Smallest and largest ids in the index.</td></tr>
-<tr><td><code>GetExtraInfoByIds</code></td><td><code>tl::expected&lt;void, Error&gt; GetExtraInfoByIds(const int64_t* ids, int64_t count, char* extra_infos) const</code></td><td>Copies extra-info blobs for <code>ids</code> into a caller-provided buffer.</td></tr>
-<tr><td><code>GetRawVectorByIds</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; GetRawVectorByIds(const int64_t* ids, int64_t count, Allocator* specified_allocator = nullptr) const</code></td><td>Returns stored vectors. Values are <em>close to</em> the originals but not guaranteed bit-identical (quantization/precision).</td></tr>
-<tr><td><code>GetDataByIds</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; GetDataByIds(const int64_t* ids, int64_t count) const</code></td><td>Returns the implementation’s default stored fields for <code>ids</code>; optional fields may require explicit selection.</td></tr>
-<tr><td><a id="getdatabyidswithflag"></a><code>GetDataByIdsWithFlag</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; GetDataByIdsWithFlag(const int64_t* ids, int64_t count, uint64_t selected_data_flag) const</code></td><td>Selects supported fields via <a href="#data-selection-flags"><code>DATA_FLAG_*</code></a>. Pyramid paths require <code>store_paths: true</code> and <code>DATA_FLAG_PATH</code>.</td></tr>
-<tr><td><code>GetIndexDetailInfos</code></td><td><code>tl::expected&lt;std::vector&lt;IndexDetailInfo&gt;, Error&gt; GetIndexDetailInfos() const</code></td><td>Lists the introspectable detail fields. See <a href="types.html#index-detail-info"><code>IndexDetailInfo</code></a>.</td></tr>
-<tr><td><code>GetDetailDataByName</code></td><td><code>tl::expected&lt;DetailDataPtr, Error&gt; GetDetailDataByName(const std::string&amp; name, IndexDetailInfo&amp; info) const</code></td><td>Fetches one detail-data payload by name.</td></tr>
+<tr><td><code>GetMinAndMaxId</code></td><td><code>tl::expected&lt;std::pair&lt;int64_t, int64_t&gt;, Error&gt; GetMinAndMaxId() const</code></td><td>Returns <code>{min_id, max_id}</code> across active elements in the index.</td></tr>
+<tr><td><code>GetExtraInfoByIds</code></td><td><code>tl::expected&lt;void, Error&gt; GetExtraInfoByIds(const int64_t* ids, int64_t count, char* extra_infos) const</code></td><td>Copies extra-info records for <code>ids</code> into caller buffer <code>extra_infos</code>.</td></tr>
+<tr><td><code>GetRawVectorByIds</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; GetRawVectorByIds(const int64_t* ids, int64_t count, Allocator* specified_allocator = nullptr) const</code></td><td>Reconstructs stored vectors for <code>ids</code>; quantization or transforms may prevent bitwise identity.</td></tr>
+<tr><td><code>GetDataByIds</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; GetDataByIds(const int64_t* ids, int64_t count) const</code></td><td>Retrieves the index’s default stored fields for <code>ids</code>.</td></tr>
+<tr><td><a id="getdatabyidswithflag"></a><code>GetDataByIdsWithFlag</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; GetDataByIdsWithFlag(const int64_t* ids, int64_t count, uint64_t selected_data_flag) const</code></td><td>Retrieves fields selected via <a href="#data-selection-flags"><code>DATA_FLAG_*</code></a> (<code>DATA_FLAG_PATH</code> requires Pyramid <code>store_paths: true</code>).</td></tr>
+<tr><td><code>GetIndexDetailInfos</code></td><td><code>tl::expected&lt;std::vector&lt;IndexDetailInfo&gt;, Error&gt; GetIndexDetailInfos() const</code></td><td>Lists available introspection fields. See <a href="types.html#index-detail-info"><code>IndexDetailInfo</code></a>.</td></tr>
+<tr><td><code>GetDetailDataByName</code></td><td><code>tl::expected&lt;DetailDataPtr, Error&gt; GetDetailDataByName(const std::string&amp; name, IndexDetailInfo&amp; info) const</code></td><td>Fetches one detail payload by <code>name</code> and populates <code>info</code>.</td></tr>
 </tbody>
 </table>
 </div>
-<p>See <a href="../advanced/introspection.html">Index Introspection</a> and
-<code>examples/cpp/317_feature_get_detail_data.cpp</code>.</p>
+<p>See <a href="../tuning/diagnostics.html#index-introspection">Index Introspection</a> and <code>examples/cpp/317_feature_get_detail_data.cpp</code>.</p>
 <h2 id="capabilities-merge-clone-export"><a class="header" href="#capabilities-merge-clone-export">Capabilities, merge, clone, export</a></h2>
 <div class="table-wrapper">
 <table>
@@ -558,17 +821,17 @@ distance value to detect missing IDs.</p>
 <tr><th>Method</th><th>Signature</th><th>Notes</th></tr>
 </thead>
 <tbody>
-<tr><td><a id="checkfeature"></a><code>CheckFeature</code></td><td><code>bool CheckFeature(IndexFeature feature) const</code></td><td>Probes whether an optional capability is supported. See <a href="types.html#indexfeature"><code>IndexFeature</code></a>.</td></tr>
-<tr><td><a id="merge"></a><code>Merge</code></td><td><code>tl::expected&lt;void, Error&gt; Merge(const std::vector&lt;MergeUnit&gt;&amp; merge_units)</code></td><td>Merges same-type sub-indexes with id remapping. See <a href="#mergeunit-and-idmapfunction"><code>MergeUnit</code></a>.</td></tr>
-<tr><td><code>Clone</code></td><td><code>tl::expected&lt;IndexPtr, Error&gt; Clone(const std::shared_ptr&lt;Allocator&gt;&amp; allocator = nullptr) const</code></td><td>Deep-copies the index.</td></tr>
-<tr><td><code>ExportModel</code></td><td><code>tl::expected&lt;IndexPtr, Error&gt; ExportModel() const</code></td><td>Returns an empty index carrying only the trained model.</td></tr>
-<tr><td><code>ExportIDs</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; ExportIDs() const</code></td><td>Returns all ids as a dataset.</td></tr>
-<tr><td><code>SetImmutable</code></td><td><code>tl::expected&lt;void, Error&gt; SetImmutable()</code></td><td>Freezes the index; further add/delete is rejected.</td></tr>
+<tr><td><a id="checkfeature"></a><code>CheckFeature</code></td><td><code>bool CheckFeature(IndexFeature feature) const</code></td><td>Returns <code>true</code> when the index supports <a href="types.html#indexfeature"><code>IndexFeature</code></a>.</td></tr>
+<tr><td><a id="merge"></a><code>Merge</code></td><td><code>tl::expected&lt;void, Error&gt; Merge(const std::vector&lt;MergeUnit&gt;&amp; merge_units)</code></td><td>Merges compatible sub-indexes with ID filtering/remapping (<code>MergeUnit</code>). Requires exclusive destination access.</td></tr>
+<tr><td><code>Clone</code></td><td><code>tl::expected&lt;IndexPtr, Error&gt; Clone(const std::shared_ptr&lt;Allocator&gt;&amp; allocator = nullptr) const</code></td><td>Returns an independent deep copy of the index.</td></tr>
+<tr><td><code>ExportModel</code></td><td><code>tl::expected&lt;IndexPtr, Error&gt; ExportModel() const</code></td><td>Exports an empty index retaining trained centroids, transforms, and quantizer codebooks.</td></tr>
+<tr><td><code>ExportIDs</code></td><td><code>tl::expected&lt;DatasetPtr, Error&gt; ExportIDs() const</code></td><td>Exports all active IDs in a <code>Dataset</code>.</td></tr>
+<tr><td><code>SetImmutable</code></td><td><code>tl::expected&lt;void, Error&gt; SetImmutable()</code></td><td>Transitions the index to read-only serving mode; subsequent mutations are rejected.</td></tr>
+<tr><td><code>GetAttrTypeSchema</code></td><td><code>const AttrTypeSchema* GetAttrTypeSchema() const</code></td><td>Returns the index’s attribute schema for <a href="search.html#filtering-fields"><code>AstParse</code></a>, or <code>nullptr</code> if unconfigured.</td></tr>
 </tbody>
 </table>
 </div>
-<p>See <code>examples/cpp/309_feature_clone.cpp</code>, <code>310_feature_export_model.cpp</code>, and
-<code>315_feature_hgraph_merge.cpp</code>, plus <a href="../advanced/index_lifecycle.html">Index Lifecycle Management</a>.</p>
+<p>See <a href="../scenarios/index_lifecycle.html">Index Lifecycle and Updates</a>, <code>examples/cpp/309_feature_clone.cpp</code>, <code>examples/cpp/310_feature_export_model.cpp</code>, and <code>examples/cpp/315_feature_hgraph_merge.cpp</code>.</p>
 <h2 id="serialization"><a class="header" href="#serialization">Serialization</a></h2>
 <div class="table-wrapper">
 <table>
@@ -576,17 +839,26 @@ distance value to detect missing IDs.</p>
 <tr><th>Method</th><th>Signature</th><th>Notes</th></tr>
 </thead>
 <tbody>
-<tr><td><a id="serialize"></a><code>Serialize</code></td><td><code>tl::expected&lt;BinarySet, Error&gt; Serialize() const</code></td><td><em>(pure virtual)</em> Serializes to an in-memory <a href="serialization.html#binaryset"><code>BinarySet</code></a>.</td></tr>
-<tr><td><code>Serialize</code></td><td><code>tl::expected&lt;void, Error&gt; Serialize(WriteFuncType write_func) const</code></td><td>Streams the serialized index through a <a href="#writefunctype"><code>WriteFuncType</code></a> sink.</td></tr>
-<tr><td><code>Serialize</code></td><td><code>tl::expected&lt;void, Error&gt; Serialize(std::ostream&amp; out_stream)</code></td><td>Serializes to an open output stream.</td></tr>
-<tr><td><code>Deserialize</code></td><td><code>tl::expected&lt;void, Error&gt; Deserialize(const BinarySet&amp; binary_set)</code></td><td><em>(pure virtual)</em> Restores from a <code>BinarySet</code>. Fails if the index is not empty.</td></tr>
-<tr><td><code>Deserialize</code></td><td><code>tl::expected&lt;void, Error&gt; Deserialize(const ReaderSet&amp; reader_set)</code></td><td><em>(pure virtual)</em> Restores from a <a href="serialization.html#readerset"><code>ReaderSet</code></a> (e.g. on-disk readers).</td></tr>
-<tr><td><code>Deserialize</code></td><td><code>tl::expected&lt;void, Error&gt; Deserialize(std::istream&amp; in_stream)</code></td><td>Restores from an open input stream.</td></tr>
+<tr><td><code>SerializeStreaming</code></td><td><code>tl::expected&lt;void, Error&gt; SerializeStreaming(std::ostream&amp; out_stream) const</code></td><td>Writes the recommended single-file header-first streaming snapshot to <code>out_stream</code>.</td></tr>
+<tr><td><code>Load</code></td><td><code>static tl::expected&lt;IndexPtr, Error&gt; Load(std::istream&amp; in_stream, const LoadParameters&amp; parameters = LoadParameters(), Allocator* allocator = nullptr)</code></td><td>Static loader: reads streaming metadata, creates the matching index, and applies <a href="serialization.html#loadparameters"><code>LoadParameters</code></a>.</td></tr>
+<tr><td><code>DeserializeStreaming</code></td><td><code>tl::expected&lt;void, Error&gt; DeserializeStreaming(std::istream&amp; in_stream)</code></td><td>Restores a streaming snapshot into an existing empty, parameter-compatible index in memory.</td></tr>
+<tr><td><code>GetStreamingMetadata</code></td><td><code>static tl::expected&lt;StreamingIndexMetadata, Error&gt; GetStreamingMetadata(std::istream&amp; in_stream)</code></td><td>Reads <code>StreamingIndexMetadata</code> (JSON metadata and block offsets) from a streaming snapshot header.</td></tr>
+<tr><td><a id="serialize"></a><code>Serialize</code></td><td><code>tl::expected&lt;BinarySet, Error&gt; Serialize() const</code></td><td><em>(pure virtual)</em> Serializes index segments into an in-memory <a href="serialization.html#binaryset"><code>BinarySet</code></a>.</td></tr>
+<tr><td><code>Serialize</code></td><td><code>tl::expected&lt;void, Error&gt; Serialize(WriteFuncType write_func) const</code></td><td>Streams footer-format segments through a <a href="#writefunctype"><code>WriteFuncType</code></a> callback.</td></tr>
+<tr><td><code>Serialize</code></td><td><code>tl::expected&lt;void, Error&gt; Serialize(std::ostream&amp; out_stream)</code></td><td>Writes footer-format serialized bytes to an output stream.</td></tr>
+<tr><td><code>Serialize</code></td><td><code>tl::expected&lt;void, Error&gt; Serialize(SerializeWriter&amp; writer, uint64_t chunk_size = DEFAULT_SERIALIZE_CHUNK_SIZE)</code></td><td>Writes chunked frames (optionally compressed) via <a href="serialization.html#serializewriter-and-deserializereader"><code>SerializeWriter</code></a>.</td></tr>
+<tr><td><code>Deserialize</code></td><td><code>tl::expected&lt;void, Error&gt; Deserialize(const BinarySet&amp; binary_set)</code></td><td><em>(pure virtual)</em> Restores an empty index from an in-memory <code>BinarySet</code>.</td></tr>
+<tr><td><code>Deserialize</code></td><td><code>tl::expected&lt;void, Error&gt; Deserialize(const ReaderSet&amp; reader_set)</code></td><td><em>(pure virtual)</em> Restores an empty index from lazy <a href="serialization.html#readerset"><code>ReaderSet</code></a> handles.</td></tr>
+<tr><td><code>Deserialize</code></td><td><code>tl::expected&lt;void, Error&gt; Deserialize(std::istream&amp; in_stream)</code></td><td>Restores an empty index from a footer-format input stream.</td></tr>
+<tr><td><code>ParallelDeserialize</code></td><td><code>tl::expected&lt;void, Error&gt; ParallelDeserialize(DeserializeReader&amp; reader)</code></td><td>Loads chunked or plain footer-format files concurrently via <a href="serialization.html#serializewriter-and-deserializereader"><code>DeserializeReader</code></a>.</td></tr>
 </tbody>
 </table>
 </div>
-<p>Deserializing onto a non-empty index yields <code>INDEX_NOT_EMPTY</code>. See <a href="../advanced/serialization.html">Serialization</a>
-and <code>examples/cpp/401_persistent_kv.cpp</code> / <code>402_persistent_streaming.cpp</code>.</p>
+<ul>
+<li>Calling <code>Deserialize</code>, <code>DeserializeStreaming</code>, or <code>ParallelDeserialize</code> on a non-empty index returns <code>ErrorType::INDEX_NOT_EMPTY</code>.</li>
+<li><code>ParallelDeserialize</code> invokes the index allocator from multiple worker threads concurrently, so any custom <code>Allocator</code> must be thread-safe.</li>
+<li>See <a href="../scenarios/persistence.html">Persistence and Loading</a> and <code>examples/cpp/401_persistent_kv.cpp</code>, <code>examples/cpp/402_persistent_streaming.cpp</code>, and <code>examples/cpp/403_persistent_streaming_load.cpp</code>.</li>
+</ul>
 <h2 id="cache-build-acceleration"><a class="header" href="#cache-build-acceleration">Cache (build acceleration)</a></h2>
 <div class="table-wrapper">
 <table>
@@ -594,46 +866,40 @@ and <code>examples/cpp/401_persistent_kv.cpp</code> / <code>402_persistent_strea
 <tr><th>Method</th><th>Signature</th><th>Notes</th></tr>
 </thead>
 <tbody>
-<tr><td><code>ExportCache</code></td><td><code>tl::expected&lt;void, Error&gt; ExportCache(std::ostream&amp; out_stream) const</code></td><td>Writes a build-time cache (e.g. graph neighbors) that can accelerate a later <code>Build</code>.</td></tr>
-<tr><td><code>ImportCache</code></td><td><code>tl::expected&lt;void, Error&gt; ImportCache(std::istream&amp; in_stream)</code></td><td>Loads a previously exported cache; the next <code>Build</code> reuses it.</td></tr>
+<tr><td><code>ExportCache</code></td><td><code>tl::expected&lt;void, Error&gt; ExportCache(std::ostream&amp; out_stream) const</code></td><td>Exports build-time graph neighborhood cache entries to <code>out_stream</code>.</td></tr>
+<tr><td><code>ImportCache</code></td><td><code>tl::expected&lt;void, Error&gt; ImportCache(std::istream&amp; in_stream)</code></td><td>Imports an exported cache into an empty index so the next <code>Build</code> reuses cached neighbors.</td></tr>
 </tbody>
 </table>
 </div>
-<p>HGraph matches cache entries by <code>Dataset::SourceID</code>. Import into an empty compatible index before
-<code>Build()</code>; see <a href="../advanced/build_cache.html">HGraph Build Cache</a> for the complete workflow,
-<code>persist_source_id</code>, and hit-rate diagnostics.</p>
+<p>HGraph matches cache entries across snapshots using <code>Dataset::SourceID</code>. Import the cache into a compatible empty index before calling <code>Build()</code>. See <a href="../scenarios/index_lifecycle.html#build-cache">Build Acceleration Cache</a>.</p>
 <h2 id="statistics--introspection"><a class="header" href="#statistics--introspection">Statistics &amp; introspection</a></h2>
-<p>Unless noted, these return values directly. <strong>The methods marked “throws” raise
-<code>std::runtime_error</code></strong> (not <code>tl::expected</code>) when the index does not support them.</p>
+<p>Methods in this table return plain values rather than <code>tl::expected</code>. <strong>Methods marked “Throws” raise <code>std::runtime_error</code></strong> when the concrete index does not implement them.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Method</th><th>Signature</th><th>Notes</th></tr>
 </thead>
 <tbody>
-<tr><td><a id="getindextype"></a><code>GetIndexType</code></td><td><code>IndexType GetIndexType() const</code></td><td><strong>Throws</strong> if unsupported.</td></tr>
-<tr><td><code>GetNumElements</code></td><td><code>int64_t GetNumElements() const</code></td><td><em>(pure virtual)</em> Live element count.</td></tr>
-<tr><td><code>GetNumberRemoved</code></td><td><code>int64_t GetNumberRemoved() const</code></td><td><strong>Throws</strong> if unsupported. Count of removed elements.</td></tr>
-<tr><td><code>GetMemoryUsage</code></td><td><code>int64_t GetMemoryUsage() const</code></td><td><em>(pure virtual)</em> Bytes occupied by the index.</td></tr>
-<tr><td><code>GetMemoryUsageDetail</code></td><td><code>std::string GetMemoryUsageDetail() const</code></td><td><strong>Throws</strong> if unsupported. Per-component memory as JSON.</td></tr>
-<tr><td><code>EstimateMemory</code></td><td><code>uint64_t EstimateMemory(uint64_t num_elements) const</code></td><td><strong>Throws</strong> if unsupported. Estimated bytes for <code>num_elements</code>.</td></tr>
-<tr><td><code>GetEstimateBuildMemory</code></td><td><code>int64_t GetEstimateBuildMemory(int64_t num_elements) const</code></td><td><strong>Throws</strong> if unsupported. Estimated peak build memory.</td></tr>
-<tr><td><code>GetStats</code></td><td><code>std::string GetStats() const</code></td><td><strong>Throws</strong> if unsupported. Runtime statistics as JSON.</td></tr>
-<tr><td><code>AnalyzeIndexBySearch</code></td><td><code>std::string AnalyzeIndexBySearch(const SearchRequest&amp; request)</code></td><td><strong>Throws</strong> if unsupported. Analysis JSON for a probe search.</td></tr>
-<tr><td><code>CheckIdExist</code></td><td><code>bool CheckIdExist(int64_t id) const</code></td><td><strong>Throws</strong> if unsupported. Whether <code>id</code> is present.</td></tr>
+<tr><td><a id="getindextype"></a><code>GetIndexType</code></td><td><code>IndexType GetIndexType() const</code></td><td><strong>Throws</strong> if unsupported. Returns the concrete <a href="#indextype"><code>IndexType</code></a>.</td></tr>
+<tr><td><code>GetNumElements</code></td><td><code>int64_t GetNumElements() const</code></td><td><em>(pure virtual)</em> Returns total elements stored in the index.</td></tr>
+<tr><td><code>GetNumberRemoved</code></td><td><code>int64_t GetNumberRemoved() const</code></td><td><strong>Throws</strong> if unsupported. Returns count of tombstoned/removed elements.</td></tr>
+<tr><td><code>GetMemoryUsage</code></td><td><code>uint64_t GetMemoryUsage() const</code></td><td><em>(pure virtual)</em> Returns current in-memory footprint in bytes.</td></tr>
+<tr><td><code>GetMemoryUsageDetail</code></td><td><code>std::unordered_map&lt;std::string, uint64_t&gt; GetMemoryUsageDetail() const</code></td><td><strong>Throws</strong> if unsupported. Maps each component name to its byte usage.</td></tr>
+<tr><td><code>EstimateMemory</code></td><td><code>uint64_t EstimateMemory(uint64_t num_elements) const</code></td><td><strong>Throws</strong> if unsupported. Estimates serving memory in bytes for <code>num_elements</code>.</td></tr>
+<tr><td><code>EstimateBuildMemory</code></td><td><code>uint64_t EstimateBuildMemory(uint64_t num_elements) const</code></td><td><strong>Throws</strong> if unsupported. Estimates peak build memory in bytes for <code>num_elements</code>.</td></tr>
+<tr><td><code>GetStats</code></td><td><code>std::string GetStats() const</code></td><td><strong>Throws</strong> if unsupported. Returns index statistics and structure diagnostics as JSON.</td></tr>
+<tr><td><code>AnalyzeIndexBySearch</code></td><td><code>std::string AnalyzeIndexBySearch(const SearchRequest&amp; request)</code></td><td><strong>Throws</strong> if unsupported. Runs probe-query analysis and returns a JSON report.</td></tr>
+<tr><td><code>CheckIdExist</code></td><td><code>bool CheckIdExist(int64_t id) const</code></td><td><strong>Throws</strong> if unsupported. Returns <code>true</code> when <code>id</code> exists and has not been removed.</td></tr>
 </tbody>
 </table>
 </div>
-<p>See <code>examples/cpp/308_feature_estimate_memory.cpp</code>, <code>319_feature_get_memory_usage.cpp</code>, and the
-<a href="../resources/analyze_index.html">Index Analysis</a> page. The pip CLI <code>pyvsag-analyze-index</code> supports HGraph indexes only;
-the C++ <code>analyze_index</code> executable is deprecated and remains available for other index types until
-its removal.</p>
+<p>See <a href="../tuning/diagnostics.html#index-diagnosis">Online Optimization and Diagnostics</a>, <code>examples/cpp/308_feature_estimate_memory.cpp</code>, and <code>examples/cpp/319_feature_get_memory_usage.cpp</code>.</p>
 <h2 id="see-also"><a class="header" href="#see-also">See also</a></h2>
 <ul>
-<li><a href="dataset.html">Dataset</a> — construct query/base inputs and read search results.</li>
-<li><a href="search.html">Search Request &amp; Filters</a> — the <code>SearchRequest</code> fields and filter types.</li>
-<li><a href="serialization.html">Serialization Types</a> — <code>BinarySet</code>, <code>Binary</code>, <code>Reader</code>, <code>ReaderSet</code>.</li>
-<li><a href="types.html">Auxiliary Types</a> — <code>IndexFeature</code>, <code>IndexDetailInfo</code>, <code>AttributeSet</code>.</li>
+<li><a href="dataset.html">Dataset</a> — construct input datasets and inspect search outputs.</li>
+<li><a href="search.html">Search Request &amp; Filters</a> — <code>SearchRequest</code>, <code>SearchSession</code>, <code>Filter</code>, and <code>Bitset</code>.</li>
+<li><a href="serialization.html">Serialization Types</a> — <code>LoadParameters</code>, <code>BinarySet</code>, <code>ReaderSet</code>, <code>SerializeWriter</code>, and <code>DeserializeReader</code>.</li>
+<li><a href="types.html">Auxiliary Types</a> — <code>IndexFeature</code>, <code>IndexDetailInfo</code>, and <code>AttributeSet</code>.</li>
 </ul>
 
                     </main>

@@ -3,7 +3,7 @@
     <head>
         <!-- Book generated using mdBook -->
         <meta charset="UTF-8">
-        <title>SINDI - VSAG Documentation</title>
+        <title>SINDI (Legacy) - VSAG Documentation</title>
 
 
         <!-- Custom HTML head -->
@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,399 +524,254 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="sindi"><a class="header" href="#sindi">SINDI</a></h1>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/indexes/sindi-overview.svg" alt="SINDI: per-term inverted lists grouped by window; only the lists matching the query’s non-zero terms are walked and accumulated into an n_candidate-sized heap"><span class="img-wrapper"><img src="../figures/indexes/sindi-overview.svg" alt="SINDI: per-term inverted lists grouped by window; only the lists matching the query’s non-zero terms are walked and accumulated into an n_candidate-sized heap"></span></label></p>
-<p>SINDI (<strong>S</strong>parse <strong>IN</strong>verted <strong>D</strong>ense <strong>I</strong>ndex) is VSAG’s index for <strong>sparse
-vectors</strong> — the kind produced by BM25, SPLADE, and other learned-sparse encoders.
-Unlike the dense indexes (HGraph, IVF), SINDI operates directly on term/value
-pairs and is one of the VSAG indexes that accepts <code>dtype: "sparse"</code>.</p>
+                        <!-- vsag-doc
+tier: 3
+category: index
+status: legacy
+languages: cpp, python
+-->
+<h1 id="sindi-legacy"><a class="header" href="#sindi-legacy">SINDI (Legacy)</a></h1>
+<p>SINDI (<strong>S</strong>parse <strong>IN</strong>verted <strong>D</strong>ense <strong>I</strong>ndex) is VSAG’s legacy in-memory window-first inverted index for sparse term-weight vectors (<code>dtype: "sparse"</code>, <code>metric_type: "ip"</code>). Use <strong><a href="sindi_v2.html">SINDI_V2</a></strong> (<code>"sindi_v2"</code>) for all new sparse workloads; <code>"sindi"</code> is retained for compatibility with existing persisted snapshots.</p>
+<blockquote class="blockquote-tag blockquote-tag-important">
+<p class="blockquote-tag-title"><svg viewbox="0 0 16 16" width="18" height="18"><path d="M0 1.75C0 .784.784 0 1.75 0h12.5C15.216 0 16 .784 16 1.75v9.5A1.75 1.75 0 0 1 14.25 13H8.06l-2.573 2.573A1.458 1.458 0 0 1 3 14.543V13H1.75A1.75 1.75 0 0 1 0 11.25Zm1.75-.25a.25.25 0 0 0-.25.25v9.5c0 .138.112.25.25.25h2a.75.75 0 0 1 .75.75v2.19l2.72-2.72a.749.749 0 0 1 .53-.22h6.5a.25.25 0 0 0 .25-.25v-9.5a.25.25 0 0 0-.25-.25Zm7 2.25v2.5a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0ZM9 9a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"></path></svg>Important</p>
+<p><strong><code>[Legacy]</code> — Use <a href="sindi_v2.html">SINDI_V2</a> (<code>"sindi_v2"</code>) for all new sparse indexes.</strong> Human developers and AI coding agents should default to <code>"sindi_v2"</code>, which stores postings term-first, supports disk-backed <code>term_io</code> and <code>rerank_io</code>, and accepts <code>extra_info_size &gt; 0</code>. Keep <code>"sindi"</code> only when loading existing window-first <code>"sindi"</code> snapshots without re-indexing; persisted snapshot files are not interchangeable between <code>"sindi"</code> and <code>"sindi_v2"</code>.</p>
+</blockquote>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Capability</th><th>Value</th></tr>
+</thead>
+<tbody>
+<tr><td>Factory name</td><td><code>"sindi"</code></td></tr>
+<tr><td>Tier / Status</td><td>Tier 3 — <code>[Legacy]</code> (use <code>"sindi_v2"</code> for new workloads)</td></tr>
+<tr><td>Supported <code>dtype</code></td><td><code>sparse</code></td></tr>
+<tr><td>Supported <code>metric_type</code></td><td><code>ip</code> (<code>distance = 1 - inner_product</code>)</td></tr>
+<tr><td>Posting value formats</td><td><code>false</code> (FP32), <code>"fp16"</code> (FP16), <code>true</code> (SQ8)</td></tr>
+<tr><td>Operations</td><td><code>Build</code>, <code>Add</code> (mutable non-DMQ8 mode), <code>Remove</code> (<code>MARK_REMOVE</code>), <code>UpdateId</code>, <code>KnnSearch</code>, <code>RangeSearch</code>, <code>CalcDistanceById</code>, <code>SetImmutable</code></td></tr>
+<tr><td>Persistence</td><td><code>SerializeStreaming</code> / <code>Index::Load</code> and <code>Serialize</code> / <code>Deserialize</code> (incompatible with <code>"sindi_v2"</code> files)</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="when-to-choose"><a class="header" href="#when-to-choose">When to choose</a></h2>
 <ul>
-<li>Source: <code>src/algorithm/sindi/</code></li>
-<li>Example: <a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/109_index_sindi.cpp"><code>examples/cpp/109_index_sindi.cpp</code></a></li>
+<li><strong>Choose <a href="sindi_v2.html">SINDI_V2</a> (<code>"sindi_v2"</code>)</strong> for all new BM25, SPLADE, and BGE-M3 sparse indexes, disk-backed postings or rerank stores, and per-vector <code>extra_info</code> payloads; see <a href="../scenarios/sparse_search.html">Sparse Vector Search</a>.</li>
+<li><strong>Keep SINDI (<code>"sindi"</code>)</strong> only when serving or updating pre-existing window-first <code>"sindi"</code> snapshots that have not yet been rebuilt on <code>"sindi_v2"</code>.</li>
+<li><strong>Choose <a href="hgraph.html">HGraph</a> or <a href="ivf.html">IVF</a></strong> for dense embeddings, or <strong><a href="simq.html">SIMQ</a></strong> for multi-vector MaxSim token sets.</li>
 </ul>
-<h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
-<ol>
-<li><strong>Window-based inverted lists.</strong> Documents are grouped into fixed-size windows
-(<code>window_size</code>). Within each window, an inverted list per term maps a term id
-to the <code>(doc_id, value)</code> pairs that mention it.</li>
-<li><strong>Optional pruning and quantization.</strong> During construction, <code>doc_prune_ratio</code>
-drops low-weight terms per document. <code>use_quantization: true</code> stores SQ8 values,
-while <code>use_quantization: "fp16"</code> stores half-precision values.</li>
-<li><strong>Scoring.</strong> At query time, SINDI iterates the non-zero terms of the query,
-walks the corresponding inverted lists in each window, aggregates contributions
-into a max-heap of size <code>n_candidate</code>, and returns the top-k. When <code>use_reorder</code>
-is enabled, the candidates are re-scored against a forward store. The default
-forward store keeps FP32 values. <code>rerank_type: "fp16"</code> stores half-precision
-values and converts them to FP32 for scoring, while <code>rerank_type: "dmq8"</code> uses
-a compressed DMQ store to reduce rerank memory further.</li>
-</ol>
-<p>Distance is returned as <code>1 - inner_product</code> so results sort ascending as in the
-dense indexes.</p>
-<p>For deployments that need both in-memory and disk-based I/O, use
-<a href="sindi_v2.html">SINDI_V2</a>.</p>
 <h2 id="quick-start"><a class="header" href="#quick-start">Quick start</a></h2>
+<h3 id="c"><a class="header" href="#c">C++</a></h3>
 <pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
-std::string params = R"({
-    "dtype": "sparse",
-    "metric_type": "ip",
-    "dim": 1024,
-    "index_param": {
-        "term_id_limit": 30000,
-        "window_size": 50000,
-        "doc_prune_ratio": 0.0,
-        "use_quantization": false,
-        "use_reorder": false,
-        "remap_term_ids": false
-    }
-})";
-auto index = vsag::Factory::CreateIndex("sindi", params).value();
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
 
-// Build a dataset of SparseVector.
-auto base = vsag::Dataset::Make();
-base-&gt;NumElements(n)
-    -&gt;SparseVectors(sparse_vectors)  // vsag::SparseVector*
-    -&gt;Ids(ids)
-    -&gt;Owner(false);
-index-&gt;Build(base);
+int main() {
+    vsag::init();
 
-// Search.
-auto query = vsag::Dataset::Make();
-query-&gt;NumElements(1)-&gt;SparseVectors(&amp;query_vec)-&gt;Owner(false);
-auto result = index-&gt;KnnSearch(
-    query, /*topk=*/10,
-    R"({"sindi": {"n_candidate": 100}})").value();
+    std::vector&lt;int64_t&gt; ids = {101, 102};
+    std::vector&lt;uint32_t&gt; doc0_ids = {0, 3, 12};
+    std::vector&lt;float&gt; doc0_vals = {1.0F, 2.0F, 0.4F};
+    std::vector&lt;uint32_t&gt; doc1_ids = {1, 3, 25};
+    std::vector&lt;float&gt; doc1_vals = {1.5F, 0.8F, 3.0F};
+    std::vector&lt;vsag::SparseVector&gt; docs = {
+        {static_cast&lt;uint32_t&gt;(doc0_ids.size()), doc0_ids.data(), doc0_vals.data()},
+        {static_cast&lt;uint32_t&gt;(doc1_ids.size()), doc1_ids.data(), doc1_vals.data()},
+    };
+
+    const std::string build_params = R"({
+        "dtype": "sparse",
+        "metric_type": "ip",
+        "dim": 128,
+        "index_param": {
+            "term_id_limit": 30000,
+            "window_size": 50000,
+            "use_quantization": "fp16",
+            "use_reorder": true,
+            "rerank_type": "fp32"
+        }
+    })";
+    auto index = vsag::Factory::CreateIndex("sindi", build_params).value();
+
+    auto base = vsag::Dataset::Make()
+                    -&gt;NumElements(static_cast&lt;int64_t&gt;(docs.size()))
+                    -&gt;Ids(ids.data())
+                    -&gt;SparseVectors(docs.data())
+                    -&gt;Owner(false);
+    index-&gt;Build(base);
+
+    std::vector&lt;uint32_t&gt; q_ids = {0, 3};
+    std::vector&lt;float&gt; q_vals = {1.0F, 1.5F};
+    vsag::SparseVector q_vec{static_cast&lt;uint32_t&gt;(q_ids.size()), q_ids.data(), q_vals.data()};
+    auto query = vsag::Dataset::Make()-&gt;NumElements(1)-&gt;SparseVectors(&amp;q_vec)-&gt;Owner(false);
+    auto result = index-&gt;KnnSearch(
+        query, /*k=*/2, R"({"sindi": {"n_candidate": 50}})").value();
+    std::cout &lt;&lt; "top-1 id=" &lt;&lt; result-&gt;GetIds()[0]
+              &lt;&lt; " dist=" &lt;&lt; result-&gt;GetDistances()[0] &lt;&lt; "\n";
+    return 0;
+}
 </code></pre>
-<h2 id="build-parameters"><a class="header" href="#build-parameters">Build parameters</a></h2>
-<p>Build-time parameters live under <code>index_param</code>. <code>dtype</code> <strong>must</strong> be <code>"sparse"</code>
-and <code>metric_type</code> <strong>must</strong> be <code>"ip"</code>. <code>dim</code> is a <strong>top-level</strong> field, not an
-<code>index_param</code> member: for sparse data it may be omitted and then defaults to <code>4096</code>
-(<code>MAX_DIM_SPARSE</code>), so size <code>term_id_limit</code> explicitly instead of relying on <code>dim</code>.</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
-</thead>
-<tbody>
-<tr><td><code>term_id_limit</code></td><td>int</td><td><code>1000000</code></td><td>Upper bound on term id values (≥ max term id + 1, up to 50 000 000).</td></tr>
-<tr><td><code>window_size</code></td><td>int</td><td><code>50000</code></td><td>Documents per window (range: 10 000 – 60 000).</td></tr>
-<tr><td><code>doc_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td>Fraction of lowest-weight terms dropped per doc at build time (<code>[0.0, 1.0)</code>).</td></tr>
-<tr><td><code>term_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td>Fraction of lowest-weight postings permanently removed per term per window during <code>Build</code>; <code>[0, 1)</code>, disabled by default.</td></tr>
-<tr><td><code>term_retain_threshold</code></td><td>integer</td><td><code>0</code></td><td>Build-time posting cap per term, divided across windows; <code>0</code> disables the cap.</td></tr>
-<tr><td><code>use_quantization</code></td><td>bool or string</td><td><code>false</code></td><td><code>false</code> stores FP32 values, <code>true</code> stores SQ8 values, and <code>"fp16"</code> stores FP16 values.</td></tr>
-<tr><td><code>use_reorder</code></td><td>bool</td><td><code>false</code></td><td>Keep a forward store and rescore candidates after coarse SINDI scoring.</td></tr>
-<tr><td><code>rerank_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Forward-store type used when <code>use_reorder</code> is enabled. <code>fp32</code> keeps exact values, <code>fp16</code> stores half-precision values while scoring in FP32, and <code>dmq8</code> stores compressed 8-bit DMQ codes.</td></tr>
-<tr><td><code>dmq_shared_codebook_threshold</code></td><td>int</td><td><code>1024</code></td><td>With <code>rerank_type: "dmq8"</code>, terms occurring at most this many times share one codebook; more frequent terms keep independent codebooks. Set to <code>0</code> to disable sharing.</td></tr>
-<tr><td><code>remap_term_ids</code></td><td>bool</td><td><code>false</code></td><td>Remap term IDs before indexing; useful when term IDs are sparse or have large gaps.</td></tr>
-<tr><td><code>avg_doc_term_length</code></td><td>int</td><td><code>100</code></td><td>Hint for memory estimation only.</td></tr>
-<tr><td><code>immutable</code></td><td>bool</td><td><code>false</code></td><td>Build or load the compact read-only runtime. <code>Build()</code> compacts completed windows as it proceeds to reduce peak memory; incremental <code>Add()</code> is rejected.</td></tr>
-<tr><td><code>deserialize_without_footer</code></td><td>bool</td><td><code>false</code></td><td>On load, skip reading the trailing footer. Only needed for legacy snapshots written before footers existed; without the footer, posting-list sortedness and the DMQ rerank format are assumed rather than detected.</td></tr>
-<tr><td><code>deserialize_without_buffer</code></td><td>bool</td><td><code>false</code></td><td>On load, deserialize straight from the supplied <code>Reader</code> instead of first streaming it into an in-memory buffer, trading load-time memory for more IO reads. Ignored when the index was built with <code>immutable: true</code>, which always reads from the reader.</td></tr>
-</tbody>
-</table>
-</div>
-<blockquote>
-<p><strong><code>dim</code> vs <code>term_id_limit</code>.</strong> For the sparse vector <code>{0:0.1, 2:0.5, 177:0.8}</code>,
-<code>dim</code> is <code>3</code> (three non-zero entries) while <code>term_id_limit</code> must be ≥ <code>178</code>
-(largest term id + 1). Sizing <code>term_id_limit</code> to your vocabulary is the most
-common first-time mistake.</p>
-</blockquote>
-<h3 id="sparse-value-formats"><a class="header" href="#sparse-value-formats">Sparse value formats</a></h3>
-<p><code>use_quantization</code> retains its legacy boolean behavior and also accepts one string value:</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Value</th><th>Stored value format</th><th>Trade-off</th></tr>
-</thead>
-<tbody>
-<tr><td><code>false</code></td><td>FP32</td><td>Highest value precision and largest posting payload</td></tr>
-<tr><td><code>true</code></td><td>SQ8</td><td>Smallest posting values; quantization range is learned during the initial build</td></tr>
-<tr><td><code>"fp16"</code></td><td>FP16</td><td>Half the FP32 value bytes without SQ8 range calibration</td></tr>
-</tbody>
-</table>
-</div>
-<p>Indexes built with <code>false</code> or <code>true</code> retain the legacy serialization representation. Older VSAG
-versions cannot parse a SINDI index that uses the new <code>"fp16"</code> value format; upgrade readers
-before deploying FP16 artifacts.</p>
-<h3 id="rerank-value-formats"><a class="header" href="#rerank-value-formats">Rerank value formats</a></h3>
-<p><code>rerank_type</code> controls the separate forward store created by <code>use_reorder: true</code>; it is independent
-of the posting-list <code>use_quantization</code> setting. <code>fp16</code> keeps query values and accumulation in FP32
-but stores document values in FP16. Because term IDs remain 32-bit, the core bytes per non-zero
-forward-store entry decrease from 8 to 6 before record and block overhead. FP16 conversion adds
-compute work, so latency may improve for memory-bound workloads but can regress for short or
-cache-resident vectors. Measure with representative data.</p>
-<p>Both <code>fp16</code> and <code>dmq8</code> require <code>use_reorder: true</code>. Older VSAG versions cannot read the FP16 rerank
-payload.</p>
-<h3 id="immutable-low-memory-build"><a class="header" href="#immutable-low-memory-build">Immutable low-memory build</a></h3>
-<p>Set <code>immutable: true</code> when the completed SINDI index is read-only:</p>
-<pre><code class="language-json">{
+<h3 id="python-pyvsag"><a class="header" href="#python-pyvsag">Python (<code>pyvsag</code>)</a></h3>
+<pre><code class="language-python">import json
+import numpy as np
+import pyvsag
+
+index_pointers = np.array([0, 3, 6], dtype=np.uint32)
+indices = np.array([0, 3, 12, 1, 3, 25], dtype=np.uint32)
+values = np.array([1.0, 2.0, 0.4, 1.5, 0.8, 3.0], dtype=np.float32)
+ids = np.array([101, 102], dtype=np.int64)
+
+build_params = json.dumps({
     "dtype": "sparse",
     "metric_type": "ip",
-    "dim": 1024,
+    "dim": 128,
     "index_param": {
         "term_id_limit": 30000,
         "window_size": 50000,
         "use_quantization": "fp16",
-        "remap_term_ids": true,
-        "immutable": true
-    }
-}
-</code></pre>
-<p>During <code>Build()</code>, each completed mutable window is compacted into an immutable payload and the
-temporary window is released before construction continues. In the Sparse4M FP16 measurement
-reported with this feature, peak build memory fell from 27.03 GB to 6.08 GB (77.51% lower), while
-build time increased from about 330 seconds to 599 seconds. Treat these figures as workload-specific
-evidence, not a capacity guarantee.</p>
-<p>The immutable runtime supports KNN and range search plus legacy <code>Serialize</code>/<code>Deserialize</code>.
-It rejects incremental <code>Add</code> and <code>GetSparseVectorByInnerId</code>. Single-ID
-<code>CalcDistanceById</code> and batch <code>CalcDistancesById</code> (including the legacy <code>CalDistanceById</code> alias)
-are supported; see <a href="../advanced/calc_distance_by_id.html">distance-by-ID</a>. Mutable and immutable runtimes both support <code>SerializeStreaming</code>,
-<code>DeserializeStreaming</code>, and <code>Index::Load</code>.
-The serialized index must be loaded into a SINDI created with the same <code>immutable</code> setting.
-New indexes record the sorted posting-list format version and skip normalization when loaded.
-Indexes written without this marker remain compatible and are normalized during loading.</p>
-<h3 id="host-filtering"><a class="header" href="#host-filtering">Host filtering</a></h3>
-<p>Mutable and immutable SINDI and <a href="sindi_v2.html">SINDI_V2</a> indexes can group documents by their source
-host and avoid returning documents from other hosts. Attach a complete string <code>host</code> array to a
-host-aware <code>Build()</code> or mutable <code>Add()</code> batch. Use an empty string for a document with no host:</p>
-<pre><code class="language-cpp">base-&gt;NumElements(n)
-    -&gt;SparseVectors(sparse_vectors)
-    -&gt;Ids(ids)
-    -&gt;StringMetadata("host", base_hosts)
-    -&gt;Owner(false);
-index-&gt;Build(base);
+        "use_reorder": True,
+    },
+})
 
-std::string query_host = "example.com";
-query-&gt;NumElements(1)
-    -&gt;SparseVectors(&amp;query_vec)
-    -&gt;StringMetadata("host", &amp;query_host)
-    -&gt;Owner(false);
-</code></pre>
-<p>Each <code>Build()</code> or mutable <code>Add()</code> batch groups internal IDs by host while preserving external
-labels. Host queries scan the relevant posting windows and apply exact membership checks over the
-host’s one or more internal-ID ranges. Repeated mutable <code>Add()</code> calls may append disjoint ranges for
-the same host. Tombstones and an additional user <code>Filter</code> are applied together with host membership.</p>
-<p>Host strings are matched byte for byte without case folding or URL normalization. VSAG assigns
-compact internal IDs and persists the string-to-ID dictionary with the index; callers never provide
-those IDs. The empty string is the missing-host bucket. Once a mutable index contains host metadata,
-every later <code>Add()</code> must provide a complete <code>host</code> array; host metadata cannot be introduced after
-host-unaware documents. An empty-string query searches only missing-host documents, while omitting
-<code>host</code> preserves full-index KNN behavior. An unknown host returns an empty result. Indexes built
-without base host metadata ignore query host metadata and retain their previous behavior. The old
-numeric <code>host_id</code> input is rejected. Host filtering currently applies only to KNN; range search keeps
-its existing full-index behavior.</p>
-<h3 id="publish-time-filtering"><a class="header" href="#publish-time-filtering">Publish-time filtering</a></h3>
-<p>Mutable and immutable SINDI can filter KNN queries by a document publication timestamp, with or
-without reranking. Supply one Unix timestamp in seconds per base document through int64 metadata.
-<code>0</code> means that the document has no publication time:</p>
-<pre><code class="language-cpp">int64_t base_times[] = {0, 1777593600, 1777680000};
-base-&gt;Int64Metadata("publish_time_stamp", base_times);
+index = pyvsag.Index("sindi", build_params)
+index.build(index_pointers=index_pointers, indices=indices, values=values, ids=ids)
 
-int64_t query_time = 1777593600;
-query-&gt;Int64Metadata("publish_time_stamp", &amp;query_time)-&gt;Owner(false);
-
-int64_t time_begin = 1777593600;
-int64_t time_end = 1777766399;
-query-&gt;Int64Metadata("publish_time_stamp_begin", &amp;time_begin)
-    -&gt;Int64Metadata("publish_time_stamp_end", &amp;time_end)
-    -&gt;Owner(false);
+q_ptrs = np.array([0, 2], dtype=np.uint32)
+q_idx = np.array([0, 3], dtype=np.uint32)
+q_vals = np.array([1.0, 1.5], dtype=np.float32)
+hit_ids, hit_dists = index.knn_search(
+    index_pointers=q_ptrs,
+    indices=q_idx,
+    values=q_vals,
+    k=2,
+    parameters='{"sindi": {"n_candidate": 50}}',
+)
+print(hit_ids, hit_dists)
 </code></pre>
-<p>SINDI normalizes every positive timestamp to a UTC epoch day with <code>timestamp / 86400</code>. A single
-timestamp matches every document on the same UTC day. A range is inclusive after both endpoints
-are normalized to UTC days. The two range endpoints must be supplied together, must satisfy
-<code>begin &lt;= end</code>, and cannot be combined with the single-value selector. Query values must be
-positive. Base values must be non-negative; negative values are rejected. Timestamps whose epoch
-day exceeds <code>INT32_MAX</code> are rejected.</p>
-<p>Documents with base value <code>0</code> remain searchable when a query omits time selectors, including
-host-only queries, but never match a time query. Every base document still needs one array entry.
-An index built without <code>publish_time_stamp</code> rejects a query that supplies any time selector.</p>
-<p>A time-aware build orders documents by publication timestamp, cuts the ordered sequence into
-logical partitions of <code>window_size</code> documents, and groups by host inside each partition. Missing
-times form one final partition. Search first selects partitions whose UTC-day range intersects the
-query, then applies exact per-document day and optional host checks before candidates enter the
-heap. Time, host, tombstone, and user <code>Filter</code> conditions use AND semantics. Failed or skipped
-documents can make adjacent logical partitions share a physical window; the exact day check keeps
-boundary results correct.</p>
-<p>Mutable time-aware indexes support incremental <code>Add()</code>. The initial <code>Build()</code> or first <code>Add()</code> on
-an empty index must supply one <code>publish_time_stamp</code> value per vector; every later <code>Add()</code> must
-also supply it and preserve whether host metadata is present. Each batch is sorted internally by
-time and appended as a contiguous ID segment. Dates may overlap across batches, so older dates
-can be backfilled. Missing-time documents remain at the end of each segment, and queries route
-through matching partitions in every segment. An existing index without time metadata cannot
-gain it through <code>Add()</code>. Publish-time filtering applies only to KNN and is preserved by standard
-and streaming serialization; a restored mutable index can continue to accept time-aware <code>Add()</code>.
-Immutable and DMQ8 rerank runtimes still reject incremental writes.
-Many small <code>Add()</code> batches create many segments, so time-filtered queries check more segment
-directories; batch inserts when practical.
-The new time metadata format is v2: current readers accept v1 snapshots, while older readers
-cannot load snapshots written in v2.</p>
-<p>Queries without a time selector scan every time and missing-time partition. Host-only queries
-select that host from every partition. Exact time filtering disables term-level posting pruning in
-each selected window, so time queries may scan more postings than host-only queries; wider ranges
-also select more windows. A host-only query on a time-enabled index can require a full scan for
-windows that cross partition or host boundaries.</p>
-<h2 id="search-parameters"><a class="header" href="#search-parameters">Search parameters</a></h2>
-<p>Search-time parameters live under the <code>sindi</code> sub-object:</p>
+<h3 id="runnable-examples"><a class="header" href="#runnable-examples">Runnable examples</a></h3>
+<ul>
+<li>C++ sparse build and search: <code>examples/cpp/109_index_sindi.cpp</code>.</li>
+<li>Python CSR build, search, and DMQ8 reranking: <code>examples/python/109_index_sindi.py</code> and <code>examples/python/110_index_sindi_sq8_dmq_reorder.py</code>.</li>
+</ul>
+<h2 id="build-parameters"><a class="header" href="#build-parameters">Build parameters</a></h2>
+<p>Build keys sit under <code>index_param</code>. Top-level <code>dtype</code> must be <code>"sparse"</code> and <code>metric_type</code> must be <code>"ip"</code>. Top-level <code>dim</code> is optional (default <code>4096</code>) and does not bound term IDs; always size <code>term_id_limit</code> to your vocabulary (<code>&gt;= max_term_id + 1</code>).</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>n_candidate</code></td><td>int</td><td><code>0</code></td><td>Approximate candidate budget; the effective size is <code>N = max(n_candidate, topk)</code>. Omitted or zero therefore uses topk, not 500. Set a larger budget explicitly to retain more candidates for reranking at additional cost; exact recall or serial/parallel equality is not guaranteed.</td></tr>
-<tr><td><code>window_parallelism</code></td><td>int</td><td><code>1</code></td><td>Maximum execution slots, including the caller (<code>1</code> to <code>16</code>). Omitted or <code>1</code> uses the original serial candidate heap. Greater values select the fixed-partition approximate executor, supported for immutable in-memory KNN only. Actual slots may be reduced by resource admission without changing the candidate plan.</td></tr>
-<tr><td><code>parallel_n_candidate_ratio</code></td><td>number</td><td><code>2</code></td><td>Finite value ≥1. Total local heap capacity is <code>ceil(ratio × max(n_candidate, topk))</code>; capacity is distributed over fixed logical partitions independently of the execution slot count. Larger capacity retains more candidates at additional cost; it does not guarantee the serial candidate set or a particular recall. Validated but unapplied in serial mode.</td></tr>
-<tr><td><code>profile_cpu</code></td><td>bool</td><td><code>false</code></td><td>Diagnostic only, for serial and parallel KNN. Measures calling-thread CPU after parameter parsing and before statistics serialization, plus background window-worker CPU. Disabled requests do not read thread CPU clocks.</td></tr>
-<tr><td><code>filter_callback_limit</code></td><td>uint64</td><td><code>0</code></td><td>Maximum user <code>Filter::CheckValid</code> callback invocations for one filtered search request. A value of <code>0</code> disables the limit. Internal checks such as the deleted-ID filter do not count. Reaching a positive limit stops candidate and window scanning after processing the final callback result and returns the already filtered candidates, so the result may be partial. The limit applies to KNN and range search through both the regular APIs and <code>SearchWithRequest</code>.</td></tr>
-<tr><td><code>query_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td>Fraction of lowest-weight query terms skipped (<code>[0.0, 1.0)</code>).</td></tr>
-<tr><td><code>term_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td>Fraction of the lowest-value postings skipped from each term list (<code>[0.0, 1.0)</code>).</td></tr>
-<tr><td><code>term_retain_threshold</code></td><td>uint64</td><td><code>0</code></td><td>Maximum postings for one term across all windows. A value of <code>0</code> disables this limit; positive values allow each non-empty window posting list to scan at most <code>max(1, floor(threshold / window_count))</code> postings.</td></tr>
+<tr><td><code>term_id_limit</code></td><td>int</td><td><code>1000000</code></td><td>Vocabulary upper bound in <code>(0, 50000000]</code>; must be at least <code>max_term_id + 1</code>.</td></tr>
+<tr><td><code>window_size</code></td><td>int</td><td><code>50000</code></td><td>Documents grouped per inverted-list window, in <code>[10000, 60000]</code>.</td></tr>
+<tr><td><code>doc_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td>Fraction <code>[0.0, 1.0)</code> of lowest-weight terms dropped per document during build.</td></tr>
+<tr><td><code>term_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td>Fraction <code>[0.0, 1.0)</code> of lowest-weight postings permanently trimmed per term per window during <code>Build</code>.</td></tr>
+<tr><td><code>term_retain_threshold</code></td><td>uint64</td><td><code>0</code></td><td>Build-time posting cap per term divided across windows (<code>0</code> disables the cap).</td></tr>
+<tr><td><code>use_quantization</code></td><td>bool or string</td><td><code>false</code></td><td>Posting value format: <code>false</code> (FP32), <code>"fp16"</code> (FP16), or <code>true</code> (SQ8 learned on initial build).</td></tr>
+<tr><td><code>use_reorder</code></td><td>bool</td><td><code>false</code></td><td>Retain an in-memory forward store to rescore coarse candidates after inverted-list scoring.</td></tr>
+<tr><td><code>rerank_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Forward-store format (<code>use_reorder: true</code> required for non-default): <code>"fp32"</code>, <code>"fp16"</code>, or <code>"dmq8"</code>.</td></tr>
+<tr><td><code>dmq_shared_codebook_threshold</code></td><td>uint32</td><td><code>1024</code></td><td><code>rerank_type: "dmq8"</code> only: terms occurring at most this many times share one codebook (<code>0</code> disables sharing).</td></tr>
+<tr><td><code>remap_term_ids</code></td><td>bool</td><td><code>false</code></td><td>Remap sparse or hashed 32-bit term IDs into dense internal IDs bounded by <code>term_id_limit</code>.</td></tr>
+<tr><td><code>avg_doc_term_length</code></td><td>int</td><td><code>100</code></td><td>Positive average non-zero terms per document hint used only for <code>EstimateMemory</code>.</td></tr>
+<tr><td><code>immutable</code></td><td>bool</td><td><code>false</code></td><td>Compact each completed window during <code>Build</code> to lower peak RAM; rejects incremental <code>Add</code>.</td></tr>
+<tr><td><code>deserialize_without_footer</code></td><td>bool</td><td><code>false</code></td><td>Skip trailing footer detection when loading pre-footer legacy snapshots.</td></tr>
+<tr><td><code>deserialize_without_buffer</code></td><td>bool</td><td><code>false</code></td><td>Stream mutable snapshot loads directly from <code>Reader</code> instead of staging an in-memory buffer.</td></tr>
 </tbody>
 </table>
 </div>
-<p>Of the inherited <code>IndexSearchParameter</code> fields, only <code>timeout_ms</code> is honoured: it bounds the
-window scan and is applied as a soft timer. <code>parallelism</code>, <code>factor</code> and <code>enable_reorder</code> are
-accepted but have no SINDI effect — worker control is <code>window_parallelism</code> and <code>enable_reorder</code>
-is taken from the build-time <code>use_reorder</code>. The root-level <code>threshold</code> key (sibling of <code>sindi</code>)
-is also honoured: a finite numeric value discards KNN candidates whose distance exceeds it.
-<code>worker_n_candidate</code>, <code>filter_callback_limit_weight</code> and <code>window_scheduler</code> are rejected.</p>
-<p>The partition count is capped by <code>floor(total_capacity / topk)</code>, so each local heap can retain at least TopK candidates without exceeding the total budget. A small candidate budget can therefore reduce useful execution slots.</p>
-<p>For example, omitting <code>n_candidate</code> uses N=topk. With the default ratio 2, even P4/P8/P16 is limited to at most two partitions and two active slots (fewer if windows or resources are limited). With topk=100, n_candidate=500 and ratio=2, the capacity is 1000 and at most ten partitions are available, allowing P4/P8 when resources permit. P is an upper bound; requesting more slots does not automatically increase the candidate budget. To make more partitions available, explicitly increase N or the ratio and evaluate the result quality and additional work. These partition counts differ from the earlier benchmark build; historical P4/P8 performance figures are not a benchmark of the current revision.</p>
-<p>Parallel KNN through either entry point retains the original invocation start, including time waiting for the structural index lock. Delegation from <code>SearchWithRequest</code> does not reset the timeout. Parallel candidate-insertion loops poll the shared stop condition, including when remaining scores cannot trigger another filter callback; the final permitted callback result is processed before stopping. Uncancellable insertion keeps the original specialized loops.</p>
-<h3 id="parallel-candidate-quality-and-tuning"><a class="header" href="#parallel-candidate-quality-and-tuning">Parallel candidate quality and tuning</a></h3>
-<p>Parallel search changes candidate selection as well as execution. A serial query uses one global candidate heap; parallel queries distribute <code>ceil(parallel_n_candidate_ratio * N)</code> capacity over fixed partitions, then merge to N candidates before the same reranking stage. A concentrated group of good candidates can exceed one partition quota. Approximate-distance ties can also select different documents whose reranked distances differ. Setting <code>query_prune_ratio=0</code> removes query-term pruning but does not remove partition quotas, build-time pruning or quantization; it is not a guarantee of identical serial and parallel results.</p>
-<p>Tune one dimension at a time while keeping the query, filter, output top-k and deadlines fixed:</p>
 <ul>
-<li><code>window_parallelism</code> changes execution slots; it does not enlarge the candidate plan.</li>
-<li><code>parallel_n_candidate_ratio</code> enlarges local heaps and can alleviate partition quota loss. It does not enlarge the final N-candidate cutoff, so increasing it may not resolve approximate-score ties there.</li>
-<li><code>n_candidate</code> enlarges both the local budget and the final pool reaching reranking. It can improve the returned scores while increasing work and latency, and may change serial results too.</li>
-<li>Lower <code>query_prune_ratio</code> retains more query terms at extra cost. It changes the quality baseline, so compare serial and parallel with the same pruning setting and N.</li>
+<li><strong>Immutable snapshots</strong>: a snapshot saved with <code>immutable: true</code> must be loaded into an index created with <code>immutable: true</code>. Mutable and immutable runtimes both support <code>SerializeStreaming</code> / <code>Index::Load</code>, <code>Serialize</code> / <code>Deserialize</code>, and <code>CalcDistanceById</code> (<code>DatasetPtr</code> overload; see <a href="../scenarios/query_modes.html#calculate-distance-by-id">Query Modes</a>).</li>
+<li><strong>Build-time term pruning</strong>: when both <code>term_prune_ratio</code> and <code>term_retain_threshold</code> are active during <code>Build</code>, each window retains <code>min(floor(count * (1 - term_prune_ratio)), floor(term_retain_threshold / window_count))</code> highest-weight postings (at least one for non-empty lists). Subsequent <code>Add</code> calls do not apply build-time term pruning.</li>
 </ul>
-<p>For accuracy comparisons, distinguish identical results, equal-score document substitutions, and changes in ranked scores. Verify a representative workload before changing defaults; higher returned scores are not by themselves a measurement of ground-truth recall or business relevance. A tuning example can establish a mitigation for that example without establishing a universal setting.</p>
-<p>The parallel executor keeps reranking serial, including DMQ8. It uses up to <code>min(16, selected_windows, max(n_candidate, topk))</code> stable contiguous candidate partitions; tasks exchange ownership at four-window chunk boundaries. Candidate heaps belong to partitions rather than operating-system threads. Range, reasoning and mutable/disk datacells are rejected in parallel mode.</p>
-<p>Filtered parallel calls require a <code>Filter</code> that also implements the optional <code>ConcurrentFilterProvider</code> capability from <code>vsag/concurrent_filter.h</code>. Its nonblocking lease supplies independent evaluators in label space, each exclusive to one logical slot. Unsupported providers fail explicitly. One invocation shares the callback budget across all partitions. A deadline stops new work and returns an error after workers drain; callback-budget exhaustion may return already validated candidates.</p>
-<p>An explicitly shared query resource bounds additional workers using CPU affinity, readable cgroup CPU quota and active callers in that resource group. <code>SearchResourceOptions::max_background_workers</code> can lower the worker budget. <code>VSAG_SINDI_MAX_CANDIDATES</code> sets the per-invocation heap-capacity limit (default 1,048,576), read when a plan is created. Scratch is isolated from caller-owned arenas. These controls cover this executor, not all service CPU or memory usage. Validate quality and P95/P99 under the intended concurrency before selecting production parameters.</p>
-<p>CPU admission resolves the process membership and cgroup mounts, and takes the minimum readable quota across its visible ancestors (v1 or v2). Pool limits are a startup snapshot, not a service-wide CPU limiter or dynamic resize policy.</p>
-<p>Parallel result statistics include <code>sindi_requested_slots</code>, <code>sindi_granted_slots</code>, <code>sindi_filter_slots</code> (the initial filter-lease capacity), <code>sindi_cpu_slots</code>, <code>sindi_worker_limit</code>, <code>sindi_partitions</code>, <code>sindi_candidate_capacity</code>, <code>sindi_n_candidate</code>, <code>sindi_windows_processed</code>, <code>sindi_execution_complete</code> and <code>sindi_stop_reason</code>. The existing <code>complete</code> field describes distance-counter coverage and is false when approximate work is untracked; it does not mean that the window plan failed to finish. Deadline and worker failures still fail the search after all workers drain. Deadline polling is cooperative at window boundaries and every 32 filter callbacks; the callback permit limit is checked on every callback.</p>
-<p>A successful parallel result reports <code>sindi_stop_reason=none</code> or <code>callback_limit</code>. Deadline and worker errors return no result Dataset; their internal stop state is not a promise of returned failure statistics. In contrast, the original serial timeout path can return partial results with <code>is_timeout=true</code>. Parallel deadline failures use <code>ErrorType::INTERNAL_ERROR</code> with a deadline message, after joining workers. <code>VSAG_SINDI_MAX_CANDIDATES</code> must contain unsigned decimal digits and fit a positive uint32.</p>
-<p>With <code>profile_cpu:true</code>, <code>sindi_cpu_time_enabled</code> and <code>sindi_cpu_time_complete</code> describe availability; <code>sindi_search_cpu_us</code> sums caller and background-worker CPU and <code>sindi_worker_cpu_us</code> reports the background part. CPU values are omitted if unavailable. They exclude caller-side SQL/filter preparation, statistics serialization and the final threshold-result wrapper, and are not whole SQL request CPU costs. Keep the same profiling setting in a serial/parallel comparison and measure service CPU separately.</p>
-<p>After combining the ratio and threshold limits, SINDI scans at least one posting from every
-non-empty term list.</p>
-<p>Within each window, postings for a term are sorted by their stored value in descending
-order, then by internal document id in ascending order. If both term-prune limits are
-enabled, the scanned prefix is the smaller of
-<code>floor(list_size · (1 - ratio))</code> and <code>floor(threshold / window_count)</code>.
-SINDI chooses the heap-insertion strategy automatically from the build-time
-<code>doc_prune_ratio</code> and search-time <code>query_prune_ratio</code>. With the current <code>0.1</code>
-threshold, SINDI uses the distance-array insertion path when both ratios are
-<code>&lt;= 0.1</code>; if either ratio is greater than <code>0.1</code>, it uses term-list heap
-insertion. The legacy
-<code>use_term_lists_heap_insert</code> search parameter is ignored; configure pruning
-ratios instead.</p>
-<pre><code class="language-cpp">auto result = index-&gt;KnnSearch(
-    query, topk,
-    R"({"sindi": {"n_candidate": 200, "filter_callback_limit": 10000, "query_prune_ratio": 0.1}})").value();
+<h3 id="host-filtering"><a class="header" href="#host-filtering">Host filtering</a></h3>
+<p>Both SINDI and <a href="sindi_v2.html">SINDI_V2</a> can partition internal IDs by source host during <code>Build</code> or mutable <code>Add</code> and restrict <code>KnnSearch</code> to a matching host string (<code>""</code> represents missing host):</p>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+#include &lt;cstdint&gt;
+#include &lt;string&gt;
+
+void attach_host_metadata(const vsag::DatasetPtr&amp; base,
+                          const std::string* base_hosts,
+                          const vsag::DatasetPtr&amp; query,
+                          const std::string* query_host) {
+    base-&gt;StringMetadata("host", base_hosts);
+    query-&gt;StringMetadata("host", query_host);
+}
 </code></pre>
-<h2 id="when-to-use-sindi"><a class="header" href="#when-to-use-sindi">When to use SINDI</a></h2>
 <ul>
-<li>Sparse retrieval with BM25, SPLADE, uniCOIL, or similar learned-sparse encoders.</li>
-<li>Hybrid dense+sparse pipelines where SINDI handles the sparse leg in parallel with
-HGraph / IVF for dense embeddings.</li>
-<li>Memory-constrained deployments of sparse corpora (<code>use_quantization: true</code> selects SQ8,
-while <code>"fp16"</code> halves FP32 posting value bytes; <code>use_reorder: true</code> trades
-forward-store memory for recall, <code>rerank_type: "fp16"</code> reduces forward-store
-value bytes with modest precision loss, and <code>rerank_type: "dmq8"</code> compresses
-that store further).</li>
-<li>Read-only snapshots that need lower peak build memory (<code>immutable: true</code>), accepting slower
-construction and no incremental writes.</li>
+<li>Host strings match byte-for-byte without case folding; VSAG persists the internal string dictionary automatically (numeric <code>host_id</code> is rejected).</li>
+<li>Once a mutable index is built with <code>"host"</code> metadata, every subsequent <code>Add</code> batch must also supply a complete <code>"host"</code> array.</li>
+<li>Omitting <code>"host"</code> on the query searches all documents; querying <code>""</code> matches only missing-host documents; an unknown host returns zero hits. Host filtering applies to <code>KnnSearch</code> only (<code>RangeSearch</code> scans the full index).</li>
 </ul>
-<p>SINDI does <strong>not</strong> accept dense vectors and supports only inner-product similarity.
-Range search and id-based filtering are supported; see the example for usage.
-When <code>rerank_type</code> is <code>dmq8</code>, codebooks are fixed by the initial build, so incremental
-<code>Add</code> after the model is established and <code>UpdateVector</code> are not supported.</p>
-<h2 id="practical-guidance"><a class="header" href="#practical-guidance">Practical guidance</a></h2>
+<h3 id="publish-time-filtering"><a class="header" href="#publish-time-filtering">Publish-time filtering</a></h3>
+<p>Attach one Unix timestamp in seconds (<code>int64_t</code>) per document via <code>"publish_time_stamp"</code> (<code>0</code> marks documents without a timestamp) to filter <code>KnnSearch</code> by UTC day (<code>timestamp / 86400</code>):</p>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+#include &lt;cstdint&gt;
+
+void attach_publish_time(const vsag::DatasetPtr&amp; base,
+                         const int64_t* base_times,
+                         const vsag::DatasetPtr&amp; single_day_query,
+                         const int64_t* query_time,
+                         const vsag::DatasetPtr&amp; range_query,
+                         const int64_t* time_begin,
+                         const int64_t* time_end) {
+    base-&gt;Int64Metadata("publish_time_stamp", base_times);
+    single_day_query-&gt;Int64Metadata("publish_time_stamp", query_time);
+    range_query-&gt;Int64Metadata("publish_time_stamp_begin", time_begin)
+        -&gt;Int64Metadata("publish_time_stamp_end", time_end);
+}
+</code></pre>
 <ul>
-<li>For Chinese corpora, we recommend encoding sparse vectors with BGE-M3. For
-English corpora, SPLADE is the more common default.</li>
-<li>BGE-M3 can emit both sparse and dense vectors. Today SINDI handles the sparse
-leg, and VSAG plans to support fused sparse+dense scoring in a future release.</li>
-<li>Sparse vectors are not a complete replacement for BM25 full-text retrieval. In
-practice, three-way recall with BM25 + sparse + dense usually outperforms any
-two-way combination.</li>
-<li>At the index level, SINDI can also serve BM25-style scoring: use inverse
-document frequency as the query-side term weight, and use term-frequency-based
-weights as the document-side term value.</li>
-<li>SINDI does not store <a href="../advanced/extra_info.html">extra info</a>: creating it with
-<code>extra_info_size &gt; 0</code> fails with <code>INVALID_ARGUMENT</code>. Use SINDI_V2 when each
-sparse vector needs an extra-info payload.</li>
+<li>Base timestamps must be <code>&gt;= 0</code> with UTC epoch day <code>&lt;= INT32_MAX</code>; documents with <code>0</code> match queries without time selectors, never time-filtered queries.</li>
+<li>Queries supply either <code>"publish_time_stamp"</code> (<code>&gt; 0</code>, matching that UTC day) or both <code>"publish_time_stamp_begin"</code> and <code>"publish_time_stamp_end"</code> (<code>0 &lt; begin &lt;= end</code>, inclusive UTC-day range), never both at once.</li>
+<li>Time-aware builds sort documents by timestamp into <code>window_size</code> partitions (and by <code>"host"</code> inside each partition when host metadata is present). Mutable indexes accept later time-aware <code>Add</code> batches as new segments (<code>immutable: true</code> and <code>rerank_type: "dmq8"</code> remain read-only).</li>
 </ul>
-<h2 id="common-configurations"><a class="header" href="#common-configurations">Common configurations</a></h2>
-<ol>
-<li>Flat brute-force sparse index. Keep all non-zero terms in the inverted index
-(<code>doc_prune_ratio: 0.0</code>), disable the flat reranker (<code>use_reorder: false</code>),
-and disable quantization (<code>use_quantization: false</code>). This is the simplest
-high-recall baseline.</li>
-<li>Pruned high-accuracy index. Prune most low-weight terms during build
-(<code>doc_prune_ratio: 0.4</code>), keep the flat copy for reranking
-(<code>use_reorder: true</code>), and enable quantization to shrink inverted-list memory
-(<code>use_quantization: true</code>). This is a common balance between memory and
-recall.</li>
-<li>Pruned high-accuracy index with compressed reranking. Use the same pruning and
-inverted-list quantization as above, but set <code>rerank_type: "fp16"</code> together
-with <code>use_reorder: true</code> for a precision-oriented reduction in forward-store
-memory, or select <code>dmq8</code> for stronger compression.</li>
-<li>Very large sparse vocabularies. When term IDs are sparse within the <code>uint32</code>
-range, such as hash-based tokenizers, external vocabulary IDs, or vocabularies
-with large gaps, enable <code>remap_term_ids: true</code>. This avoids managing many
-empty posting lists and helps stay below the <code>term_id_limit</code> ceiling.</li>
-<li>Read-only low-memory build. Add <code>immutable: true</code>, normally together with
-<code>use_quantization: "fp16"</code> and <code>remap_term_ids: true</code>, when peak build memory matters more
-than build speed and the finished index will not receive incremental writes.</li>
-</ol>
-<h2 id="mark-remove"><a class="header" href="#mark-remove">Mark remove</a></h2>
-<p>SINDI supports <code>RemoveMode::MARK_REMOVE</code>. Calling <code>Remove(ids)</code> (the default mode)
-tombstones the given ids so they no longer appear in search results;
-<code>GetNumElements()</code> drops accordingly and <code>GetNumberRemoved()</code> reports the running
-total. Removing an id that is absent or already removed is a no-op.
-<code>RemoveMode::FORCE_REMOVE</code> is not supported and returns an error.</p>
-<p>Mark-removed documents still occupy memory until the index is rebuilt; the space
-is not physically reclaimed.</p>
-<h2 id="see-also"><a class="header" href="#see-also">See also</a></h2>
+<h2 id="search-parameters"><a class="header" href="#search-parameters">Search parameters</a></h2>
+<p>Pass search options under <code>"sindi"</code>. An optional root-level <code>"threshold"</code> float (sibling of <code>"sindi"</code>) discards <code>KnnSearch</code> hits whose distance exceeds that value.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>n_candidate</code></td><td>int</td><td><code>0</code></td><td>Coarse candidate pool budget; effective size is <code>N = max(n_candidate, topk)</code> (<code>0</code> uses <code>topk</code>).</td></tr>
+<tr><td><code>query_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td>Fraction <code>[0.0, 1.0)</code> of lowest-weight query terms skipped before scanning postings.</td></tr>
+<tr><td><code>term_prune_ratio</code></td><td>float</td><td><code>0.0</code></td><td>Fraction <code>[0.0, 1.0)</code> of lowest-value postings skipped from the tail of each scanned term list.</td></tr>
+<tr><td><code>term_retain_threshold</code></td><td>uint64</td><td><code>0</code></td><td>Total posting scan cap per term across windows (<code>0</code> disables; scans <code>&gt;= 1</code> per non-empty window).</td></tr>
+<tr><td><code>filter_callback_limit</code></td><td>uint64</td><td><code>0</code></td><td>Maximum user <code>Filter::CheckValid</code> calls per filtered query (<code>0</code> disables; returns partial hits when reached).</td></tr>
+<tr><td><code>window_parallelism</code></td><td>int</td><td><code>1</code></td><td>Execution slots including the caller (<code>[1, 16]</code>); <code>&gt; 1</code> enables approximate parallel KNN on <code>immutable: true</code> indexes.</td></tr>
+<tr><td><code>parallel_n_candidate_ratio</code></td><td>double</td><td><code>2.0</code></td><td>Multiplier (<code>&gt;= 1.0</code>) sizing total parallel partition heap capacity to <code>ceil(ratio * max(n_candidate, topk))</code>.</td></tr>
+<tr><td><code>profile_cpu</code></td><td>bool</td><td><code>false</code></td><td>Record caller and background worker CPU microseconds (<code>sindi_search_cpu_us</code>, <code>sindi_worker_cpu_us</code>) in search statistics.</td></tr>
+<tr><td><code>timeout_ms</code></td><td>int</td><td>unlimited</td><td>Soft elapsed-time budget in milliseconds across window scans.</td></tr>
+</tbody>
+</table>
+</div>
 <ul>
-<li><a href="../guide/quickstart.html">5-Minute Quickstart</a></li>
-<li><a href="../resources/index_parameters.html">Index Parameters</a></li>
+<li><strong>Parallel immutable KNN</strong>: <code>window_parallelism &gt; 1</code> requires an <code>immutable: true</code> in-memory index and a <code>vsag::Engine</code> initialized with <code>vsag::SearchResource</code> (from <code>include/vsag/search_resource.h</code>; otherwise queries fall back to serial <code>window_parallelism = 1</code>). Filtered parallel queries require a <code>Filter</code> implementing <code>vsag::ConcurrentFilterProvider</code> (<code>include/vsag/concurrent_filter.h</code>); see <a href="../tuning/runtime_integration.html">Runtime Integration</a>.</li>
+<li><strong>Inherited and legacy keys</strong>: <code>parallelism</code>, <code>factor</code>, <code>enable_reorder</code>, and <code>use_term_lists_heap_insert</code> are accepted but ignored (<code>use_reorder</code> is fixed at build time); <code>worker_n_candidate</code>, <code>filter_callback_limit_weight</code>, and <code>window_scheduler</code> are rejected.</li>
 </ul>
-<h3 id="build-time-term-pruning"><a class="header" href="#build-time-term-pruning">Build-time term pruning</a></h3>
-<p>The index creation parameters also accept <code>term_prune_ratio</code> (float in <code>[0, 1)</code>, default <code>0</code>) and <code>term_retain_threshold</code> (non-negative integer, default <code>0</code>). Both default to disabled. During <code>Build</code>, each term’s postings in each window are sorted by stored weight and permanently trimmed to the smaller of <code>floor(posting_count * (1 - term_prune_ratio))</code> and <code>floor(term_retain_threshold / window_count)</code>; a zero threshold imposes no cap, and non-empty lists retain at least one posting. Mutable and immutable builds support FP32, FP16 and SQ8. Rerank vectors and document labels are preserved. Search-time pruning operates on the retained postings; it cannot restore removed postings. Subsequent <code>Add</code> calls do not apply build-time pruning.</p>
-<p>For example, set <code>"term_prune_ratio": 0.2, "term_retain_threshold": 0</code> inside the index’s build parameters to remove the lowest-weight 20% of each posting list per window.</p>
-<h3 id="search-resource-preparation"><a class="header" href="#search-resource-preparation">Search resource preparation</a></h3>
-<p>Construct <code>vsag::SearchResource</code> from a common <code>vsag::Resource</code> during runtime initialization and pass it to <code>vsag::Engine</code> before creating indices. This index-independent resource owns a query execution group separate from the common pool. Construction confirms every worker has started before returning; failures throw and the caller can retry construction. <code>SearchResourceOptions::max_background_workers</code> is optional (visible CPU budget minus the caller, capped at 512); zero creates a ready group without background workers. SINDI itself still limits a request to 16 slots.</p>
-<p>Keep the resource alive while Engine borrows it. Indices retain the query group; its final owner releases the pool. Separate SearchResource objects create independent groups. To share admission and query workers with different common resources, construct <code>SearchResource(other_common, existing_search_resource)</code>. Ordinary Resource users acquire no query workers. The integration layer decides process-wide ownership; VSAG has no hidden global query pool.</p>
-<p>Queries never create the pool. Until preparation succeeds, a KNN request with P&gt;1
-uses effective P1 and follows the original serial search path: one global candidate
-heap, the original filter callback budget and serial timeout handling. The parallel
-candidate ratio is not applied and no partition candidate plan is created. A
-concurrent filter provider leases one evaluator for that serial call.
-Diagnostics report serial strategy, requested slots, granted=1 and
-<code>sindi_resources_ready=false</code>. Serial fallback results should be compared with
-explicit P1, not assumed identical to the prepared parallel candidate plan.
-Serial requests need no preparation. VSAG does not read VecBase online policy JSON.</p>
-<p>Each independent SearchResource synchronously creates its own worker group during construction. Hosts with several index groups should set <code>max_background_workers</code> explicitly and reuse a shared SearchResource where appropriate; VSAG does not enforce a process-wide thread budget across independent groups.</p>
-<h3 id="isolated-blocking-reads"><a class="header" href="#isolated-blocking-reads">Isolated blocking reads</a></h3>
-<p>Hosts can construct <code>SearchResource(common, cpu_options, execution_options)</code> to separate eligible parallel file-read helpers from CPU workers. <code>SearchIOResourceOptions::workers</code> defaults to <code>min(32, max(4, 2 * visible_cpu_slots))</code>, using affinity and cgroup quota. Explicit values are 0–512; zero reads on the caller without borrowing CPU helpers. This does not parallelize distance computation after reading, or change memory and single-batch paths.</p>
-<p>The original two-argument constructor retains shared CPU/read execution. Independent resources own independent pools; use the sharing constructor across index groups. Pools start during construction and require matching headers and runtime libraries. Increasing read workers does not increase per-request requested parallelism.</p>
-<p>With SINDI v2 <code>profile_search</code>, <code>sindi_v2_rerank_io_workers</code> reports the background pool size, <code>io_denied_helpers</code> reports unavailable helper permits, <code>io_queue_sum_us/max_us</code> measures submission-to-worker entry, and <code>rerank_read_max_us</code> measures the longest read callback. These names have the <code>sindi_v2_rerank_</code> prefix. Existing <code>rerank_read_wait_us</code> measures caller future joins. Read slots include the caller; IO workers do not. Resource-wide busy/running snapshots and denied/failure totals are diagnostic snapshots, not additive per-query counters or coherent multi-field samples.</p>
-<p><code>SearchExecutionOptions</code> selects <code>SearchHelperPolicy::ONCE</code> (default) or <code>ELASTIC</code> for the shared sparse helper executor. ELASTIC returns task permits promptly, refills active work and yields under competition; it does not guarantee requested width or govern all service CPU. Its optional <code>io</code> field accepts <code>SearchIOResourceOptions</code>: omitted shares CPU/read helpers; <code>io.emplace()</code> enables automatic isolated IO workers. The two settings are independent and immutable after resource publication. Existing two-argument construction remains ONCE/shared.</p>
+<h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/indexes/sindi-overview.svg" alt="SINDI overview"><span class="img-wrapper"><img src="../figures/indexes/sindi-overview.svg" alt="SINDI overview"></span></label></p>
+<p>SINDI partitions documents into fixed-size windows (<code>window_size</code>) and maintains per-term inverted lists of <code>(doc_id, weight)</code> pairs inside each window, optionally quantized to FP16 or SQ8 and trimmed by <code>doc_prune_ratio</code> or <code>term_prune_ratio</code>. At query time, SINDI walks only the posting lists matching the query’s retained non-zero terms window by window, accumulates inner-product scores into an <code>N = max(n_candidate, topk)</code> candidate heap, and converts scores to <code>distance = 1 - inner_product</code>. When <code>use_reorder: true</code> is configured, the candidate heap is rescored against an unpruned forward store (<code>fp32</code>, <code>fp16</code>, or <code>dmq8</code>) before returning the top-<code>k</code> results. Because all term headers are stored window-first in memory rather than term-first on demand, new deployments should prefer <a href="sindi_v2.html">SINDI_V2</a>.</p>
+<h2 id="constraints-and-pitfalls"><a class="header" href="#constraints-and-pitfalls">Constraints and pitfalls</a></h2>
+<ul>
+<li><strong>Sparse inner-product only</strong>: <code>"dtype"</code> must be <code>"sparse"</code> and <code>"metric_type"</code> must be <code>"ip"</code>. Unnormalized weights with <code>inner_product &gt; 1</code> produce negative distances (<code>1 - inner_product &lt; 0</code>), while <code>RangeSearch</code> requires <code>radius &gt;= 0.0</code>.</li>
+<li><strong><code>dim</code> vs <code>term_id_limit</code></strong>: for <code>{0: 0.1, 2: 0.5, 177: 0.8}</code>, the non-zero length is <code>3</code> while <code>term_id_limit</code> must be at least <code>178</code>. Enable <code>remap_term_ids: true</code> when external term IDs have large gaps.</li>
+<li><strong>No <code>extra_info</code> support</strong>: creating <code>"sindi"</code> with <code>extra_info_size &gt; 0</code> fails with <code>INVALID_ARGUMENT</code>; use <a href="sindi_v2.html">SINDI_V2</a> when attaching fixed-width per-vector metadata.</li>
+<li><strong>Mutation limits</strong>: <code>Remove</code> supports <code>RemoveMode::MARK_REMOVE</code> only (<code>FORCE_REMOVE</code> returns an error, and tombstoned slots remain allocated until rebuild). Incremental <code>Add</code> and <code>UpdateVector</code> are rejected when <code>immutable: true</code> or <code>rerank_type: "dmq8"</code>.</li>
+<li><strong>Snapshot format boundaries</strong>: <code>"sindi"</code> snapshots cannot be loaded by <code>"sindi_v2"</code> (and vice versa), <code>"immutable"</code> must match between writer and reader, and snapshots using <code>"fp16"</code> values or v2 publish-time metadata cannot be opened by older VSAG binaries that predate those formats.</li>
+</ul>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../indexes/ivf.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../indexes/warp.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../indexes/sindi_v2.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../indexes/adaptive_pruning.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -706,11 +781,11 @@ Serial requests need no preparation. VSAG does not read VecBase online policy JS
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../indexes/ivf.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../indexes/warp.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../indexes/sindi_v2.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../indexes/adaptive_pruning.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

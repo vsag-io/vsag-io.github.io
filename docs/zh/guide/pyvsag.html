@@ -3,7 +3,7 @@
     <head>
         <!-- Book generated using mdBook -->
         <meta charset="UTF-8">
-        <title>pyvsag - VSAG文档</title>
+        <title>Python (pyvsag) - VSAG文档</title>
 
 
         <!-- Custom HTML head -->
@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-74594e1f.js";
+            window.path_to_searchindex_js = "../searchindex-3c07eac1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba16e64.js"></script>
+        <script src="../toc-1a5699f5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,375 +524,289 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="pyvsag"><a class="header" href="#pyvsag">pyvsag</a></h1>
-<p><code>pyvsag</code> 是 VSAG 官方的 Python 绑定，是一个纯 Python 层，通过 <a href="https://cffi.readthedocs.io/">cffi</a> 调用 <a href="c_api.html">C API</a>（<code>libvsag_c</code>）。每个 CPU 架构只需一个 <code>py3-none</code> 平台 wheel，即可适用于所有 CPython 3.10+ 版本。数据仅以指针、形状和 dtype 的形式跨越边界，因此不依赖 NumPy 的 ABI。源代码位于 <a href="https://github.com/antgroup/vsag/tree/main/python"><code>python/</code></a>。</p>
+                        <!-- vsag-doc
+tier: 1
+category: api
+status: recommended
+languages: python
+-->
+<h1 id="pythonpyvsag"><a class="header" href="#pythonpyvsag">Python（pyvsag）</a></h1>
+<p><code>pyvsag</code> 是 VSAG 官方 Python 绑定，通过 <code>cffi</code> 调用版本化的 <a href="c_api.html">C API</a>（<code>libvsag_c</code>）。每种 CPU 架构只需一个 <code>py3-none</code> wheel 即可支持所有 CPython 3.10+ 版本，且不依赖 CPython 或 NumPy 的 C ABI。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>项目</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td>安装命令</td><td><code>pip install pyvsag</code>（可选评测扩展：<code>pip install "pyvsag[eval]"</code>）</td></tr>
+<tr><td>层级 / 状态</td><td>Tier 1 — 推荐使用的 Python 接口</td></tr>
+<tr><td>Python 与运行时</td><td>CPython 3.10+（已在 3.10–3.14 验证）；自动安装 <code>numpy</code> 与 <code>cffi&gt;=1.15</code>，自带 OpenMP 运行时</td></tr>
+<tr><td>预编译 wheel</td><td>Linux <code>manylinux_2_28_x86_64</code>、<code>manylinux_2_28_aarch64</code>（glibc 2.28+），以及 macOS 15+ <code>macosx_15_0_arm64</code>（Apple Silicon）</td></tr>
+<tr><td>支持的向量模态</td><td>稠密向量（<code>float32</code>、<code>float16</code>、以 <code>uint16</code> 位模式传入的 <code>bfloat16</code>）与稀疏 CSR 向量（<code>uint32</code> 指针/下标、<code>float32</code> 权重）</td></tr>
+<tr><td>命令行入口</td><td><code>pyvsag</code>（<code>pyvsag analyze</code>、<code>pyvsag eval</code>）、<code>pyvsag-analyze-index</code>、<code>pyvsag-eval</code></td></tr>
+<tr><td>相关文档</td><td><a href="installation.html">安装</a>、<a href="quickstart.html">5 分钟快速上手</a>、<a href="../tuning/diagnostics.html">在线调优与索引诊断</a></td></tr>
+</tbody>
+</table>
+</div>
 <h2 id="安装"><a class="header" href="#安装">安装</a></h2>
+<p>从 PyPI 安装最新正式版 wheel：</p>
 <pre><code class="language-bash">pip install pyvsag
+
+# 可选：为 pyvsag.eval 与 pyvsag.sparse.load_sparse_hdf5 安装 h5py 和 pyyaml
+pip install "pyvsag[eval]"
 </code></pre>
-<p>要求：</p>
+<p>平台与运行时说明：</p>
 <ul>
-<li><strong>平台：</strong> Linux <code>x86_64</code> 或 <code>aarch64</code>，glibc 2.28 及以上（<code>manylinux_2_28</code>，例如 Ubuntu 20.04+、
-Debian 10+、RHEL/Alma/Rocky 8+）。正式 PyPI 暂无 macOS、Windows 以及 Alpine 等基于 musl 的发行版 wheel；macOS arm64 可通过下文的 TestPyPI 工作流获取，也可在本机构建。</li>
-<li><strong>Python：</strong> CPython 3.10 及以上。支持 3.10 到 3.14；wheel 不依赖 Python ABI，更新的版本无需新的 wheel。</li>
-<li><strong>依赖：</strong> <code>numpy</code> 和 <code>cffi</code>，会自动安装。wheel 自带 OpenMP 运行时，不依赖 libaio、libcurl 和 OpenBLAS。</li>
+<li><strong>支持平台：</strong> glibc 2.28 及以上的 Linux <code>x86_64</code> 与 <code>aarch64</code>（<code>manylinux_2_28</code>，如 Ubuntu 20.04+、Debian 10+、RHEL/Rocky/AlmaLinux 8+），以及 Apple Silicon 上的 macOS 15+（<code>macosx_15_0_arm64</code>）。Windows、Intel 架构 macOS 以及 Alpine 等基于 musl 的 Linux 发行版暂无预编译 wheel。</li>
+<li><strong>内置依赖：</strong> 预编译 wheel 自带 OpenMP 运行时，不依赖宿主机提供 <code>libaio</code>、<code>libcurl</code> 或系统 OpenBLAS。</li>
+<li><strong>Linux <code>async_io</code> 回退行为：</strong> 预编译 wheel 以 <code>ENABLE_LIBAIO=OFF</code> 构建，选择 <code>async_io</code> 时会打印一次警告并退化为带缓冲读取。如需原生 <code>libaio</code> 异步 I/O，请执行 <code>VSAG_ENABLE_LIBAIO=ON pip install python/</code> 本地构建，详见<a href="../scenarios/disk_search.html">磁盘与低内存检索</a>。</li>
 </ul>
 <h3 id="每晚构建testpypi"><a class="header" href="#每晚构建testpypi">每晚构建（TestPyPI）</a></h3>
-<p><code>pyvsag TestPyPI</code> 工作流会在每晚和手动触发时，用 <code>main</code> 构建 wheel 并发布到 TestPyPI（上传可暂停）。
-覆盖 Linux x86_64/aarch64 和 macOS Apple Silicon arm64（<code>macosx_15_0_arm64</code>）。
-版本号带 <code>.devN</code>，需要加 <code>--pre</code>；依赖仍从正式 PyPI 安装：</p>
+<p>基于 <code>main</code> 分支每晚构建的 <code>.devN</code> 预发布 wheel（覆盖 Linux <code>x86_64</code>/<code>aarch64</code> 与 Apple Silicon <code>macosx_15_0_arm64</code>）会发布到 TestPyPI。先从正式 PyPI 安装运行时依赖，再通过 <code>--no-deps</code> 从 TestPyPI 安装预发布版：</p>
 <pre><code class="language-bash">pip install numpy cffi
 pip install --pre --no-deps --index-url https://test.pypi.org/simple/ pyvsag
 </code></pre>
-<p>macOS 作业执行 <code>make pyvsag</code> 和 Mach-O 审计，然后在干净环境中安装同一个经 SHA-256 校验的 wheel：
-CPython 3.10–3.14 搭配 NumPy 2.x，CPython 3.10–3.12 额外覆盖 NumPy 1.26.4。
-两个 Python 3.12 作业分别搭配 NumPy 1.26.4 和 2.x，强制安装 <code>torch==2.15.0</code>、<code>scikit-learn==1.9.1</code>，
-以 <code>KMP_DUPLICATE_LIB_OK=FALSE</code> 运行全部六种 OpenMP 导入顺序；缺少依赖或跳过 OpenMP 测试均视为失败。
-最低支持 macOS 15，与 CI 的运行系统版本一致。最低版本已从 macOS 14 提高到 15；
-macOS 14 不再属于支持范围，本地默认源码构建同样以 15.0 为目标。</p>
-<p>Linux 与 macOS 独立上传；只有 macOS 上传等待 macOS 矩阵全部通过。上传后，新的 macOS 作业仅从 TestPyPI 下载精确版本
-（不下载依赖、不使用 pip 缓存），对照构建清单校验文件名和 SHA-256，再审计并在干净环境中运行普通测试集。
-下载最多重试十分钟，等待索引更新。如果 TestPyPI 已有同名 macOS 文件，上传前会明确报错；
-应在原上传运行中仅重跑验证作业，或使用新版本。依赖单独从正式 PyPI 安装。
-手动运行时取消勾选 <code>publish</code>，可验证任意分支，只保留构建和测试产物，不上传也不执行发布后验证。
-工作流产物保留源码 SHA、wheel 哈希、依赖版本和测试报告。正式 PyPI 发布流程仍只包含 Linux。</p>
 <h3 id="从源码构建"><a class="header" href="#从源码构建">从源码构建</a></h3>
+<p>在 VSAG 仓库根目录构建 wheel 并从 <code>wheelhouse/</code> 安装：</p>
 <pre><code class="language-bash">make pyvsag
 pip install wheelhouse/pyvsag-*.whl
 </code></pre>
-<p><code>make pyvsag</code> 在仓库根目录运行 <code>scripts/python/local_build_wheel.sh</code>，并把 wheel 写入 <code>wheelhouse/</code>。
-在 Linux 上，有 Docker 时在 <code>manylinux_2_28</code> 镜像中构建，并在镜像内运行 <code>tests/python</code> 的一部分用例；
-没有 Docker 时使用 <code>python -m build</code> 构建原生 <code>linux_&lt;arch&gt;</code> wheel，安装到当前虚拟环境并运行 <code>tests/python</code>。
-如果当前不在虚拟环境中，脚本会在仓库内创建 <code>.venv/</code>。</p>
-<p>在 macOS Apple Silicon 上，先安装 Xcode Command Line Tools 和 Homebrew，再运行：</p>
+<p><code>make pyvsag</code> 会调用仓库根目录下的 <code>scripts/python/local_build_wheel.sh</code>：</p>
+<ul>
+<li><strong>Linux：</strong> 检测到 Docker 时在 <code>manylinux_2_28</code> 容器内编译并运行测试；无 Docker 时通过 <code>python -m build</code> 构建本机 <code>linux_&lt;arch&gt;</code> wheel，并在当前虚拟环境中安装测试（未激活虚拟环境时自动创建 <code>.venv/</code>）。</li>
+<li><strong>macOS 15+（Apple Silicon）：</strong> 需预先安装 Xcode Command Line Tools、Homebrew、CMake 3.20+，并确保 <code>PATH</code> 中包含 <code>perl</code>：
 <pre><code class="language-bash">bash scripts/deps/install_deps_macos.sh
-# 激活 Python 3.10+ 虚拟环境，或确保 PATH 中的 python3 为 3.10+。
 make pyvsag
 </code></pre>
-<p>macOS 始终原生构建，即使 Docker 正在运行。构建要求 CMake 3.20+ 和 <code>PATH</code> 中的 Perl（可用 <code>perl -v</code> 检查，缺少时运行 <code>brew install perl</code>），静态链接 OpenBLAS 和 LLVM OpenMP 20.1.8，
-仅导出 VSAG C API，以隔离其他包的 OpenMP 运行时。固定版本的 OpenMP 源码会自动下载并编译，
-仅 macOS wheel 包含其 Apache-2.0-with-LLVM-exception 许可证及归属声明。
-源码构建需要访问 GitHub Release 下载地址，或通过 <code>VSAG_THIRDPARTY_OPENMP_20_1_8</code> 和
-<code>VSAG_THIRDPARTY_LLVM_CMAKE_20_1_8</code> 配置镜像 URL，分别提供未修改的 <code>openmp-20.1.8.src.tar.xz</code> 和
-<code>cmake-20.1.8.src.tar.xz</code>；镜像文件仍须通过 SHA256 校验。OpenMP 子构建使用与 VSAG 相同的
-<code>CMAKE_BUILD_PARALLEL_LEVEL</code> 并发上限。
-构建会自动安装 <code>delocate</code>，修复动态依赖并检查本机架构；随后运行 Mach-O 审计，要求唯一原生库为
-<code>libvsag_c.dylib</code>、仅依赖系统库、仅导出 C API、包含许可证元数据，并且部署目标不高于 wheel 标签，最后安装并运行测试。</p>
-<p>默认 <code>MACOSX_DEPLOYMENT_TARGET</code> 为 <code>15.0</code>，统一应用于 VSAG 及从源码构建的依赖；默认构建无需设置环境变量。
-如需调整部署目标，可设置 <code>MACOSX_DEPLOYMENT_TARGET</code>；如需限制编译并发，可设置 <code>CMAKE_BUILD_PARALLEL_LEVEL</code>。
-<code>macosx_15_0_arm64</code> 标签声明最低支持 macOS 15，CI 也在此系统版本上运行。
-TestPyPI 包含 macOS arm64，正式 PyPI 发布仍只包含 Linux。在测试环境中安装 <code>torch</code> 和 <code>scikit-learn</code> 可同时运行可选的 OpenMP 共存测试。</p>
-<p>macOS wheel 构建启用 <code>VSAG_OPENMP_STATIC</code>，普通 C++ 构建仍使用动态 OpenMP。
-C++ 构建可通过 Homebrew 安装 <code>libomp</code>，或向 CMake 传入 <code>-DLIBOMP_PREFIX=/path/to/libomp</code>。
-wheel 构建可通过可选的 <code>LIBOMP_PREFIX</code> 环境变量指定包含 <code>$LIBOMP_PREFIX/include/omp.h</code> 和 <code>$LIBOMP_PREFIX/lib/libomp.a</code> 的自定义安装；
-静态库的最低系统要求不能高于部署目标。构建会拒绝要求较新系统的 Homebrew 库，而不会仅修改标签。
-取消 <code>LIBOMP_PREFIX</code> 即恢复使用兼容部署目标的源码构建。</p>
-<p>如果想直接使用源码树中的构建结果，而不打包 wheel：</p>
-<pre><code class="language-bash">make debug VSAG_ENABLE_PYBINDS=ON              # 生成 build/src/libvsag_c.so
+macOS wheel 静态链接 OpenBLAS 与 LLVM OpenMP 20.1.8，并仅导出 C ABI 符号，以避免与其他包的 OpenMP 运行时冲突。离线构建时可通过 <code>VSAG_THIRDPARTY_OPENMP_20_1_8</code> 与 <code>VSAG_THIRDPARTY_LLVM_CMAKE_20_1_8</code> 指定未修改的 <code>openmp-20.1.8.src.tar.xz</code> 与 <code>cmake-20.1.8.src.tar.xz</code> 镜像地址，或设置 <code>LIBOMP_PREFIX</code> 指向目标系统不高于 macOS 15.0 的静态 <code>libomp</code>。可通过 <code>MACOSX_DEPLOYMENT_TARGET</code>（默认 <code>15.0</code>）和 <code>CMAKE_BUILD_PARALLEL_LEVEL</code> 调整部署基线与编译并发度。</li>
+</ul>
+<p>如果希望直接加载源码树中的 CMake 编译产物而不打包 wheel：</p>
+<pre><code class="language-bash">make debug VSAG_ENABLE_PYBINDS=ON              # 生成 libvsag_c.so（macOS 为 .dylib）
 bash scripts/python/prepare_python_build.sh    # 生成 python/pyvsag/_version.py
 export PYVSAG_LIBRARY="$PWD/build/src/libvsag_c.so"
 export PYTHONPATH="$PWD/python"
 </code></pre>
-<p>macOS 上将 <code>build/src/libvsag_c.so</code> 替换为 <code>build/src/libvsag_c.dylib</code>。</p>
-<p><code>PYVSAG_LIBRARY</code> 指定要加载的 <code>libvsag_c</code>；未设置时，<code>pyvsag</code> 加载与 Python 文件放在一起的那一份。</p>
-<h2 id="快速开始"><a class="header" href="#快速开始">快速开始</a></h2>
-<p><code>pyvsag.Index(name, parameters)</code> 接受索引名称和 JSON 字符串形式的参数，与 C++ 的
-<code>vsag::Factory::CreateIndex</code> 签名对应。也接受 <code>dict</code>（或任意 <code>Mapping</code>）并序列化为 JSON，
-便于在代码中直接构造参数：</p>
-<pre><code class="language-python">import json
-import numpy as np
+<p>在 macOS 上将 <code>PYVSAG_LIBRARY</code> 指向 <code>$PWD/build/src/libvsag_c.dylib</code>。未设置 <code>PYVSAG_LIBRARY</code> 时，<code>pyvsag</code> 默认加载随包安装的 <code>libvsag_c</code> 动态库。</p>
+<h2 id="最小可运行示例"><a class="header" href="#最小可运行示例">最小可运行示例</a></h2>
+<p><code>pyvsag.Index(name, parameters)</code> 接收索引工厂名称，以及 JSON 字符串或 Python <code>dict</code>（任意 <code>Mapping</code>）：</p>
+<pre><code class="language-python">import numpy as np
 import pyvsag
 
 dim = 128
 num_elements = 10_000
+rng = np.random.default_rng(42)
 
-data = np.random.random((num_elements, dim)).astype(np.float32)
+vectors = rng.random((num_elements, dim), dtype=np.float32)
 ids = np.arange(num_elements, dtype=np.int64)
 
-index_params = json.dumps({
+index_params = {
     "dtype": "float32",
     "metric_type": "l2",
     "dim": dim,
     "index_param": {
-        "base_quantization_type": "fp32",
+        "base_quantization_type": "sq8",
+        "precise_quantization_type": "fp32",
+        "use_reorder": True,
         "max_degree": 32,
-        "ef_construction": 300,
+        "ef_construction": 200,
     },
-})
+}
 
 index = pyvsag.Index("hgraph", index_params)
-index.build(vectors=data, ids=ids, num_elements=num_elements, dim=dim)
+failed_ids = index.build(vectors=vectors, ids=ids, num_elements=num_elements, dim=dim)
+assert failed_ids == []
 
-query = np.random.random(dim).astype(np.float32)
-search_params = json.dumps({"hgraph": {"ef_search": 100}})
+query = rng.random(dim, dtype=np.float32)
 result_ids, result_dists = index.knn_search(
-    vector=query, k=10, parameters=search_params,
+    vector=query,
+    k=10,
+    parameters={"hgraph": {"ef_search": 100}},
 )
-for rid, rdist in zip(result_ids, result_dists):
-    print(f"{rid}: {rdist}")
+for neighbor_id, distance in zip(result_ids, result_dists):
+    print(f"id={neighbor_id} dist={distance:.4f}")
 </code></pre>
-<p>可用的索引类型和参数请参考 <a href="quickstart.html">5 分钟快速上手</a> 和 <a href="../resources/index_parameters.html">索引参数</a>。完整示例位于仓库的
-<a href="https://github.com/antgroup/vsag/tree/main/examples/python"><code>examples/python/</code></a> 目录，建议从
-<code>103_index_hgraph.py</code> 开始。</p>
-<h2 id="数据类型与输入规则"><a class="header" href="#数据类型与输入规则">数据类型与输入规则</a></h2>
+<p>完整可运行脚本位于 <a href="https://github.com/antgroup/vsag/tree/main/examples/python"><code>examples/python/</code></a>（推荐从 <code>103_index_hgraph.py</code>、<code>106_index_ivf.py</code> 和 <code>109_index_sindi.py</code> 开始）。索引选型与调参方法见 <a href="quickstart.html">5 分钟快速上手</a> 和<a href="../scenarios/dense_search.html">稠密向量检索</a>。</p>
+<h2 id="pyvsagindex-接口参考"><a class="header" href="#pyvsagindex-接口参考"><code>pyvsag.Index</code> 接口参考</a></h2>
+<p><code>Index</code> 各方法的 <code>parameters</code> 参数均接受 JSON <code>str</code> 或可 JSON 序列化的 <code>Mapping</code>（<code>dict</code>）。快照序列化与 C++ 共用同一套二进制流格式，参数一致时可在 Python 与 C++ 之间直接互读。</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>索引 <code>dtype</code></th><th>传给 <code>build</code>、<code>add</code> 和各搜索方法的向量</th></tr>
+<tr><th>方法签名</th><th>返回值</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>float32</code></td><td><code>numpy.float32</code></td></tr>
-<tr><td><code>float16</code></td><td><code>numpy.float16</code></td></tr>
-<tr><td><code>bfloat16</code></td><td>包含 bfloat16 原始位模式的 <code>numpy.uint16</code> 数组</td></tr>
+<tr><td><code>Index(name, parameters)</code></td><td><code>Index</code></td><td>创建索引，对应 <code>vsag::Factory::CreateIndex</code>；索引名未知或参数非法时抛出 <code>RuntimeError</code>。</td></tr>
+<tr><td><code>Index.from_file(path, build_parameter=None)</code></td><td><code>Index</code></td><td>类方法，从文件 footer 元信息直接重新打开 <code>hgraph</code> 快照；非 HGraph 文件抛出 <code>RuntimeError</code>。</td></tr>
+<tr><td><code>build(vectors, ids, num_elements, dim)</code></td><td><code>list[int]</code></td><td>构建稠密索引，返回插入失败的 ID 列表（全部成功时返回 <code>[]</code>）。</td></tr>
+<tr><td><code>build(index_pointers, indices, values, ids)</code></td><td><code>list[int]</code></td><td>从 CSR 数组构建稀疏索引，返回插入失败的 ID 列表。</td></tr>
+<tr><td><code>add(vectors, ids, num_elements, dim)</code></td><td><code>list[int]</code></td><td>向索引增量写入稠密向量，返回插入失败的 ID 列表。</td></tr>
+<tr><td><code>add(index_pointers, indices, values, ids)</code></td><td><code>list[int]</code></td><td>向索引增量写入稀疏 CSR 向量，返回插入失败的 ID 列表。</td></tr>
+<tr><td><code>remove(ids)</code></td><td><code>int</code></td><td>按一维整数 ID 数组删除向量，返回实际删除条数。</td></tr>
+<tr><td><code>knn_search(vector, k, parameters)</code></td><td><code>(ndarray, ndarray)</code></td><td>单条稠密查询检索，返回长度为 <code>actual_count &lt;= k</code> 的一维 <code>(ids, distances)</code> 数组（不填充补齐）。</td></tr>
+<tr><td><code>knn_search(index_pointers, indices, values, k, parameters)</code></td><td><code>(ndarray, ndarray)</code></td><td>稀疏 CSR 批量检索，返回 <code>(num_queries, k)</code> 二维数组，不足 <code>k</code> 处以 ID <code>-1</code> 与距离 <code>+inf</code> 填充。</td></tr>
+<tr><td><code>knn_search_with_statistics(...)</code></td><td><code>(ndarray, ndarray, str | list[str])</code></td><td>执行稠密或稀疏 <code>knn_search</code>，并附带查询统计 JSON（稠密为 <code>str</code>，稀疏批量为 <code>list[str]</code>）。</td></tr>
+<tr><td><code>range_search(point, threshold, parameters)</code></td><td><code>(ndarray, ndarray)</code></td><td>单条稠密查询范围检索，返回距离不超过 <code>threshold</code> 的一维 <code>(ids, distances)</code> 数组。</td></tr>
+<tr><td><code>range_search_with_statistics(point, threshold, parameters)</code></td><td><code>(ndarray, ndarray, str)</code></td><td>执行 <code>range_search</code>，并额外返回查询统计 JSON 字符串。</td></tr>
+<tr><td><code>calc_distances_by_id(query, ids)</code></td><td><code>ndarray</code></td><td>计算单条一维 <code>float32</code> 查询到一维候选 <code>ids</code> 的距离（缺失或已删除 ID 返回 <code>NaN</code>）。</td></tr>
+<tr><td><code>cal_distance_by_id(query, ids)</code></td><td><code>ndarray</code></td><td><code>calc_distances_by_id(query, ids)</code> 的兼容旧别名。</td></tr>
+<tr><td><code>save(filename)</code></td><td><code>None</code></td><td>以原生流格式将索引写入 <code>filename</code>；文件 I/O 失败抛出 <code>OSError</code>。</td></tr>
+<tr><td><code>load(filename)</code></td><td><code>None</code></td><td>将 <code>filename</code> 反序列化至参数匹配的 <code>Index</code> 实例；文件 I/O 失败抛出 <code>OSError</code>。</td></tr>
+<tr><td><code>get_num_elements()</code></td><td><code>int</code></td><td>返回索引当前包含的向量条数。</td></tr>
+<tr><td><code>get_memory_usage()</code></td><td><code>int</code></td><td>返回索引当前占用的内存字节数。</td></tr>
+<tr><td><code>check_id_exist(id)</code></td><td><code>bool</code></td><td>判断指定 <code>id</code> 当前是否存在于索引中。</td></tr>
+<tr><td><code>get_min_max_id()</code></td><td><code>(int, int)</code></td><td>返回当前有效 ID 的 <code>(min_id, max_id)</code>；空索引或不支持时抛出 <code>VsagError</code>。</td></tr>
+<tr><td><code>supports(feature)</code></td><td><code>bool</code></td><td>查询小写特性名（去掉 <code>SUPPORT_</code> 前缀，如 <code>"knn_search"</code>、<code>"delete_by_id"</code>、<code>"get_stats"</code>）。</td></tr>
+<tr><td><code>get_stats()</code></td><td><code>dict</code></td><td>返回内存 <code>hgraph</code> 索引的静态图结构与健康度指标；其他索引抛出 <code>ValueError</code>。</td></tr>
+<tr><td><code>analyze(queries, k, parameters=None, *, groundtruth=None, base=None, save_groundtruth=None, filter=None, missed_recall=None)</code></td><td><code>dict</code></td><td>对 <code>hgraph</code> 索引执行基于查询的召回率、耗时与未召回归因分析。</td></tr>
+</tbody>
+</table>
+</div>
+<p>接口使用边界：</p>
+<ul>
+<li><strong>不提供单独的 <code>train()</code> 方法：</strong> <code>pyvsag.Index</code> 在 <code>build(...)</code> 内一次性完成训练与建库。如需先独立 <code>Train</code> 再分批 <code>Add</code>，请使用 <a href="../api/">C++ API</a> 或 <a href="c_api.html">C API</a> 中的 <code>vsag_index_train</code>。</li>
+<li><strong>尚未在 <code>pyvsag</code> 暴露的能力：</strong> ID/属性过滤器、附加信息（Extra Info）、迭代式搜索、原地更新 ID/向量，以及多向量检索（<code>simq</code> / <code>warp</code>）目前仅在 C++ 接口提供（数据型与回调型 ID 过滤器亦可通过 <a href="c_api.html">C API</a> 调用）。</li>
+<li><strong><code>calc_distances_by_id</code> 的输入转换：</strong> 与 <code>build</code> / <code>knn_search</code> 不同，<code>calc_distances_by_id</code> 会按逻辑顺序将带步长的一维 NumPy 视图自动转换为连续的 <code>float32</code> / <code>int64</code> 数组。空查询或维度不匹配会抛出 <code>VsagError</code>，缺失或已删除的候选 ID 则产出 <code>NaN</code>（用 <code>np.isnan</code> 检测）。</li>
+</ul>
+<h2 id="稠密-numpy-与稀疏-csr-输入"><a class="header" href="#稠密-numpy-与稀疏-csr-输入">稠密 NumPy 与稀疏 CSR 输入</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>索引 <code>dtype</code></th><th>传给 <code>build</code>、<code>add</code> 及检索方法的输入格式</th></tr>
+</thead>
+<tbody>
+<tr><td><code>float32</code></td><td><code>numpy.float32</code> 一维连续数组，或行优先二维 <code>(num_elements, dim)</code> 矩阵</td></tr>
+<tr><td><code>float16</code></td><td><code>numpy.float16</code> 一维连续数组，或行优先二维 <code>(num_elements, dim)</code> 矩阵</td></tr>
+<tr><td><code>bfloat16</code></td><td>保存原始 16 位 <code>bfloat16</code> 位模式的 <code>numpy.uint16</code> 数组</td></tr>
 <tr><td><code>sparse</code></td><td>CSR 数组：<code>index_pointers</code>（<code>uint32</code>）、<code>indices</code>（<code>uint32</code>）、<code>values</code>（<code>float32</code>）</td></tr>
 </tbody>
 </table>
 </div>
-<p><code>pyvsag</code> 不会转换或复制稠密向量，以保持零拷贝；不匹配的输入会以 <code>ValueError</code> 拒绝：</p>
+<p>输入校验规则：</p>
 <ul>
-<li>稠密数组的 dtype 必须与上表完全一致，使用本机字节序，并且是 C 连续的（二维矩阵必须是行优先，且每行长度等于 <code>dim</code>）；</li>
-<li>ID 数组以及稀疏的 <code>index_pointers</code>、<code>indices</code> 必须是整数数组，数值要落在目标类型（<code>int64</code>、<code>uint32</code>）范围内；
-浮点 ID 和越界数值会被拒绝，而不是被截断；</li>
-<li><code>build</code> 和 <code>add</code> 的 <code>ids</code> 必须是一维数组，每个向量对应一个元素。</li>
+<li><strong>稠密向量零拷贝校验：</strong> 在 <code>build</code>、<code>add</code>、<code>knn_search</code> 与 <code>range_search</code> 中，<code>pyvsag</code> 不会隐式转换或拷贝稠密数组。输入数组必须与上表 dtype 完全一致、采用本机字节序且为 C 连续内存（<code>array.flags.c_contiguous</code>），否则抛出 <code>ValueError</code>。</li>
+<li><strong>整数 ID 与 CSR 范围校验：</strong> <code>ids</code>（<code>int64</code>）与稀疏 <code>index_pointers</code> / <code>indices</code>（<code>uint32</code>）必须为一维整数数组且数值落在目标类型范围内，绝不静默截断。浮点 ID、负数下标、非单调递增的 <code>index_pointers</code> 或转为 <code>float32</code> 时溢出的稀疏权重均会抛出 <code>ValueError</code>。</li>
 </ul>
-<h2 id="搜索"><a class="header" href="#搜索">搜索</a></h2>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>方法</th><th>返回值</th></tr>
-</thead>
-<tbody>
-<tr><td><code>knn_search(vector, k, parameters)</code></td><td><code>(ids, distances)</code>：形状为 <code>(actual_count,)</code> 的数组（<code>int64</code>、<code>float32</code>）。只返回实际命中，不补齐到 k。</td></tr>
-<tr><td><code>knn_search(index_pointers, indices, values, k, parameters)</code></td><td>稀疏查询批次的矩形结果，形状为 <code>(num_queries, k)</code>，以 ID <code>-1</code> / 距离 <code>+inf</code> 补齐。</td></tr>
-<tr><td><code>range_search(point, threshold, parameters)</code></td><td><code>threshold</code> 范围内所有结果的 <code>(ids, distances)</code>；没有结果时为空数组。</td></tr>
-<tr><td><code>knn_search_with_statistics(...)</code> / <code>range_search_with_statistics(...)</code></td><td>上述数组，外加 JSON 字符串形式的搜索统计信息（稀疏批次为字符串列表）。见 <a href="search_statistics.html">搜索统计</a>。</td></tr>
-</tbody>
-</table>
-</div>
-<p>参数可以按位置或按关键字传递（<code>vector=</code>、<code>k=</code>、<code>parameters=</code>、<code>point=</code>、<code>threshold=</code>）。</p>
-<h2 id="稀疏向量"><a class="header" href="#稀疏向量">稀疏向量</a></h2>
-<p>稀疏向量使用 CSR 布局：第 <code>i</code> 行拥有 <code>indices[index_pointers[i]:index_pointers[i + 1]]</code> 及对应的
-<code>values</code>；<code>index_pointers</code> 从 <code>0</code> 开始且不递减。</p>
-<pre><code class="language-python">index = pyvsag.Index("sindi", json.dumps({
-    "dtype": "sparse",
-    "dim": 128,
-    "metric_type": "ip",
-    "index_param": {"use_reorder": True, "doc_prune_ratio": 0.0, "window_size": 50000},
-}))
-index.build(index_pointers=ptrs, indices=cols, values=vals, ids=ids)
-index.add(ptrs, cols, vals, new_ids)
-result_ids, result_dists = index.knn_search(
-    q_ptrs, q_cols, q_vals, 10, json.dumps({"sindi": {"n_candidate": 100}}),
-)
-</code></pre>
-<p><code>pyvsag.sparse</code> 还提供稀疏 HDF5 基准数据布局的解码，见 <a href="../resources/dataset_format.html">数据集格式</a>。</p>
-<h2 id="保存与加载"><a class="header" href="#保存与加载">保存与加载</a></h2>
-<pre><code class="language-python">index.save("index.bin")
+<h3 id="稀疏-csr-示例与-pyvsagsparse"><a class="header" href="#稀疏-csr-示例与-pyvsagsparse">稀疏 CSR 示例与 <code>pyvsag.sparse</code></a></h3>
+<p>CSR 布局中，第 <code>i</code> 条向量占据 <code>indices[index_pointers[i] : index_pointers[i + 1]]</code> 与对应 <code>values</code>，且 <code>index_pointers[0] == 0</code>：</p>
+<pre><code class="language-python">import numpy as np
+import pyvsag
 
-new_index = pyvsag.Index("hgraph", index_params)
-new_index.load("index.bin")
+ptrs = np.array([0, 3, 7, 10], dtype=np.uint32)
+cols = np.array([0, 3, 12, 1, 2, 12, 25, 0, 1, 2], dtype=np.uint32)
+vals = np.array([1.0, 2.0, 0.4, 1.5, 1.0, 0.8, 3.0, 0.8, 0.9, 1.1], dtype=np.float32)
+ids = np.array([1001, 1002, 1003], dtype=np.int64)
+
+index = pyvsag.Index("sindi_v2", {
+    "dtype": "sparse",
+    "metric_type": "ip",
+    "dim": 128,
+    "index_param": {
+        "term_id_limit": 30000,
+        "window_size": 50000,
+        "doc_prune_ratio": 0.1,
+        "use_quantization": "fp16",
+        "use_reorder": True,
+        "rerank_type": "fp32",
+    },
+})
+index.build(index_pointers=ptrs, indices=cols, values=vals, ids=ids)
+
+q_ptrs = np.array([0, 2], dtype=np.uint32)
+q_cols = np.array([0, 3], dtype=np.uint32)
+q_vals = np.array([1.0, 1.5], dtype=np.float32)
+res_ids, res_dists = index.knn_search(
+    q_ptrs, q_cols, q_vals, k=2, parameters={"sindi_v2": {"n_candidate": 50}}
+)
 </code></pre>
-<p>文件打开或最终 stream I/O 失败时，<code>save</code> 与 <code>load</code> 抛出 <code>OSError</code>；核心序列化/反序列化失败抛出 <code>VsagError</code>。保存失败不保证事务性回滚，可能留下部分文件。这里沿用 native stream 格式，不引入 Python 专属持久化格式。</p>
-<h2 id="诊断"><a class="header" href="#诊断">诊断</a></h2>
-<p><code>pyvsag</code> 暴露了库的诊断能力：已构建索引的静态分析、针对搜索质量的查询分析，以及序列化索引
-文件的元信息读取。这些能力都不会重建索引，也不会改变索引配置。诊断功能（<code>get_stats</code>、
-<code>analyze</code>、<code>Index.from_file</code>、<code>supports</code> 的诊断特性以及命令行）仅支持 HGraph 索引；
-<code>pyvsag.analyze.inspect_file</code> 可读取任意序列化索引文件的元信息。</p>
+<p>读取 <code>eval_performance</code> 使用的稀疏 HDF5 评测数据集时，可调用 <code>pyvsag.sparse</code> 模块中的 <code>load_sparse_hdf5(path, splits=("train", "test"), *, require_sparse=True)</code>（需安装 <code>h5py</code>）与 <code>decode_sparse_bytes(buffer)</code>。详见<a href="../scenarios/sparse_search.html">稀疏与词项检索</a>与 <a href="../tuning/autotune_and_eval.html#hdf5-数据集格式">HDF5 数据集格式</a>。</p>
+<h2 id="诊断评测与命令行入口"><a class="header" href="#诊断评测与命令行入口">诊断、评测与命令行入口</a></h2>
+<p><code>pyvsag</code> 内置索引健康诊断模块（<code>pyvsag.analyze</code>）、性能评测模块（<code>pyvsag.eval</code>）以及对应的命令行工具。</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>接口</th><th>返回值</th><th>用途</th></tr>
+<tr><th>入口</th><th>类型</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>index.get_stats()</code></td><td><code>dict</code></td><td>HGraph 索引的静态结构与健康度指标；其他索引会抛出 <code>ValueError</code>。</td></tr>
-<tr><td><code>index.analyze(queries, k, parameters=None, *, groundtruth=None, base=None, save_groundtruth=None, filter=None, missed_recall=None)</code></td><td><code>dict</code></td><td>对 <code>queries</code> 执行搜索，每个查询保留 <code>k</code> 个近邻，并报告召回率与时延；<code>missed_recall</code> 可对未召回的参照近邻做逐查询归因。仅支持 HGraph，其他索引会抛出 <code>ValueError</code>。</td></tr>
-<tr><td><code>index.supports(feature)</code></td><td><code>bool</code></td><td>索引是否支持指定特性，例如 <code>"get_stats"</code>、<code>"analyze_index_by_search"</code>、<code>"knn_search"</code> 或 <code>"serialize_file"</code>。名称未知时抛出 <code>ValueError</code>。诊断特性 <code>"get_stats"</code> 与 <code>"analyze_index_by_search"</code> 对非 HGraph 索引返回 <code>False</code>。</td></tr>
-<tr><td><code>Index.from_file(path, build_parameter=None)</code></td><td><code>Index</code></td><td>重新打开已保存的 HGraph 索引文件，名称、数据类型与维度取自文件。加载其他类型的索引会抛出 <code>RuntimeError</code>，错误信息中指明索引类型。</td></tr>
-<tr><td><code>pyvsag.analyze.inspect_file(path)</code></td><td><code>dict</code></td><td>在不重建索引的情况下读取文件元信息（<code>index_name</code>、<code>dim</code>、<code>data_type</code>、<code>metric_type</code>、<code>build_params</code> 等）。</td></tr>
+<tr><td><code>pyvsag analyze &lt;index_path&gt; [options]</code></td><td>CLI</td><td>检查 <code>hgraph</code> 索引快照，可选执行查询召回与未召回归因分析，输出文本、JSON、Markdown 或 HTML 报告。</td></tr>
+<tr><td><code>pyvsag-analyze-index</code> / <code>python -m pyvsag.analyze</code></td><td>CLI</td><td>保留原有默认行为的兼容诊断命令。</td></tr>
+<tr><td><code>pyvsag eval &lt;job.yaml&gt;</code> / <code>pyvsag-eval</code></td><td>CLI</td><td>运行与 <code>eval_performance</code> 兼容的 YAML 评测任务（<code>python -m pyvsag.eval</code>；需安装 <code>pyvsag[eval]</code>）。</td></tr>
+<tr><td><code>pyvsag.analyze.inspect_file(path)</code></td><td>Python</td><td>在不重建索引的前提下读取任意序列化索引文件的 footer 元信息（<code>index_name</code>、<code>dim</code>、<code>data_type</code>、<code>metric_type</code> 等）。</td></tr>
+<tr><td><code>pyvsag.analyze.build_report(...)</code> / <code>render_report(...)</code></td><td>Python</td><td>按规则集评估诊断结论（支持 <code>lang="en"</code> 或 <code>"zh"</code>），并渲染为 <code>"text"</code>、<code>"json"</code>、<code>"markdown"</code> 或 <code>"html"</code>。</td></tr>
+<tr><td><code>pyvsag.eval</code>（<code>EvalDataset</code>、<code>evaluate_build</code>、<code>evaluate_search</code>、<code>run_job</code>）</td><td>Python</td><td>基于原生评测内核，直接对 NumPy 数组或 HDF5 数据集测量建库吞吐、内存、召回率与 QPS。</td></tr>
 </tbody>
 </table>
 </div>
-<p>同一条诊断流水线也可以从命令行使用：安装 wheel 后会提供 <code>pyvsag</code> 命令；<code>pyvsag analyze</code>
-加载已保存的 HGraph 索引文件、可选地做查询分析，并以 JSON、文本、Markdown 或 HTML 输出报告
-（标准输出是终端时默认 <code>text</code>，否则默认 JSON，也可由 <code>-o</code> 扩展名推断）：</p>
-<pre><code class="language-bash">pyvsag analyze hgraph.index -q query.bin -b base.bin --ef 300
-</code></pre>
-<p>旧命令 <code>pyvsag-analyze-index</code>（也可 <code>python -m pyvsag.analyze</code>）仍保持原有默认值。详见
-<a href="../resources/analyze_index.html">索引分析</a>文档中的「命令行（pip）」一节。</p>
-<p>诊断报告默认以英文输出，也可以渲染为中文：调用 <code>pyvsag.analyze.build_report</code> 时传入
-<code>lang="zh"</code>（默认 <code>lang="en"</code>），或在命令行使用 <code>--lang zh</code>，未指定该选项时回退到环境变量
-<code>VSAG_REPORT_LANG=zh</code>。渲染器的固定标签以及结论的标题、详情与建议会被翻译；结论 code、指标名、
-统计字段名、未召回原因名、参数名与严重度标记在任何语言下都保持英文。语言在构建报告时即已确定：
-<code>pyvsag.analyze.render_report(report, fmt, lang=...)</code> 中的 <code>lang</code> 与 <code>report.lang</code> 不一致时会抛出
-<code>ValueError</code>，应改用 <code>build_report(..., lang=...)</code> 重新构建报告。</p>
-<p>每个统计或分析结果都带有 <code>_analysis</code> 对象：</p>
-<pre><code class="language-json">{
-  "_analysis": {
-    "schema_version": 1,
-    "index_type": "hgraph",
-    "analysis_type": "stats",
-    "status": "complete",
-    "consistency": "weak_snapshot",
-    "reference": "none"
-  }
-}
-</code></pre>
-<p><code>analysis_type</code> 在 <code>get_stats</code> 中为 <code>"stats"</code>，在 <code>analyze</code> 中为 <code>"search"</code>。<code>status</code> 为 <code>complete</code>
-表示所有可用指标都已计算，<code>partial</code> 表示部分指标被记录在 <code>_analysis.skipped</code> 中，
-<code>not_applicable</code> 表示请求合法但没有任何指标可计算（例如对空索引做查询分析）。</p>
-<h3 id="静态分析"><a class="header" href="#静态分析">静态分析</a></h3>
-<p><code>get_stats()</code> 报告 HGraph 索引在不执行搜索时已知的信息。其他索引类型会抛出 <code>ValueError</code>。</p>
-<pre><code class="language-python">stats = index.get_stats()
-print(stats["total_count"], stats["average_degree"])
-</code></pre>
-<h3 id="查询分析"><a class="header" href="#查询分析">查询分析</a></h3>
-<p><code>analyze</code> 在 HGraph 索引上执行搜索，并报告结果与参考近邻的接近程度。其他索引类型会抛出
-<code>ValueError</code>。<code>queries</code> 是二维稠密查询矩阵；<code>k</code> 是每个查询保留的近邻数，<code>parameters</code> 是搜索参数。</p>
-<p>计算召回率需要参考结果，通过下列关键字参数提供。每个参数既可以传内存中的数组（调用期间会被写入
-临时文件），也可以传路径：</p>
-<ul>
-<li><code>groundtruth</code>：<code>(num_queries, &gt;= k)</code> 的整数 id 矩阵（或 <code>(ids, distances)</code> 二元组），或
-<code>.dev.gt</code> 文件的路径。只给 id 矩阵时距离会被写为 0，因此 <code>recall_query</code> 仍然有效，但
-<code>avg_distance_query</code> 没有意义；需要距离时请传 <code>(ids, distances)</code> 二元组。HGraph 的
-分析器会读取该文件，分析开始前按与数组相同的规则检查其文件头与大小：文件缺失或被截断、行数不等于查询数、列数少于 <code>k</code> 时抛出
-<code>ValueError</code>。</li>
-<li><code>base</code>：原始底库数据，<code>float32</code> 矩阵或这类文件的路径。分析器据此计算精确的标准答案。</li>
-<li><code>save_groundtruth</code>：分析器生成的标准答案的写出路径。分析器先写入该路径旁的私有（权限 0700）目录，只有完整的标准答案文件才会替换它；否则已有文件保持不变，报告在 <code>_analysis.skipped.save_groundtruth_path</code> 中给出原因。若该路径已存在但不是普通文件（例如设备节点或 FIFO），抛出 <code>ValueError</code>。若该路径是符号链接，替换的是链接本身，不会写入其指向的文件。该路径所在目录在 <code>analyze</code> 开始时即被打开，调用期间重命名该目录或将其替换为链接都无法改变写出位置。</li>
-</ul>
-<p><code>_analysis.reference</code> 说明召回率参考结果的来源：由用户提供的标准答案或原始底库向量得到时为
-<code>exact</code>，由量化编码推导得到时为 <code>approximate</code>，未计算召回率时为 <code>none</code>。索引无法使用的选项会被
-记录在 <code>_analysis.skipped</code> 中。文件布局与各索引的指标见
-<a href="../resources/analyze_index.html">索引分析</a>。</p>
-<pre><code class="language-python">report = index.analyze(
-    queries, 10, {"hgraph": {"ef_search": 100}}, base=base_vectors,
-)
-print(report["_analysis"]["reference"], report["recall_query"])
-</code></pre>
-<p><code>missed_recall</code> 进一步回答<strong>为什么</strong>这些参照近邻被漏掉，而不仅仅是漏掉了多少。归因仅由 <code>HGraph</code>
-实现，结果放在结果字典根节点的 <code>missed_recall</code> 键下；其它索引会改为把 <code>missed_recall</code> 记录在
-<code>_analysis.skipped</code> 中。</p>
-<ul>
-<li><code>missed_recall=True</code> 以默认值开启归因（最多归因 <code>100</code> 个查询、最多 <code>20</code> 条明细）；默认的
-<code>None</code>（或 <code>False</code>）表示关闭。</li>
-<li>传入字典可限制规模，例如 <code>{"max_queries": 50, "max_details": 10}</code>。只接受 <code>enable</code>、
-<code>max_queries</code> 与 <code>max_details</code> 三个键；出现未知键或计数越界抛出 <code>ValueError</code>，取值类型错误
-抛出 <code>TypeError</code>。</li>
-<li>同时传入 <code>missed_recall</code> 与已经包含 <code>analyze.missed_recall</code> 的 <code>parameters</code> 会抛出
-<code>ValueError</code>。</li>
-</ul>
-<pre><code class="language-python">report = index.analyze(
-    queries, 10, {"hgraph": {"ef_search": 100}},
-    groundtruth=ground_truth,
+<p>Python 代码诊断示例（<code>get_stats</code>、<code>analyze</code> 与 <code>Index.from_file</code> 仅支持 <code>hgraph</code> 索引）：</p>
+<pre><code class="language-python">import pyvsag
+
+info = pyvsag.analyze.inspect_file("hgraph.index")
+loaded = pyvsag.Index.from_file("hgraph.index")
+
+stats = loaded.get_stats()
+report = loaded.analyze(
+    queries,
+    10,
+    {"hgraph": {"ef_search": 100}},
+    base=base_vectors,
     missed_recall={"max_queries": 50, "max_details": 10},
 )
-print(report["missed_recall"]["summary"])
+print(stats["_analysis"]["status"], report["recall_query"])
 </code></pre>
-<p>暂不支持过滤条件，请传 <code>filter=None</code>。参数非法（例如 <code>k &lt; 1</code>、数据类型或维度不匹配，或在
-<code>parameters</code> 与关键字参数中同时设置了同一个 <code>analyze</code> 键）时抛出 <code>ValueError</code>，库返回的失败信息
-抛出 <code>RuntimeError</code>。</p>
-<h3 id="重新打开索引文件"><a class="header" href="#重新打开索引文件">重新打开索引文件</a></h3>
-<p><code>Index.from_file</code> 可以在不重复构建参数的情况下加载已保存的 HGraph 索引。加载其他类型的索引会抛出
-<code>RuntimeError</code>，错误信息中指明文件中记录的索引类型：</p>
-<pre><code class="language-python">info = pyvsag.analyze.inspect_file("index.bin")
-print(info["index_name"], info["dim"], info["metric_type"])
-
-loaded = pyvsag.Index.from_file("index.bin")
-assert loaded.get_num_elements() == index.get_num_elements()
-</code></pre>
-<p><code>build_parameter</code>（JSON <code>str</code>、<code>dict</code> 或 <code>Mapping</code>）会覆盖文件中记录的参数，仅当文件记录的元信息
-不足以自行重开索引时才需要提供。此时索引名称、数据类型与维度都取自该参数，因此请在其中写上
-<code>type</code>（或 <code>index_param.type</code>），使加载出的索引被识别为 HGraph，从而可通过诊断接口使用。
-其中指定的文件存储（<code>buffer_io</code>、<code>mmap_io</code>、<code>async_io</code> 或 <code>uring_io</code> 及其文件路径）会被忽略，
-加载的副本保留在内存中，因此重开快照不会写入生产者的底层文件。</p>
-<h2 id="索引操作"><a class="header" href="#索引操作">索引操作</a></h2>
+<p><code>analyze(...)</code> 关键规则：</p>
+<ul>
+<li><strong>召回真值来源：</strong> 传入 <code>base</code>（二维 <code>float32</code> 矩阵或文件路径）实时计算精确真值，或传入 <code>groundtruth</code>（<code>(num_queries, &gt;= k)</code> 整数 ID 矩阵、<code>(ids, distances)</code> 二元组，或 <code>.dev.gt</code> 文件路径）。设置 <code>save_groundtruth</code> 可将生成的真值原子写入普通文件路径。</li>
+<li><strong>未召回归因（<code>missed_recall</code>）：</strong> 传 <code>missed_recall=True</code> 启用默认上限（最多 <code>100</code> 条查询、<code>20</code> 条明细），或传入包含 <code>enable</code>、<code>max_queries</code>、<code>max_details</code> 的字典。切勿同时在 <code>parameters</code> 内重复设置 <code>analyze.missed_recall</code>。</li>
+<li><strong>双语报告与 <code>_analysis</code> 元数据：</strong> 向 <code>build_report(...)</code> 传 <code>lang="zh"</code> 或在命令行指定 <code>--lang zh</code>（或环境变量 <code>VSAG_REPORT_LANG=zh</code>）可生成中文报告。<code>get_stats()</code> 与 <code>analyze()</code> 返回的字典均包含 <code>_analysis</code> 字段，记录 <code>schema_version</code>、<code>analysis_type</code>（<code>"stats"</code> 或 <code>"search"</code>）、<code>status</code>（<code>"complete"</code>、<code>"partial"</code> 或 <code>"not_applicable"</code>）以及 <code>reference</code>（<code>"exact"</code>、<code>"approximate"</code> 或 <code>"none"</code>）。</li>
+<li><strong><code>Index.from_file</code> 内存保护：</strong> 重新打开 <code>hgraph</code> 快照时，<code>build_parameter</code> 中指定的文件型存储（<code>buffer_io</code>、<code>mmap_io</code>、<code>async_io</code>、<code>uring_io</code>）会被自动转为内存加载，防止诊断操作修改生产索引的底层文件。</li>
+</ul>
+<p>完整命令行参数、报告字段定义与 <code>pyvsag.eval</code> 用法见<a href="../tuning/diagnostics.html">在线调优与索引诊断</a>和<a href="../tuning/autotune_and_eval.html">自动调优与性能评估</a>。</p>
+<h2 id="错误处理日志与并发"><a class="header" href="#错误处理日志与并发">错误处理、日志与并发</a></h2>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>方法</th><th>返回值</th><th>说明</th></tr>
+<tr><th>异常场景</th><th>抛出异常类型</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>build(...)</code></td><td>失败 ID 的 <code>list[int]</code></td><td>稠密 <code>build(vectors, ids, num_elements, dim)</code> 或稀疏 <code>build(index_pointers, indices, values, ids)</code>。</td></tr>
-<tr><td><code>add(...)</code></td><td>失败 ID 的 <code>list[int]</code></td><td>与 <code>build</code> 相同的两种形式。</td></tr>
-<tr><td><code>remove(ids)</code></td><td><code>int</code></td><td>删除一维整数 ID 数组，返回实际删除的数量。成功但没有删除时返回 <code>0</code>；失败抛出异常。</td></tr>
-<tr><td><code>get_num_elements()</code></td><td><code>int</code></td><td>索引当前元素数量。</td></tr>
-<tr><td><code>get_memory_usage()</code></td><td><code>int</code></td><td>索引占用的内存字节数。</td></tr>
-<tr><td><code>check_id_exist(id)</code></td><td><code>bool</code></td><td>指定 ID 当前是否存在。</td></tr>
-<tr><td><code>get_min_max_id()</code></td><td><code>(min_id, max_id)</code></td><td>返回 native 最小/最大 ID；失败抛出异常，不返回伪造哨兵。</td></tr>
-<tr><td><code>calc_distances_by_id(query, ids)</code>（旧别名 <code>cal_distance_by_id</code>）</td><td><code>numpy.ndarray</code></td><td>每个 ID 一个 float32 距离；缺失或已删除的 ID 为 <code>NaN</code>，可用 <code>numpy.isnan</code> 判断。</td></tr>
+<tr><td>底层索引操作失败（<code>build</code>、<code>add</code>、<code>remove</code>、检索、<code>calc_distances_by_id</code>）</td><td><code>pyvsag.VsagError</code></td><td><code>RuntimeError</code> 子类，携带正整数错误码 <code>.code</code>、方法名 <code>.operation</code> 与消息 <code>.message</code>。</td></tr>
+<tr><td><code>save</code> / <code>load</code> 文件打开或底层流 I/O 失败</td><td><code>OSError</code></td><td><code>save</code> 失败不保证事务回滚，可能留下半写文件；生产环境建议先写临时文件再原子重命名。</td></tr>
+<tr><td>dtype、形状、内存连续性、字节序或数值范围不合法</td><td><code>ValueError</code> / <code>TypeError</code></td><td>在跨越 C ABI 边界前即拦截报错（向 <code>analyze</code> 传入非 <code>None</code> 的 <code>filter</code> 抛出 <code>NotImplementedError</code>）。</td></tr>
+<tr><td>构造函数、<code>Index.from_file</code> 或原生 <code>analyze</code> 执行失败</td><td><code>RuntimeError</code></td><td>索引名称不支持或建库 JSON 参数有误时，<code>Index(...)</code> 抛出 <code>RuntimeError</code>。</td></tr>
 </tbody>
 </table>
 </div>
-<pre><code class="language-python"># 添加两条稠密向量
-new_vectors = np.random.random((2, dim)).astype(np.float32)
-new_ids = np.array([10_001, 10_002], dtype=np.int64)
-index.add(new_vectors, new_ids, len(new_ids), dim)
-
-assert index.check_id_exist(10_001)
-print(index.get_num_elements(), index.get_memory_usage())
-print(index.get_min_max_id())
-
-# 计算一个 query 到候选 ID 列表的距离
-candidate_ids = np.array([10_001, 10_002], dtype=np.int64)
-distances = index.calc_distances_by_id(query, candidate_ids)
-
-# 删除 ID；返回值为实际删除数量
-removed = index.remove(candidate_ids)
-</code></pre>
-<p><code>add</code> 接受展开的连续数组或行优先的二维矩阵。具体操作是否受支持仍取决于索引类型。</p>
-<p><code>calc_distances_by_id</code> 接受一个一维 float32 query（长度等于索引维度）和一个一维 ID 数组。长度不对的 query
-和空 query 会以 <code>RuntimeError</code> 拒绝，不会被当作缺失 ID。其他 NumPy 输入会按需转为连续的 float32 / int64
-数组，正负步长的视图都保持逻辑顺序。它不支持稀疏、多向量或多 query 输入。</p>
-<h2 id="错误处理与迁移"><a class="header" href="#错误处理与迁移">错误处理与迁移</a></h2>
-<ul>
-<li>核心操作失败统一抛出 <code>pyvsag.VsagError</code>（<code>RuntimeError</code> 子类），包含整数 <code>.code</code>、公开方法名 <code>.operation</code> 和核心错误消息；普通搜索与统计版一致，不再吞错。</li>
-<li><code>.code</code> 沿用 C++ 的正错误码，在 Python 边界将 C ABI 的负错误码取反，不改变现有 C ABI。</li>
-<li><code>save</code> / <code>load</code> 的文件打开或最终 stream I/O 失败抛出 <code>OSError</code>；其他 native 错误仍为 <code>VsagError</code>。</li>
-<li>dtype、形状、布局、字节序、可表示范围错误为 <code>ValueError</code>；调用参数类型错误为 <code>TypeError</code>。</li>
-<li>dense KNN 返回实际命中数量的一维数组，不再补齐到 k；稀疏 batch 保留 <code>(num_queries, k)</code> 矩形结果，以 ID <code>-1</code> 和距离 <code>+inf</code> 填充不足部分。</li>
-<li>build/add 返回失败 ID 列表，部分成功仍返回失败项，空列表表示无失败；忽略返回值的原有调用不受影响。remove/minmax 操作失败不再伪装为 0 或 <code>(-1, -1)</code>。</li>
-<li>CSR 整数在转为 uint32 前检查，拒绝负数和越界；float32 转换溢出拒绝为 <code>ValueError</code>，不能静默把有限大数变成 inf。支持的非连续 ID/CSR 数组按逻辑顺序复制，dense 向量的严格 dtype/layout 要求不变。</li>
-</ul>
 <pre><code class="language-python">try:
-    ids, distances = index.knn_search(query, 10, search_params)
-except pyvsag.VsagError as error:
-    print(error.operation, error.code, str(error))
+    result_ids, distances = index.knn_search(query, 10, {"hgraph": {"ef_search": 100}})
+except pyvsag.VsagError as err:
+    print(err.operation, err.code, err.message)
 </code></pre>
-<h2 id="日志"><a class="header" href="#日志">日志</a></h2>
-<pre><code class="language-python">pyvsag.set_logger_off()     # 关闭库的日志输出
-pyvsag.set_logger_info()    # 仅输出重要信息
-pyvsag.set_logger_debug()   # 输出详细调试信息
+<p>日志与版本接口：</p>
+<pre><code class="language-python">pyvsag.set_logger_off()     # 关闭原生 VSAG 日志输出
+pyvsag.set_logger_info()    # 仅输出 INFO 及以上级别日志
+pyvsag.set_logger_debug()   # 输出 DEBUG 及以上级别详细日志
+print(pyvsag.__version__)
 </code></pre>
-<p><code>pyvsag.__version__</code> 为包的版本号。</p>
-<h2 id="线程与进程"><a class="header" href="#线程与进程">线程与进程</a></h2>
 <ul>
-<li>每次调用 C++ 库时都会释放 GIL，库内部的 OpenMP 线程不受 GIL 影响，线程数可通过 <code>OMP_NUM_THREADS</code> 控制。
-支持多个 Python 线程并发搜索；其他并发操作遵循 C++ 索引的规则。</li>
-<li><code>pyvsag</code> 可以与 PyTorch、scikit-learn 等其他 OpenMP 使用者共存于同一进程；
-<code>tests/python/test_openmp_coexistence.py</code> 覆盖了所有导入顺序。</li>
-<li>使用 <code>multiprocessing</code> 时请选择 <code>spawn</code> 启动方式，不要在 <code>fork</code> 之间共享索引。</li>
-<li>对 <code>copy.copy(index)</code> 得到的浅拷贝与原对象共享同一个原生索引；最后一个引用消失时才释放原生索引。</li>
+<li><strong>多线程与 GIL：</strong> 每次进入底层 C++ 库时都会释放 Python GIL。支持多个 Python 线程并发执行 <code>knn_search</code> 与 <code>range_search</code>；库内部 OpenMP 并行线程数由环境变量 <code>OMP_NUM_THREADS</code> 控制。</li>
+<li><strong>OpenMP 共存与多进程：</strong> <code>pyvsag</code> 对自带的 OpenMP 符号做了隔离，可与 PyTorch、scikit-learn 按任意顺序在同一进程内导入（已在 <code>torch==2.15.0</code>、<code>scikit-learn==1.9.1</code> 与 <code>KMP_DUPLICATE_LIB_OK=FALSE</code> 下验证）。使用 <code>multiprocessing</code> 时请务必采用 <code>spawn</code> 启动方式，切勿跨 <code>fork</code> 共享 <code>Index</code> 实例。</li>
+<li><strong>浅拷贝语义：</strong> <code>copy.copy(index)</code> 与原对象共享同一个原生索引句柄，底层资源在最后一个 Python 引用被回收时释放。</li>
 </ul>
-<h2 id="与-c-库的关系"><a class="header" href="#与-c-库的关系">与 C++ 库的关系</a></h2>
-<p><code>pyvsag</code> 封装的是同一份 <code>vsag::Index</code> 实现，并与 C++ 共享底层索引二进制，因此行为和性能特征一致。
-只要参数匹配，就可以在 Python 中构建索引、在 C++ 中加载（反之亦然）。大多数 C++ 参数在 Python 中以相同的
-JSON 字段传递；C++ 新增的索引类型、量化方式和距离度量会随 <code>pyvsag</code> 的下一个 release 发布。</p>
-<p>发布的 wheel 使用 <code>ENABLE_LIBAIO=OFF</code> 构建，因此不依赖 libaio。<code>async_io</code> 仍可选用，但会退化为带缓冲的
-兼容后端（单次 <code>buffer_io</code> 读取，且写入后不做 fsync），并只打印一次警告；需要真正的 libaio 路径时，请在本地用
-<code>VSAG_ENABLE_LIBAIO=ON pip install python/</code> 自行构建。详见<a href="../resources/disk_index.html">磁盘索引</a>。</p>
-<h2 id="nodejs-对应接口"><a class="header" href="#nodejs-对应接口">Node.js 对应接口</a></h2>
-<p>Node.js 的 <code>calcDistancesById(query, ids)</code> 和旧别名 <code>calDistanceById(query, ids)</code> 返回一维
-<code>Float32Array</code>。query 必须为 <code>Float32Array</code>，ID 必须为 <code>BigInt64Array</code>，其他数组类型抛出 <code>TypeError</code>；
-实际 query 长度通过 C++ Dataset API 校验，底层操作失败时抛出包含 C++ 信息的 <code>Error</code>。缺失或已删除的
-ID 返回 <code>NaN</code> 距离（可用 <code>Number.isNaN</code> 判断），不属于操作失败。</p>
+<h2 id="下一步"><a class="header" href="#下一步">下一步</a></h2>
+<ul>
+<li><a href="quickstart.html">5 分钟快速上手</a> 与<a href="core_concepts.html">核心概念</a> — 回顾索引生命周期、距离度量公式与 JSON 参数结构。</li>
+<li><a href="../scenarios/dense_search.html">稠密向量检索</a> 与<a href="../scenarios/sparse_search.html">稀疏与词项检索</a> — 为 <code>hgraph</code>、<code>ivf</code> 与 <code>sindi_v2</code> 选择 Tier 1 生产配置。</li>
+<li><a href="../scenarios/persistence.html">持久化与序列化</a> 与<a href="../scenarios/index_lifecycle.html">索引生命周期与可变性</a> — 管理快照落盘、增量 <code>add</code> / <code>remove</code> 与跨 C++/Python 加载。</li>
+<li><a href="../tuning/diagnostics.html">在线调优与索引诊断</a> 与<a href="../tuning/autotune_and_eval.html">自动调优与性能评估</a> — 深入使用 <code>pyvsag analyze</code> 与 <code>pyvsag.eval</code>。</li>
+<li><a href="../api/">C++ API 参考</a>、<a href="c_api.html">C API</a> 与 <a href="../api/typescript.html">Node.js / TypeScript（<code>vsag</code>）</a> — 对比各语言绑定的接口覆盖范围。</li>
+</ul>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../guide/c_api.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../api/types.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../indexes/index.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../guide/c_api.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -682,11 +816,11 @@ ID 返回 <code>NaN</code> 距离（可用 <code>Number.isNaN</code> 判断）�
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../guide/c_api.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../api/types.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../indexes/index.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../guide/c_api.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

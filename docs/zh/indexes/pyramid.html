@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-74594e1f.js";
+            window.path_to_searchindex_js = "../searchindex-3c07eac1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba16e64.js"></script>
+        <script src="../toc-1a5699f5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,262 +524,313 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="pyramid"><a class="header" href="#pyramid">Pyramid</a></h1>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/indexes/pyramid-overview.svg" alt="Pyramid：以路径字符串为键的“每节点一个邻近子图”树形结构；向量可以属于多条路径，搜索沿指定路径前缀执行"><span class="img-wrapper"><img src="../figures/indexes/pyramid-overview.svg" alt="Pyramid：以路径字符串为键的“每节点一个邻近子图”树形结构；向量可以属于多条路径，搜索沿指定路径前缀执行"></span></label></p>
-<p>Pyramid 是 VSAG 的 <strong>层级路径分区</strong> 图索引。每条向量可以附带零个、一个或多个路径字符串
-（例如 <code>"a/d/f"</code>），Pyramid 会按这些路径树为每个节点构建一个子图；查询时提供一个或
-多个路径前缀，检索即被限定在相应的子树内。</p>
-<p>这种设计非常适合多租户部署、标签分区的物料库，或者任何“一个逻辑索引服务多个群体、
-群体之间不允许结果交叉”的场景。</p>
+                        <!-- vsag-doc
+tier: 2
+category: index
+status: specialized
+languages: cpp
+-->
+<h1 id="pyramid"><a class="header" href="#pyramid">Pyramid</a></h1>
+<p>Pyramid 是 VSAG 面向多租户与目录层级检索的路径分区近邻图索引。每条向量可绑定一条或多条以 <code>/</code> 分隔的路径字符串（例如 <code>"tenant_a/region_us/docs"</code>），Pyramid 沿路径树按前缀节点维护独立子图，而底层编码向量与外部 ID 仅存储一份。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>能力项</th><th>取值</th></tr>
+</thead>
+<tbody>
+<tr><td>工厂名称</td><td><code>"pyramid"</code></td></tr>
+<tr><td>层级 / 状态</td><td>Tier 2 — 专用索引（C++17+，通过 <code>Dataset::Paths</code> 传路径）</td></tr>
+<tr><td>支持的 <code>dtype</code></td><td><code>float32</code>、<code>float16</code>、<code>bfloat16</code></td></tr>
+<tr><td>支持的 <code>metric_type</code></td><td><code>l2</code>、<code>ip</code>、<code>cosine</code></td></tr>
+<tr><td>基础量化器</td><td><code>fp32</code>、<code>fp16</code>、<code>bf16</code>、<code>sq8</code>、<code>sq4</code>、<code>sq8_uniform</code>、<code>sq4_uniform</code>、<code>sq8_local</code>、<code>sq4_local</code>、<code>pq</code>、<code>pqfs</code>、<code>rabitq</code>、<code>saq</code>、<code>tq</code></td></tr>
+<tr><td>支持的操作</td><td><code>Build</code>、<code>Train</code>、<code>Add</code>、<code>Remove</code>（仅 <code>MARK_REMOVE</code>）、<code>UpdateExtraInfo</code>、<code>KnnSearch</code>、<code>RangeSearch</code>、<code>CalcDistanceById</code>、<code>Clone</code>、<code>ExportModel</code>、<code>SetImmutable</code></td></tr>
+<tr><td>持久化接口</td><td><code>SerializeStreaming</code> / <code>Index::Load</code>（开启 <code>pipnn_incremental_add: true</code> 时除外）与 <code>Serialize</code> / <code>Deserialize</code></td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="适用场景与选型边界"><a class="header" href="#适用场景与选型边界">适用场景与选型边界</a></h2>
 <ul>
-<li>源码：<code>src/algorithm/pyramid.{h,cpp}</code>、<code>src/algorithm/pyramid_zparameters.{h,cpp}</code></li>
-<li>示例（单层级）：<a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/107_index_pyramid.cpp"><code>examples/cpp/107_index_pyramid.cpp</code></a></li>
-<li>示例（多层级）：<a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/112_index_pyramid_multi_hierarchy.cpp"><code>examples/cpp/112_index_pyramid_multi_hierarchy.cpp</code></a></li>
+<li><strong>优先选择 Pyramid</strong>：多租户服务或层级标签物料库，查询始终严格限定在已知的 <code>/</code> 路径前缀（或多条前缀的并集）内，需要消除跨租户无效图跳转；详见<a href="../scenarios/multi_tenant_search.html">多租户与分区检索</a>。</li>
+<li><strong>改选 <a href="hgraph.html">HGraph</a></strong>：查询面向全库、使用多字段自由组合的布尔/数值<a href="../advanced/filtered_search.html">属性过滤</a>、需要 <code>dtype: "int8"</code>，或通过 Python（<code>pyvsag</code>）调用。</li>
+<li><strong>改选每租户独立 HGraph 实例</strong>：仅有少量大规模租户，且各租户需要独立加载、快照与生命周期隔离。</li>
 </ul>
-<h2 id="只读索引"><a class="header" href="#只读索引">只读索引</a></h2>
-<p><code>SetImmutable()</code> 拒绝后续写入并释放逐向量锁，同时保留反向 ID 映射，以支持高效的
-指定 ID 算分和数据读取。相比丢弃映射，这会多占用一些内存，但避免了线性扫描 ID。
-在反序列化之前或之后冻结索引均适用，序列化格式不变。</p>
-<h2 id="工作原理"><a class="header" href="#工作原理">工作原理</a></h2>
-<ol>
-<li><strong>路径树。</strong> 每条向量在 ID 之外还可以携带多条独立路径，分隔符为 <code>/</code>
-（例如 <code>"tenant_a/lang_en/topic_news"</code>）。Pyramid 会为构建期间出现过的每个路径前缀
-维护一个子索引。即使向量属于多条路径，向量数据和 ID 也只保存一次。</li>
-<li><strong>按层构建子图。</strong> 默认情况下每一层都会独立构建一张近邻图。可以用 <code>no_build_levels</code>
-跳过那些太小或太粗、不适合构图的层级——这些层级仍作为透传容器存在，但检索会退化为
-线性扫描。</li>
-<li><strong>图的构建。</strong> 每个子图与 HGraph 采用同一套机制：<code>nsw</code> 插入或 <code>odescent</code>，并通过
-<code>graph_iter_turn</code>、<code>neighbor_sample_rate</code>、<code>alpha</code> 控制构图剪枝。底层向量按
-<code>base_quantization_type</code> 存储；启用精排时另外保留一份高精度副本。</li>
-<li><strong>检索。</strong> 查询向量同样要附带路径。搜索会顺路径树向下走到最具体匹配查询路径的子图，
-然后在该子图内执行图检索（<code>ef_search</code>；中间层由 <code>subindex_ef_search</code> 控制）。</li>
-</ol>
-<h2 id="快速开始"><a class="header" href="#快速开始">快速开始</a></h2>
+<h2 id="快速示例"><a class="header" href="#快速示例">快速示例</a></h2>
+<p>C++ 通过 <code>Dataset::Paths</code>（<code>include/vsag/dataset.h</code>）为底库和查询数据集绑定 <code>/</code> 分隔路径。当所有查询都携带租户前缀时，设置 <code>"no_build_levels": [0]</code> 可跳过全局跨租户根图构建，节省构图耗时与图内存。</p>
+<h3 id="c"><a class="header" href="#c">C++</a></h3>
 <pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
-std::string params = R"({
-    "dtype": "float32",
-    "metric_type": "l2",
-    "dim": 128,
-    "index_param": {
-        "base_quantization_type": "sq8",
-        "max_degree": 32,
-        "alpha": 1.2,
-        "graph_type": "odescent",
-        "graph_iter_turn": 15,
-        "neighbor_sample_rate": 0.2,
-        "no_build_levels": [0, 1],
-        "use_reorder": true,
-        "build_thread_count": 16
-    }
-})";
-auto index = vsag::Factory::CreateIndex("pyramid", params).value();
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
 
-// 构建时为每条向量提供路径。
-auto base = vsag::Dataset::Make();
-base-&gt;NumElements(n)
-    -&gt;Dim(128)
-    -&gt;Ids(ids)
-    -&gt;Paths(paths)          // std::string* 长度为 n，例如 "a/d/f"
-    -&gt;Float32Vectors(data)
-    -&gt;Owner(false);
-index-&gt;Build(base);
-
-// 按路径前缀执行检索。
-std::string query_path = "a/d";
-auto query = vsag::Dataset::Make();
-query-&gt;NumElements(1)
-    -&gt;Dim(128)
-    -&gt;Float32Vectors(q)
-    -&gt;Paths(&amp;query_path)
-    -&gt;Owner(false);
-auto result = index-&gt;KnnSearch(
-    query, /*topk=*/10,
-    R"({"pyramid": {"ef_search": 100}})").value();
-</code></pre>
-<h2 id="支持的输入数据类型"><a class="header" href="#支持的输入数据类型">支持的输入数据类型</a></h2>
-<p>Pyramid 的 <code>Build</code>、<code>Add</code> 和检索支持 <code>dtype: "float16"</code>、<code>dtype: "bfloat16"</code> 输入，也保留原有的 <code>"float32"</code> 输入支持。输入 <code>dtype</code> 与存储量化器是两个独立选项：<code>dtype</code> 使用 <code>"float16"</code> / <code>"bfloat16"</code>，量化参数则使用 <code>"fp16"</code> / <code>"bf16"</code>。</p>
-<p>两种半精度输入都通过 <code>Dataset::Float16Vectors</code> 提供连续的 <code>uint16_t</code> 缓冲区。缓冲区应包含<strong>已经编码的 FP16 或 BF16 位模式</strong>，而不是将浮点数直接数值转换为整数的结果；<code>dtype</code> 决定这些位模式的解释方式。Build/Add 缓冲区包含 <code>NumElements() * Dim()</code> 个元素，查询缓冲区也必须使用与索引一致的输入格式。ID 和路径的设置与上面的示例相同，将 <code>Float32Vectors(data)</code> 和 <code>Float32Vectors(q)</code> 分别替换为 <code>Float16Vectors(half_data)</code> 和 <code>Float16Vectors(half_query)</code> 即可。使用 <code>Owner(false)</code> 时，调用期间须保持借用的缓冲区（包括 ID 和路径）有效。</p>
-<p>FP16/BF16 输入支持原来对 FP32 合法的同一组存储量化器配置，而非单独的受限列表：<code>fp32</code>、<code>fp16</code>、<code>bf16</code>、普通 <code>sq4</code>/<code>sq8</code>、<code>sq4_uniform</code>/<code>sq8_uniform</code>、<code>sq4_local</code>/<code>sq8_local</code>、<code>pq</code>、<code>pqfs</code>、<code>rabitq</code> 以及符合条件的 <code>tq</code> 链。此说明适用于基础存储和启用后的精排存储，并不意味着任意 base/precise 组合都合法；原有的 metric、维度、训练、图和 IO 限制仍然适用。TQ 链内仍禁止 local SQ4/SQ8。split RaBitQ 支持 3+5 bits（包括 MRLE），split TQ 链仅允许 <code>"mrle, rabitq"</code>。HGraph fused RaBitQ 仍仅支持 L2/IP，要求 flat 内存图并遵守原有 IO 限制，不支持 TQ。半精度输入不会放宽这些限制。</p>
-<p>以下是输入与存储格式匹配的最小配置：</p>
-<pre><code class="language-json">{
-    "dtype": "float16",
-    "metric_type": "l2",
-    "dim": 32,
-    "index_param": {
-        "graph_type": "nsw",
-        "base_quantization_type": "fp16",
-        "use_reorder": false
+int main() {
+    constexpr int64_t dim = 128;
+    constexpr int64_t num_vectors = 400;
+    std::vector&lt;int64_t&gt; ids(num_vectors);
+    std::vector&lt;float&gt; vectors(num_vectors * dim, 0.1F);
+    std::vector&lt;std::string&gt; paths(num_vectors);
+    for (int64_t i = 0; i &lt; num_vectors; ++i) {
+        ids[i] = i;
+        paths[i] = (i % 2 == 0) ? "tenant_a/docs" : "tenant_b/tickets";
     }
+
+    const std::string build_params = R"({
+        "dtype": "float32",
+        "metric_type": "l2",
+        "dim": 128,
+        "index_param": {
+            "base_quantization_type": "sq8",
+            "use_reorder": true,
+            "precise_quantization_type": "fp16",
+            "graph_type": "nsw",
+            "max_degree": 32,
+            "ef_construction": 200,
+            "no_build_levels": [0],
+            "index_min_size": 32,
+            "build_thread_count": 4
+        }
+    })";
+    auto index_res = vsag::Factory::CreateIndex("pyramid", build_params);
+    if (!index_res.has_value()) {
+        std::cerr &lt;&lt; index_res.error().message &lt;&lt; "\n";
+        return 1;
+    }
+    auto index = index_res.value();
+
+    auto base = vsag::Dataset::Make();
+    base-&gt;NumElements(num_vectors)
+        -&gt;Dim(dim)
+        -&gt;Ids(ids.data())
+        -&gt;Paths(paths.data())
+        -&gt;Float32Vectors(vectors.data())
+        -&gt;Owner(false);
+    if (auto res = index-&gt;Build(base); !res.has_value()) {
+        std::cerr &lt;&lt; res.error().message &lt;&lt; "\n";
+        return 1;
+    }
+
+    std::string query_path = "tenant_a";
+    auto query = vsag::Dataset::Make();
+    query-&gt;NumElements(1)
+        -&gt;Dim(dim)
+        -&gt;Float32Vectors(vectors.data())
+        -&gt;Paths(&amp;query_path)
+        -&gt;Owner(false);
+    auto result = index-&gt;KnnSearch(
+        query, /*topk=*/5, R"({"pyramid": {"ef_search": 100, "subindex_ef_search": 50}})").value();
+    std::cout &lt;&lt; "top-1 id=" &lt;&lt; result-&gt;GetIds()[0]
+              &lt;&lt; " dist=" &lt;&lt; result-&gt;GetDistances()[0] &lt;&lt; "\n";
+    return 0;
 }
 </code></pre>
-<p>若使用 BF16 输入和 BF16 存储，将 <code>dtype</code> 改为 <code>"bfloat16"</code>，<code>base_quantization_type</code> 改为 <code>"bf16"</code>。也支持跨格式存储转换，例如 FP16 输入配 BF16 存储、BF16 输入配 FP32 存储；这不会改变后续查询所需的输入格式。<code>metric_type: "cosine"</code> 会在编码前归一化向量，因此即使输入和存储格式匹配，cosine 也不保证逐字节保留输入。</p>
-<p>对于 L2/IP，FP16 输入配 FP16 存储、BF16 输入配 BF16 存储会逐位保留输入编码。跨格式存储及其他量化器按需经过 FP32 转换，不提供相同的半精度位模式保留保证。</p>
-<p>在半精度输入索引上调用 <code>CalcDistanceById</code> 和 <code>CalcDistancesById</code> 时，请使用 <code>DatasetPtr</code> 重载，并提供与索引 dtype 一致的原生半精度查询缓冲区。原始 <code>const float*</code> 重载仅接受 float32 索引，对半精度输入索引会明确报错。</p>
-<p>FP16 或 BF16 的单向量存储码占 <code>2 * dim</code> 字节，FP32 则占 <code>4 * dim</code> 字节。这指的是<strong>向量编码大小，而非整个索引内存</strong>：图、ID、路径、分配开销以及可选的精排/原始向量副本还会占用空间。仅使用半精度输入并不会自动选择半精度存储，也不代表总内存减半。</p>
-<p>半精度输入可使用 <code>graph_type: "nsw"</code>、<code>"odescent"</code> 和 <code>"pipnn"</code>。以上说明仅针对 Pyramid，不代表 VSAG 的所有索引都支持这些输入类型。</p>
+<h3 id="可运行示例"><a class="header" href="#可运行示例">可运行示例</a></h3>
+<ul>
+<li>单层级与多命名层级路径检索：<code>examples/cpp/107_index_pyramid.cpp</code> 与 <code>examples/cpp/112_index_pyramid_multi_hierarchy.cpp</code>。</li>
+<li>单文件流式持久化（<code>SerializeStreaming</code> / <code>Index::Load</code>）与检索调优：<code>examples/cpp/403_persistent_streaming_load.cpp</code> 与 <code>examples/cpp/328_feature_autotune_existing_pyramid.cpp</code>。</li>
+<li>实验性 3+5 融合 RaBitQ 拆分与内存/磁盘补码加载：<code>examples/cpp/115_index_pyramid_fused_split.cpp</code>。</li>
+</ul>
 <h2 id="构建参数"><a class="header" href="#构建参数">构建参数</a></h2>
-<p>构建参数放在 <code>index_param</code> 下。</p>
+<p>Pyramid 的所有构建参数均位于必填的 <code>index_param</code> 对象内（缺少 <code>index_param</code> 时 <code>CreateIndex("pyramid", ...)</code> 会直接报错）；顶层放置公共字段（<code>dtype</code>、<code>metric_type</code>、<code>dim</code> 及可选的 <code>extra_info_size</code>）。实验性 Tier 3 构建参数（<code>pipnn_*</code>、<code>adaptive_pruning*</code>、<code>rabitq_fused_*</code>、<code>fast_encode_rabitq*</code> 及 MRLE 拆分）见下文 <a href="#实验性与高阶参数tier-3">实验性与高阶参数（Tier 3）</a>。</p>
+<h3 id="层级树与图拓扑参数"><a class="header" href="#层级树与图拓扑参数">层级树与图拓扑参数</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>base_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>底层量化类型（<code>fp32</code>、<code>fp16</code>、<code>bf16</code>、<code>sq8</code>、<code>sq4</code>、<code>sq8_local</code>、<code>sq4_local</code>、<code>sq8_uniform</code>、<code>sq4_uniform</code>、<code>pq</code>、<code>pqfs</code>、<code>rabitq</code>、<code>saq</code>、<code>tq</code>）。各量化器细节见<a href="../quantization/">量化章节</a>。</td></tr>
-<tr><td><code>tq_chain</code></td><td>string</td><td>—</td><td><code>base_quantization_type</code> 为 <code>tq</code> 时使用的变换链，例如 <code>"mrle, rabitq"</code>。</td></tr>
-<tr><td><code>mrle_dim</code></td><td>int</td><td><code>0</code></td><td>MRLE 保留的前缀维度；<code>0</code> 表示保持输入维度。</td></tr>
-<tr><td><code>max_degree</code></td><td>int</td><td><code>64</code></td><td>子图内节点的最大出度</td></tr>
-<tr><td><code>graph_type</code></td><td>string</td><td><code>"nsw"</code></td><td><code>nsw</code>、<code>odescent</code> 或 <code>pipnn</code>。选择 <code>pipnn</code> 时，PiPNN 构建根节点底图和路径子图，默认由 ODescent 构建 <code>multi_layer</code> 根节点的导航层。启用 <code>pipnn_incremental_add</code> 时，由 PiPNN 构建和维护这些导航层。</td></tr>
-<tr><td><code>graph_storage_type</code></td><td>string</td><td><code>"flat"</code></td><td><code>multi_layer</code> 根节点的底图存储：<code>flat</code> 偏向构建和检索速度，<code>compressed</code> 减少图内存。压缩存储要求 <code>max_degree &lt;= 255</code>。单层根图、路由图和子图仍使用 Sparse。</td></tr>
-<tr><td><code>ef_construction</code></td><td>int</td><td><code>400</code></td><td><code>nsw</code> 构图时的候选集大小</td></tr>
-<tr><td><code>alpha</code></td><td>float</td><td><code>1.2</code></td><td>构图剪枝系数；PiPNN 要求有限且不小于 <code>1.0</code></td></tr>
-<tr><td><code>adaptive_pruning</code></td><td>boolean</td><td><code>false</code></td><td>可选的 NSW 底图正向/反向 L2 选择器；见<a href="#实验性-nsw-自适应剪枝">配置与范围</a>。</td></tr>
-<tr><td><code>graph_iter_turn</code></td><td>int</td><td>—</td><td>ODescent 迭代轮数（<code>graph_type: "odescent"</code> 时生效）</td></tr>
-<tr><td><code>neighbor_sample_rate</code></td><td>float</td><td>—</td><td>ODescent 的邻居采样比率</td></tr>
-<tr><td><code>pipnn_incremental_add</code></td><td>bool</td><td><code>false</code></td><td>保存 PiPNN 分区及叶内状态，支持稠密 FP32 输入的增量 Add。</td></tr>
-<tr><td><code>pipnn_add_use_codes</code></td><td>bool</td><td><code>false</code></td><td>增量 PiPNN 使用已存储的编码估算路由、叶内近邻和剪枝距离。需开启 <code>pipnn_incremental_add</code>。</td></tr>
-<tr><td><code>pipnn_max_leaf_size</code></td><td>int</td><td><code>1024</code></td><td>PiPNN 分区叶子的最大点数</td></tr>
-<tr><td><code>pipnn_min_leaf_size</code></td><td>int</td><td><code>64</code></td><td>PiPNN 合并过小叶子时的目标规模</td></tr>
-<tr><td><code>pipnn_leader_sample_rate</code></td><td>float</td><td><code>0.005</code></td><td>分区 leader 的采样比率；每个分区使用 <code>2</code> 到 <code>1000</code> 个 leader，且不超过分区点数</td></tr>
-<tr><td><code>pipnn_fanout</code></td><td>int[]</td><td><code>[10, 2]</code></td><td>PiPNN 连续分区层级中一个点加入的最近 leader 分区数</td></tr>
-<tr><td><code>pipnn_leaf_neighbor_count</code></td><td>int</td><td><code>5</code></td><td>每个点在每个叶子中贡献的最近候选数，是 PiPNN 主要的质量/构建工作量旋钮；过小叶子至少使用 <code>4</code></td></tr>
-<tr><td><code>pipnn_hash_plane_count</code></td><td>int</td><td><code>12</code></td><td>方向 hash 位数，范围 <code>[1, 15]</code>；<code>max_degree</code> 不能超过 <code>2</code> 的该次幂</td></tr>
-<tr><td><code>pipnn_reservoir_size</code></td><td>int</td><td><code>64</code></td><td>最终剪枝前每个点保留的候选槽数；实际容量至少为 <code>max_degree</code></td></tr>
-<tr><td><code>pipnn_adaptive_pruning</code></td><td>bool</td><td><code>false</code></td><td>在 L2 批量构图时使用与 HGraph 共享的 PiPNN 动态 alpha 选择器</td></tr>
-<tr><td><code>pipnn_adaptive_pruning_adjust_step</code></td><td>float</td><td><code>0.06</code></td><td>PiPNN 选择器的 alpha 调整步长</td></tr>
-<tr><td><code>pipnn_build_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>CPU PiPNN 初始 <code>Build</code> 默认使用无损路径。<code>"sq8_local"</code> 按向量做非对称 8-bit 量化。<code>"rabitq"</code> 复用 RaBitQ 8 位标量码构图，最后拆分为过滤码和补码。开启 <code>rabitq_fused_datacell=true</code> 时使用簇内残差码，并校正跨簇 L2 和 IP 距离。可设 <code>rabitq_fused_train_type="e_means"</code> 训练质心。要求 <code>fast_encode_rabitq=true</code>，不支持 PCA 降维、TQ 或存储槽去重。两种量化构图均要求 <code>dim &lt;= 65535</code>，且不能开启 <code>pipnn_incremental_add</code>。</td></tr>
-<tr><td><code>no_build_levels</code></td><td>int[]</td><td><code>[]</code></td><td>跳过构图的层级（从根节点开始的 0-based 下标）</td></tr>
-<tr><td><code>use_reorder</code></td><td>bool</td><td><code>false</code></td><td>是否保留高精度副本用于精排</td></tr>
-<tr><td><code>precise_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>精排使用的量化类型。与 <code>rabitq_bits_per_dim_precise</code> 配合设为 <code>"rabitq"</code> 时，可启用从 base storage 重排的 RaBitQ x+y split。</td></tr>
-<tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td><code>1</code></td><td>RaBitQ 底库存储码的每维位数。在 x+y split 模式下表示 <code>x</code>，即图遍历使用的 filter bits；范围为 <code>[1, 8]</code>。</td></tr>
-<tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>未设置</td><td>RaBitQ split 的 <code>y</code> bits。和 <code>base_quantization_type: "rabitq"</code>、<code>precise_quantization_type: "rabitq"</code> 一起设置时，Pyramid 使用 split storage；<code>rabitq_bits_per_dim_base</code> 仍表示 <code>x</code>，且 <code>x + y &lt;= 8</code>。</td></tr>
-<tr><td><code>rabitq_fused_datacell</code></td><td>bool</td><td><code>false</code></td><td>将根图的 <code>max_degree</code> 个邻居槽、label、cluster ID 和 RaBitQ 短码放入同一条记录。需要 L2 或 IP、内存短码、RaBitQ split 和精排。</td></tr>
-<tr><td><code>rabitq_fused_train_type</code></td><td>string</td><td><code>"kmeans"</code></td><td>默认以 K-means++ 初始化并训练 16 个 RaBitQ 簇中心。设为 <code>"e_means"</code> 时使用 E-means，在训练样本上运行三轮。此选项仅作用于新训练的 fused 模型。</td></tr>
-<tr><td><code>rabitq_fused_layout</code></td><td>string</td><td>启用时为 <code>"external_supplement"</code></td><td>每个内部 ID 对应一份独立的 supplement 记录，可放内存或磁盘。全库根图 KNN 复用 fused 扫描和下界精排。路径子图保留自己的邻接表并共享向量码。多命名层级按名称字典序选择第一个根图保存融合记录。</td></tr>
-<tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td>对 RaBitQ 底层或精排存储使用多 bit 快速编码器；设为 <code>false</code> 使用精确编码器</td></tr>
-<tr><td><code>fast_encode_rabitq_rounds</code></td><td>int</td><td><code>6</code></td><td>RaBitQ 快速编码的微调轮数，范围 <code>[1, 32]</code></td></tr>
-<tr><td><code>saq_avg_bits</code></td><td>float</td><td><code>4.0</code></td><td>SAQ 每维平均记录位预算，范围 <code>[1, 8]</code></td></tr>
-<tr><td><code>saq_segment_count</code></td><td>int</td><td><code>0</code></td><td>SAQ 分段数；<code>0</code> 表示动态选择边界</td></tr>
-<tr><td><code>saq_random_rotation</code></td><td>bool</td><td><code>true</code></td><td>在每个 SAQ 分段内使用独立正交旋转</td></tr>
-<tr><td><code>base_io_type</code> / <code>precise_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>底层与精排存储后端；以 liburing 构建时可用 <code>uring_io</code></td></tr>
-<tr><td><code>base_file_path</code> / <code>precise_file_path</code></td><td>string</td><td>—</td><td><code>buffer_io</code>、<code>async_io</code>、<code>uring_io</code>、<code>mmap_io</code> 等磁盘存储必须设置</td></tr>
-<tr><td><code>store_raw_vector</code></td><td>bool</td><td><code>false</code></td><td>保留 FP32 原始向量，用于 <code>GetRawVectorByIds</code> 和精确的按 ID 距离计算</td></tr>
-<tr><td><code>store_paths</code></td><td>bool</td><td><code>false</code></td><td>顶层开关；保留传给 <code>Build</code> 和 <code>Add</code> 的原始路径，使 <code>GetDataByIdsWithFlag</code> 在选择 <code>DATA_FLAG_PATH</code> 时可以返回它们。该开关对所有已配置的 hierarchy 生效，不支持按 hierarchy 覆盖</td></tr>
-<tr><td><code>index_min_size</code></td><td>int</td><td><code>0</code></td><td>子索引的最小规模；小于该值的分区会退化为线性扫描</td></tr>
-<tr><td><code>root_graph_type</code></td><td>string</td><td><code>"single_layer"</code></td><td>根图结构：<code>single_layer</code> 保留原有稀疏底图；<code>multi_layer</code> 使用预分配的 Flat 或 Compressed 底图、类似 HGraph 的稀疏路由层以及联合构图流程。<code>multi_layer</code> 支持 <code>graph_type: "nsw"</code> 和 <code>"pipnn"</code>。<code>no_build_levels</code> 禁用第 0 层时不要显式指定此选项。</td></tr>
-<tr><td><code>support_duplicate</code></td><td>bool</td><td><code>false</code></td><td>根据构建编码的 <code>CompareVectors</code> 语义对编码等价、外部标签不同的向量分组；外部标签仍须唯一。</td></tr>
-<tr><td><code>build_thread_count</code></td><td>int</td><td><code>1</code></td><td>构建阶段并发线程数</td></tr>
-<tr><td><code>rabitq_error_rate</code></td><td>float</td><td><code>1.9</code></td><td>RaBitQ lower-bound 误差倍率，同时作用于 base 和 precise 量化器的编码阶段。必须有限且为正。</td></tr>
-<tr><td><code>rabitq_bits_per_dim_query</code></td><td>uint</td><td><code>32</code></td><td>查询端 bit 精度，取值必须为 <code>4</code> 或 <code>32</code>。使用 split storage 时必须为 <code>32</code>。</td></tr>
-<tr><td><code>rabitq_pca_dim</code></td><td>uint</td><td><code>0</code></td><td>RaBitQ 编码前可选的 PCA 降维维度；<code>0</code> 表示不降维。</td></tr>
-<tr><td><code>rabitq_use_fht</code></td><td>bool</td><td><code>false</code></td><td>RaBitQ 编码中使用 FHT 替代随机旋转。</td></tr>
-<tr><td><code>base_pq_dim</code></td><td>int</td><td><code>1</code></td><td>Product Quantizer（PQ）子空间维度。仅在 <code>base_quantization_type</code> 为 <code>pq</code> 或 <code>pqfs</code> 时生效。</td></tr>
-<tr><td><code>base_supplement_io_type</code></td><td>string</td><td>—</td><td>RaBitQ split 补充 plane 的独立 IO 后端。支持的值：<code>block_memory_io</code>、<code>async_io</code>、<code>buffer_io</code>。不传该键时补充 plane 共享 <code>base_io_type</code>。后端同构（base 与 supplement 使用同一 IO 类型）始终支持。混合后端仅支持 <code>base_io_type</code> = <code>block_memory_io</code> 搭配 <code>base_supplement_io_type</code> = <code>async_io</code>（无 libaio 时回退为 <code>buffer_io</code>）。无论 base 使用何种后端，split 补充 plane 均不支持 <code>uring_io</code>。仅在 RaBitQ split 模式下生效。</td></tr>
-<tr><td><code>base_supplement_file_path</code></td><td>string</td><td>—</td><td>RaBitQ 补充 IO 后端的文件路径；<code>base_supplement_io_type</code> 为磁盘后端时必须设置。</td></tr>
-<tr><td><code>build_block_size</code></td><td>int</td><td><code>10000</code></td><td>ODescent 每个构建分块的点数。PiPNN 单线程构建根导航层时，非正值表示整层作为一个分块。多线程构建导航层时，按该层点数和线程数分块。</td></tr>
-<tr><td><code>min_in_degree</code></td><td>int</td><td><code>1</code></td><td>ODescent 节点的最小入度；仅在 <code>graph_type: "odescent"</code> 时生效。</td></tr>
-<tr><td><code>extra_info</code></td><td>object</td><td><code>{"io_params": {...block_memory_io...}}</code></td><td>每个底图节点附加信息块的 IO 配置。在公共参数中设置 <code>extra_info_size</code> 时使用。</td></tr>
-<tr><td><code>persist_source_id</code></td><td>bool</td><td><code>false</code></td><td>持久化 SourceID 表，使构建缓存在跨构建时可以匹配源标识。在对缓存在后续构建中将重用的索引进行序列化前设为 <code>true</code>。</td></tr>
-<tr><td><code>adaptive_pruning_adjust_step</code></td><td>float</td><td><code>0.06</code></td><td>实验性 NSW 自适应剪枝选择器的 alpha 调整步长。需开启 <code>adaptive_pruning</code>。</td></tr>
-<tr><td><code>adaptive_pruning_apply_to_reverse</code></td><td>bool</td><td><code>false</code></td><td>在 NSW 构图时将自适应剪枝策略应用于反向边。实验性。</td></tr>
-<tr><td><code>adaptive_pruning_apply_to_upper</code></td><td>bool</td><td><code>false</code></td><td>将自适应剪枝策略应用于上层路由。实验性，目前尚未支持，设置后会导致构建失败。</td></tr>
-<tr><td><code>hierarchies</code></td><td>array</td><td><code>[]</code></td><td>命名层级定义。每个元素可以是字符串（继承全部顶层参数）或对象（含 <code>name</code> 及可选覆盖参数：<code>max_degree</code>、<code>ef_construction</code>、<code>alpha</code>、<code>no_build_levels</code>、<code>index_min_size</code>、<code>root_graph_type</code>）。设置后激活多层级模式，每个层级维护独立的路径树。</td></tr>
+<tr><td><code>hierarchies</code></td><td>array</td><td><code>[]</code></td><td>命名层级列表（字符串 <code>"site"</code> 或对象 <code>{"name": "category", ...}</code>，可覆盖 <code>max_degree</code>、<code>ef_construction</code>、<code>alpha</code>、<code>no_build_levels</code>、<code>index_min_size</code>、<code>root_graph_type</code>）。</td></tr>
+<tr><td><code>no_build_levels</code></td><td>int[]</td><td><code>[]</code></td><td>跳过构图的 0-based 层级下标（<code>0</code> 为根节点）；命中跳过中间层的查询会自动扇出至已构图的后代节点。</td></tr>
+<tr><td><code>index_min_size</code></td><td>int</td><td><code>0</code></td><td>触发构建子图的最小分区向量数；不足该规模的节点保持扁平扫描，<code>Add</code> 增长达标后自动晋升构图。</td></tr>
+<tr><td><code>root_graph_type</code></td><td>string</td><td><code>"single_layer"</code></td><td>根图布局：<code>"single_layer"</code>（稀疏底图）或 <code>"multi_layer"</code>（平坦/压缩底图加路由层，仅限 <code>nsw</code>/<code>pipnn</code>；<code>no_build_levels</code> 含 <code>0</code> 时勿显式指定）。</td></tr>
+<tr><td><code>graph_type</code></td><td>string</td><td><code>"nsw"</code></td><td>子图构建算法：<code>"nsw"</code>（逐点插入）、<code>"odescent"</code>（批量细化）或实验性 <code>"pipnn"</code>。</td></tr>
+<tr><td><code>graph_storage_type</code></td><td>string</td><td><code>"flat"</code></td><td><code>"multi_layer"</code> 根节点的底图布局：<code>"flat"</code> 或 <code>"compressed"</code>（要求 <code>max_degree &lt;= 255</code>）；单层根图与子图固定为稀疏图。</td></tr>
+<tr><td><code>max_degree</code></td><td>int</td><td><code>64</code></td><td>各子图节点最大出度（<code>&gt; 0</code>，<code>"multi_layer"</code> 要求 <code>&gt; 1</code>）。</td></tr>
+<tr><td><code>ef_construction</code></td><td>int</td><td><code>400</code></td><td><code>"nsw"</code> 构图时的候选搜索队列宽度（<code>&gt; 0</code>）。</td></tr>
+<tr><td><code>alpha</code></td><td>float</td><td><code>1.2</code></td><td>相对近邻剪枝系数（<code>&gt; 0</code>；PiPNN 要求 <code>&gt;= 1.0</code>）。</td></tr>
+<tr><td><code>build_thread_count</code></td><td>int</td><td><code>1</code></td><td>并行构建线程数（<code>&gt; 1</code> 时还会挂载内部线程池，使检索侧 <code>parallelism</code> 生效）。</td></tr>
+<tr><td><code>graph_iter_turn</code></td><td>int</td><td><code>30</code></td><td>仅 <code>odescent</code>：图邻接迭代细化轮数。</td></tr>
+<tr><td><code>neighbor_sample_rate</code></td><td>float</td><td><code>0.2</code></td><td>仅 <code>odescent</code>：每轮细化的邻居采样比例。</td></tr>
+<tr><td><code>min_in_degree</code></td><td>int</td><td><code>1</code></td><td>仅 <code>odescent</code>：构图细化保障的最小入度。</td></tr>
+<tr><td><code>build_block_size</code></td><td>int</td><td><code>10000</code></td><td><code>odescent</code> 单个构建分块处理的点数（也用于 <code>pipnn</code> 多层根路由图分块）。</td></tr>
 </tbody>
 </table>
 </div>
-<p>PiPNN 支持 <code>dtype: "float32"</code>、<code>"float16"</code> 或 <code>"bfloat16"</code>，以及
-<code>metric_type: "l2"</code>、<code>"ip"</code> 或 <code>"cosine"</code> 的 Pyramid 稠密向量构建；不支持稀疏向量或 <code>int8</code> 输入。
-对于 FP16/BF16 输入，PiPNN 以原生半精度格式借用完整输入行，不生成完整输入的 FP32 副本；
-仅将有界的局部分区/叶子操作数转换为 FP32 供 BLAS 矩阵运算使用，并以 FP32 累加。
-这不是原生半精度矩阵后端。最终向量存储量化与输入 dtype 独立配置，仍须遵守上文列出的量化器支持范围。
-量化器训练与 PiPNN 构图是独立阶段：训练仍可能将完整的选定训练样本物化为 FP32 缓冲区（选中全部行时可能覆盖整个数据集）。因此，借用半精度输入不保证整个 Build 都没有完整训练样本的 FP32 缓冲区。这些半精度输入路径仍在验证中，不作性能或无回归声明。
-它批量构建每棵 hierarchy 中所有实际构建的图；设置
-<code>root_graph_type: "multi_layer"</code> 时，也包括所有 root routing 层。搜索、增量 <code>Add</code>、删除、
-重复处理、精排和序列化保持标准 Pyramid 行为；<code>no_build_levels</code> 中列出的层级仍会跳过构图。
-<code>pipnn_*</code> 参数在整个 Pyramid 索引中共享；hierarchy 对象仍可分别覆盖
-<code>max_degree</code> 和 <code>alpha</code>，PiPNN 构建该 hierarchy 时会使用这些覆盖值。
-<code>ef_construction</code> 不调节 PiPNN。</p>
-<h3 id="pipnn-增量-add"><a class="header" href="#pipnn-增量-add">PiPNN 增量 Add</a></h3>
-<p>在首次 Build 前设置 <code>graph_type: "pipnn"</code> 和 <code>pipnn_incremental_add: true</code>，默认仍使用普通 Add。默认距离模式接收稠密 FP32，分区路由、投影、叶内近邻、哈希筛选和图剪枝均读取原始行。Add 复用首次 Build 训练的查询量化器。SQ8 和普通 RaBitQ 使用底层码。RaBitQ split 同时指定基础位宽、补充位宽和 RaBitQ 精排。3-bit RaBitQ 配独立 SQ8 精排时，设置 <code>rabitq_bits_per_dim_base: 3</code>、<code>use_reorder: true</code>、<code>precise_quantization_type: "sq8"</code>，省略 <code>rabitq_bits_per_dim_precise</code>。</p>
-<p>在 Build 前或加载已有的精确增量快照（Pyramid v2）时设置 <code>pipnn_add_use_codes: true</code>。切换后保留原图，释放 PiPNN 为历史点保存的 FP32 行，后续 Add 使用量化码估距。转换后的快照需使用编码模式重载。首次 Build 使用输入 FP32，并保存叶内 top-k 和哈希投影。Add 的新距离计算（含叶分裂和 RobustPrune）使用已存储的编码，split RaBitQ 同时使用两段码。3-bit RaBitQ 加独立 SQ8 精排时，增量构图使用 SQ8 码。设置 <code>store_raw_vector: false</code> 可同时省去独立的原始向量存储。普通 RaBitQ 无精排时，开启 <code>store_raw_vector: true</code>可让 PiPNN 复用这份 FP32 存储计算距离，无需再保存一份历史原始向量。普通 RaBitQ 缺少对称距离源时不支持此模式。Pyramid 按全局 ID 保存投影，重载后平铺节点升级时也能取回旧点投影。</p>
-<p>默认距离模式下，Pyramid 以全局内部 ID 共享 FP32 行，平铺节点中的旧点也会保留原值。路径节点升级及根路由层可在重载后读取同一份数据。已有能精确还原原行的 FP32 存储时直接复用，否则额外保存每点 4 × 维度字节，100 万条 960 维向量合计 3.84 GB，另计查询码和图状态。文件流和 BinarySet 快照只保存一份共享行。增量模式不支持分块 streaming 写出。已有的普通快照（含分块格式）缺少增量状态时，加载后仍使用普通 Add。Pyramid 增量模式暂不支持重复向量跟踪。</p>
-<h3 id="pipnn-动态-alpha-剪枝"><a class="header" href="#pipnn-动态-alpha-剪枝">PiPNN 动态 alpha 剪枝</a></h3>
-<p>在 <code>index_param</code> 下设置以下字段，即可启用 HGraph PiPNN 使用的最终候选池剪枝策略：</p>
+<h3 id="存储量化与生命周期参数"><a class="header" href="#存储量化与生命周期参数">存储、量化与生命周期参数</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>base_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>遍历基础量化器（<code>fp32</code>、<code>fp16</code>、<code>bf16</code>、<code>sq8</code>、<code>sq4</code>、<code>sq8_uniform</code>、<code>sq4_uniform</code>、<code>sq8_local</code>、<code>sq4_local</code>、<code>pq</code>、<code>pqfs</code>、<code>rabitq</code>、<code>saq</code>、<code>tq</code>）；详见<a href="../quantization/">量化章节</a>。</td></tr>
+<tr><td><code>use_reorder</code></td><td>bool</td><td><code>false</code></td><td>保留高精度编码副本，在返回最终 top-<code>k</code> 前对粗排候选集重新打分。</td></tr>
+<tr><td><code>precise_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td><code>use_reorder: true</code> 时的精排量化器（配合 <code>rabitq_bits_per_dim_precise</code> 设为 <code>"rabitq"</code> 可启用 <a href="../quantization/rabitq_split.html">RaBitQ x+y 拆分</a>）。</td></tr>
+<tr><td><code>base_io_type</code>, <code>precise_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>基础码与精排码 IO 后端：<code>block_memory_io</code>、<code>memory_io</code>、<code>buffer_io</code>、<code>async_io</code>、<code>uring_io</code> 或 <code>mmap_io</code>。</td></tr>
+<tr><td><code>base_file_path</code>, <code>precise_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>对应 <code>*_io_type</code> 使用磁盘后端时的文件路径。</td></tr>
+<tr><td><code>base_supplement_io_type</code></td><td>string</td><td>未设置</td><td>RaBitQ <code>x+y</code> 拆分补充码 IO 后端（<code>block_memory_io</code>、<code>async_io</code> 或 <code>buffer_io</code>；默认同 <code>base_io_type</code>，不支持 <code>uring_io</code>）。</td></tr>
+<tr><td><code>base_supplement_file_path</code></td><td>string</td><td>自动派生</td><td><code>base_supplement_io_type</code> 为磁盘后端时的补充码文件路径。</td></tr>
+<tr><td><code>base_pq_dim</code></td><td>int</td><td><code>1</code></td><td><code>pq</code> 或 <code>pqfs</code> 的子空间数量；必须整除 <code>dim</code>。</td></tr>
+<tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td><code>1</code></td><td>RaBitQ 每维基础位宽（<code>[1, 8]</code>），或 RaBitQ <code>x+y</code> 拆分中的过滤位宽 <code>x</code>。</td></tr>
+<tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>未设置</td><td>RaBitQ <code>x+y</code> 拆分的补充位宽 <code>y</code>（要求 <code>x + y &lt;= 8</code>、<code>use_reorder: true</code> 且精排为 <code>"rabitq"</code>）。</td></tr>
+<tr><td><code>rabitq_bits_per_dim_query</code></td><td>uint32</td><td><code>32</code></td><td>RaBitQ 查询侧每维量化位宽（<code>4</code> 或 <code>32</code>；拆分存储要求 <code>32</code>）。</td></tr>
+<tr><td><code>rabitq_pca_dim</code></td><td>uint32</td><td><code>0</code></td><td>RaBitQ 编码前的可选 PCA 降维维度（<code>0</code> 关闭 PCA；fused 拆分不支持）。</td></tr>
+<tr><td><code>rabitq_use_fht</code></td><td>bool</td><td><code>false</code></td><td>在 RaBitQ 编码中使用快速 Hadamard 变换（FHT）替代随机正交旋转。</td></tr>
+<tr><td><code>rabitq_error_rate</code></td><td>float</td><td><code>1.9</code></td><td>RaBitQ 基础码与精排码编码写入的正数距离下界误差倍率。</td></tr>
+<tr><td><code>saq_avg_bits</code></td><td>float</td><td><code>4.0</code></td><td><code>saq</code> 每维平均位预算，范围 <code>[1.0, 8.0]</code>。</td></tr>
+<tr><td><code>saq_segment_count</code></td><td>int</td><td><code>0</code></td><td><code>saq</code> 分段数（<code>0</code> 表示动态划分分段边界）。</td></tr>
+<tr><td><code>saq_random_rotation</code></td><td>bool</td><td><code>true</code></td><td>在每个 <code>saq</code> 分段内应用独立正交随机旋转。</td></tr>
+<tr><td><code>tq_chain</code></td><td>string</td><td>未设置</td><td>变换量化链（例如 <code>"mrle, rabitq"</code>）；仅当 <code>base_quantization_type: "tq"</code> 时有效。</td></tr>
+<tr><td><code>mrle_dim</code></td><td>int</td><td><code>0</code></td><td><code>tq_chain</code> 中 MRLE 保留的前缀维度（范围 <code>[0, dim]</code>；<code>0</code> 表示保持 <code>dim</code>）。</td></tr>
+<tr><td><code>store_raw_vector</code></td><td>bool</td><td><code>false</code></td><td>保留 <code>fp32</code> 原始向量副本，供 <code>GetRawVectorByIds</code> 与精确按 ID 距离计算使用。</td></tr>
+<tr><td><code>store_paths</code></td><td>bool</td><td><code>false</code></td><td>全局开关：持久化所有层级的原始输入路径，供 <code>GetDataByIdsWithFlag(..., DATA_FLAG_PATH)</code> 按 ID 取回。</td></tr>
+<tr><td><code>support_duplicate</code></td><td>bool</td><td><code>false</code></td><td>将编码等价的重复向量合并至同一子图代表节点并保留各自独立的外部 ID（与 <a href="hgraph.html">HGraph</a> 语义一致）。</td></tr>
+<tr><td><code>persist_source_id</code></td><td>bool</td><td><code>false</code></td><td>在 <code>Serialize</code> 快照中持久化 <code>Dataset::SourceID</code> 映射表，供<a href="../scenarios/index_lifecycle.html#构建缓存">构建缓存</a>跨构建预热复用。</td></tr>
+<tr><td><code>extra_info</code></td><td>object</td><td><code>block_memory_io</code></td><td>顶层设置 <code>extra_info_size &gt; 0</code> 时附加字节块的 IO 配置（<code>{"io_params": {"type": "..."}}</code>）。</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="输入类型多路径归属与重复向量分组"><a class="header" href="#输入类型多路径归属与重复向量分组">输入类型、多路径归属与重复向量分组</a></h3>
+<ul>
+<li><strong>半精度输入（<code>dtype: "float16"</code> / <code>"bfloat16"</code>）</strong>：在 <code>Build</code>、<code>Add</code>、检索与 <code>CalcDistanceById(DatasetPtr, ...)</code> 中统一通过 <code>Dataset::Float16Vectors</code> 传入已编码的 16 位 <code>uint16_t</code> 位模式缓冲区（<code>const float*</code> 距离重载仅接受 <code>float32</code> 索引）。输入 <code>dtype</code> 与内部量化存储类型（<code>"fp16"</code> / <code>"bf16"</code>）相互独立。</li>
+<li><strong>多命名层级与单向量多路径</strong>：通过 <code>Dataset::Paths(name, const std::string*)</code> 绑定命名层级单路径，或通过 <code>Dataset::Paths(name, std::vector&lt;std::vector&lt;std::string&gt;&gt;)</code> 为同一条向量分配多条路径（默认匿名层级传 <code>""</code>；内层 <code>{""}</code> 挂到根节点，空内层 <code>{}</code> 非法）。开启 <code>store_paths: true</code> 后，对 <code>GetDataByIdsWithFlag(..., DATA_FLAG_ID | DATA_FLAG_PATH)</code> 返回的 <code>Dataset</code> 调用结构化 <code>data-&gt;GetPaths(name, out_nested_vec)</code> 可完整取回任意单/多路径（若任一请求 ID 无路径或含多条路径，旧指针重载 <code>GetPaths(name)</code> 会返回 <code>nullptr</code>）。</li>
+<li><strong>重复向量分组（<code>support_duplicate: true</code>）</strong>：与 <a href="hgraph.html">HGraph</a> 的重复向量设计一致，开启后各子图会将构建编码等价的向量归并到同一个代表图节点下，避免零距离重复点占满邻居表，并在检索时自动展开组内全部成员 ID。注意外部 ID 在整个索引内仍须全局唯一；Pyramid 不提供 HGraph 专属的 <code>deduplicate_storage</code> 与 <code>duplicate_distance_threshold</code> 参数，且 <code>support_duplicate</code> 不能与 <code>pipnn_incremental_add: true</code> 同开。</li>
+<li><strong>NSW 构建缓存（<code>ExportCache</code> / <code>ImportCache</code>）</strong>：在 <code>graph_type: "nsw"</code>、<code>persist_source_id: true</code>、每次构建均提供唯一 <code>Dataset::SourceID</code> 与标签且重合率 <code>&gt;= 80%</code>（开启 <code>support_duplicate</code> 时还要求每图成员重合率 <code>&gt;= 80%</code>）的前提下，<code>ImportCache</code> 可加速预热建图；不满足条件时自动安全回退至冷构建。</li>
+</ul>
+<h2 id="搜索参数"><a class="header" href="#搜索参数">搜索参数</a></h2>
+<p>检索参数放入 <code>"pyramid"</code> 子对象。<code>KnnSearch</code> 还支持与 <code>"pyramid"</code> 平级的根层浮点键 <code>"threshold"</code> 剔除超界结果（检索 JSON 中的 <code>enable_reorder</code> 会被忽略，是否精排完全由构建期 <code>use_reorder</code> 决定）。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ef_search</code></td><td>int</td><td>必填</td><td>候选队列总上限（<code>KnnSearch</code> 要求位于 <code>[1, max(100 * topk, 1000)]</code>）及第 <code>0</code> 层根图搜索宽度。</td></tr>
+<tr><td><code>subindex_ef_search</code></td><td>int</td><td><code>50</code></td><td>非根子图（<code>level &gt;= 1</code>）的基础队列宽度，按子图规模动态放大 <code>1x</code>–<code>8x</code> 并受 <code>max(ef_search, topk)</code> 封顶。</td></tr>
+<tr><td><code>hops_limit</code></td><td>uint32</td><td>不限</td><td>逐图 KNN 扩展跳数上限（<code>[0, 2^32 - 1]</code>）；不大于 <code>ef_search</code> 时忽略（不限制根稀疏路由层与扁平扫描）。</td></tr>
+<tr><td><code>factor</code></td><td>float</td><td>未设置</td><td>正数 KNN 精排倍率上限；<code>&gt; 1.0</code> 时至多将 <code>min(max(ef_search, topk), floor(topk * factor))</code> 个主图归并候选送入精排。</td></tr>
+<tr><td><code>parallelism</code></td><td>int</td><td><code>1</code></td><td>单次请求并发检索的路由子图数上限（<code>&lt;= 0</code> 钳制为 <code>1</code>；需挂载 <code>Engine</code> 线程池或设置 <code>build_thread_count &gt; 1</code>）。</td></tr>
+<tr><td><code>timeout_ms</code></td><td>int</td><td>不限</td><td>毫秒级软超时，在粗排遍历与精排批次间检查（不传表示不限时；设为 <code>0</code> 会立即超时）。</td></tr>
+<tr><td><code>hierarchies</code></td><td>string[]</td><td><code>[]</code></td><td>指定要检索的命名层级（如 <code>["site"]</code>）；单匿名层级时省略即可。</td></tr>
+<tr><td><code>hierarchy_op</code></td><td>string</td><td>单层级</td><td>跨层级合并算子（传入 2 个以上 <code>hierarchies</code> 时可选 <code>"union"</code> 或 <code>"intersection"</code>）；仅完成参数解析，执行期尚未实现并会报错。</td></tr>
+<tr><td><code>rabitq_one_bit_search</code></td><td>bool</td><td>自动</td><td>启用 RaBitQ 下界安全候选收集（<code>use_reorder: true</code> 且采用 RaBitQ 拆分存储时默认 <code>true</code>，其余默认 <code>false</code>）。</td></tr>
+<tr><td><code>rabitq_error_rate</code></td><td>float</td><td><code>1.9</code></td><td>按查询覆盖 RaBitQ 距离下界的正数误差倍率。</td></tr>
+</tbody>
+</table>
+</div>
+<ul>
+<li><strong>单层级多路径并集查询</strong>：在同一层级内检索多条路径前缀的并集时，推荐在查询 <code>Dataset</code> 上调用结构化 <code>Paths(name, std::vector&lt;std::vector&lt;std::string&gt;&gt;{{"path_a", "path_b"}})</code>（允许路径段包含字面量 <code>|</code>）；旧字符串指针重载则使用保留分隔符 <code>|</code>（如 <code>"path_a|path_b"</code>）。跨子图命中的同一向量会自动去重并保留最小距离。</li>
+</ul>
+<h2 id="工作原理"><a class="header" href="#工作原理">工作原理</a></h2>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/indexes/pyramid-overview.svg" alt="Pyramid overview"><span class="img-wrapper"><img src="../figures/indexes/pyramid-overview.svg" alt="Pyramid overview"></span></label></p>
+<p>Pyramid 将向量按 <code>/</code> 分隔的前缀组织为一棵或多棵路径树，同时在共享扁平存储中仅保存一份编码向量与外部 ID。凡未被 <code>no_build_levels</code> 排除且规模达到 <code>index_min_size</code> 的树节点都会通过 <code>nsw</code>、<code>odescent</code> 或 <code>pipnn</code> 维护专属近邻子图（小节点保持扁平存储，随 <code>Add</code> 增长达标后自动原地晋升构图）。查询时，Pyramid 顺路径树定位匹配的子图（命中跳过构图的中间层时自动展开到已构图的后代子图），在至多 <code>parallelism</code> 个子图上并发执行受 <code>ef_search</code> / <code>subindex_ef_search</code> 约束的图遍历，按内部 ID 去重归并候选集，并在开启 <code>use_reorder: true</code> 时用精排编码重打分输出最终结果。</p>
+<h2 id="约束与常见问题"><a class="header" href="#约束与常见问题">约束与常见问题</a></h2>
+<ul>
+<li><strong><code>ef_search</code> 必填且有上界校验</strong>：省略 <code>ef_search</code> 会解析失败，且 <code>KnnSearch</code> 强制要求 <code>1 &lt;= ef_search &lt;= max(100 * topk, 1000)</code>（例如 <code>topk = 10</code> 时传 <code>&gt; 1000</code> 会直接报错）。调高租户子图召回率时需同时增大 <code>ef_search</code> 与 <code>subindex_ef_search</code>。</li>
+<li><strong>跳过第 <code>0</code> 层时查询必须传路径</strong>：当 <code>no_build_levels</code> 包含 <code>0</code> 时，查询未绑定 <code>Dataset::Paths</code> 会报参数错误，且构建参数中不得显式设置 <code>root_graph_type</code>。此外 <code>"multi_layer"</code> 根图不支持搭配 <code>graph_type: "odescent"</code>。</li>
+<li><strong>只读服务建议调用 <code>SetImmutable()</code></strong>：在反序列化前或后调用 <code>SetImmutable()</code>（序列化格式不变）会永久拒绝后续写入并将逐向量互斥锁替换为空锁，同时保留反向 ID 映射表以支撑高效的 <code>CalcDistanceById</code> 与 <code>GetDataByIds</code> 查询。</li>
+<li><strong>仅支持标记删除与标签 <code>0</code> 语义</strong>：<code>Remove</code> 仅支持 <code>RemoveMode::MARK_REMOVE</code>（打墓碑标记，重建前不物理回收空间），调用 <code>FORCE_REMOVE</code> 会报错。标签 <code>0</code> 是合法外部 ID（未插入时 <code>CheckIdExist(0)</code> 为 <code>false</code>，对缺失或已删 ID 调用单条 <code>CalcDistanceById</code> 会报错）。</li>
+<li><strong>过滤与诊断方式</strong>：Pyramid 支持基于 ID 的过滤器（<code>Bitset</code>、回调、<code>vsag::Filter</code>），不支持 <code>use_attribute_filter</code> 或 <code>use_extra_info_filter</code>。检查树结构与路径召回请使用 C++ <code>GetStats()</code> 与携带路径的 <code>AnalyzeIndexBySearch</code>（<code>pyvsag-analyze-index</code> 仅支持 HGraph）；详见<a href="../tuning/diagnostics.html#索引诊断">索引诊断</a>与<a href="enhance_graph.html">图索引增强</a>。</li>
+</ul>
+<h2 id="实验性与高阶参数tier-3"><a class="header" href="#实验性与高阶参数tier-3">实验性与高阶参数（Tier 3）</a></h2>
+<blockquote class="blockquote-tag blockquote-tag-note">
+<p class="blockquote-tag-title"><svg viewbox="0 0 16 16" width="18" height="18"><path d="M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8Zm8-6.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM6.5 7.75A.75.75 0 0 1 7.25 7h1a.75.75 0 0 1 .75.75v2.75h.25a.75.75 0 0 1 0 1.5h-2a.75.75 0 0 1 0-1.5h.25v-2h-.25a.75.75 0 0 1-.75-.75ZM8 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"></path></svg>Note</p>
+<p>本节所有能力均带有 <strong><code>[Experimental]</code>（实验性，Tier 3）</strong> 标记。在生产工作负载启用前，请务必针对目标数据集独立验证召回率、构建开销与快照兼容性。</p>
+</blockquote>
+<h3 id="pipnn-批量与增量构图"><a class="header" href="#pipnn-批量与增量构图">PiPNN 批量与增量构图</a></h3>
+<p><strong>[Experimental]</strong> 设置 <code>graph_type: "pipnn"</code> 可对稠密 <code>float32</code>、<code>float16</code> 或 <code>bfloat16</code> 输入批量构建所有路径子图及 <code>"multi_layer"</code> 根路由层（<code>ef_construction</code> 不生效，由 <code>alpha &gt;= 1.0</code> 控制剪枝，各命名层级仍可单独覆盖 <code>max_degree</code> 与 <code>alpha</code>）。非重复组图还支持通过 <code>ExportCache</code> / <code>ImportCache</code> 复用版本化候选池；详见 <a href="../scenarios/index_lifecycle.html#pipnn-reservoir-缓存">PiPNN reservoir 缓存</a>。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>pipnn_leaf_neighbor_count</code></td><td>int</td><td><code>5</code></td><td>核心构图质量旋钮：每个点在单个分区叶内贡献的最近候选数（过小叶子至少取 <code>4</code>）。</td></tr>
+<tr><td><code>pipnn_fanout</code></td><td>int[]</td><td><code>[10, 2]</code></td><td>连续分区树层级加入的最近 leader 分区数。</td></tr>
+<tr><td><code>pipnn_max_leaf_size</code></td><td>int</td><td><code>1024</code></td><td>触发继续拆分的分区叶子最大点数。</td></tr>
+<tr><td><code>pipnn_min_leaf_size</code></td><td>int</td><td><code>64</code></td><td>合并过小分区叶子时的目标规模下限。</td></tr>
+<tr><td><code>pipnn_leader_sample_rate</code></td><td>float</td><td><code>0.005</code></td><td>分区 leader 采样比例（单分区限制在 <code>[2, 1000]</code> 且不超过分区点数）。</td></tr>
+<tr><td><code>pipnn_hash_plane_count</code></td><td>int</td><td><code>12</code></td><td>方向哈希位数（范围 <code>[1, 15]</code>，要求 <code>max_degree &lt;= 2^pipnn_hash_plane_count</code>）。</td></tr>
+<tr><td><code>pipnn_reservoir_size</code></td><td>int</td><td><code>64</code></td><td>最终剪枝前每点保留的候选槽数（实际下限不低于 <code>max_degree</code>）。</td></tr>
+<tr><td><code>pipnn_build_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>首次构建精度：<code>"fp32"</code>、<code>"sq8_local"</code> 或 <code>"rabitq"</code>（量化模式要求 <code>dim &lt;= 65535</code> 且关闭 <code>pipnn_incremental_add</code>）。</td></tr>
+<tr><td><code>pipnn_incremental_add</code></td><td>bool</td><td><code>false</code></td><td>保存 PiPNN 分区状态以支持 <code>float32</code> 增量 <code>Add</code>（不支持 <code>SerializeStreaming</code> 与 <code>support_duplicate</code>）。</td></tr>
+<tr><td><code>pipnn_add_use_codes</code></td><td>bool</td><td><code>false</code></td><td>增量 PiPNN <code>Add</code> 改用已存储的对称量化码（无精排普通 RaBitQ 需开启 <code>store_raw_vector: true</code>）估距，释放历史 FP32 行。</td></tr>
+<tr><td><code>pipnn_adaptive_pruning</code></td><td>bool</td><td><code>false</code></td><td>为批量构建的 PiPNN 路径图与根路由图启用仅限 L2 的动态 <code>alpha</code> 剪枝（<code>adaptive_pruning</code> 须保持 <code>false</code>）。</td></tr>
+<tr><td><code>pipnn_adaptive_pruning_adjust_step</code></td><td>float</td><td><code>0.06</code></td><td><code>pipnn_adaptive_pruning</code> 的非负步长（要求 <code>alpha &gt;= 1.0</code> 且 <code>alpha - 2 * step &gt; 0</code>）。</td></tr>
+</tbody>
+</table>
+</div>
+<p>在 <code>"multi_layer"</code> PiPNN 根图上，若无过滤 <code>KnnSearch</code> 从首个底图入口收集到的候选少于 <code>k</code> 条，常规图搜索会在精排前尝试该入口在最低路由层中未访问的邻居（设置距离 <code>threshold</code>、<code>timeout_ms</code>、有效 <code>hops_limit</code> 或开启重复向量展开时跳过此重试）。</p>
+<h3 id="实验性-nsw-自适应剪枝"><a class="header" href="#实验性-nsw-自适应剪枝">实验性 NSW 自适应剪枝</a></h3>
+<p><strong>[Experimental]</strong> 在所有 NSW 底层子图（含 <code>"single_layer"</code> 根图、<code>"multi_layer"</code> 根底图以及后续晋升为 NSW 图的扁平节点）上复用<a href="adaptive_pruning.html">自适应剪枝算法文档</a>中的多轮 L2 选边器。要求 <code>graph_type: "nsw"</code>、<code>metric_type: "l2"</code> 且未导入非空构建缓存；上层路由图仍保持固定 <code>alpha</code>，重新加载快照时必须保持一致的 <code>adaptive_pruning*</code> 与 <code>alpha</code> 配置。</p>
 <pre><code class="language-json">{
-    "graph_type": "pipnn",
-    "alpha": 1.2,
-    "pipnn_adaptive_pruning": true,
-    "pipnn_adaptive_pruning_adjust_step": 0.06
+    "graph_type": "nsw",
+    "alpha": 1.06,
+    "adaptive_pruning": true,
+    "adaptive_pruning_adjust_step": 0.06,
+    "adaptive_pruning_apply_to_reverse": true,
+    "adaptive_pruning_apply_to_upper": false
 }
 </code></pre>
-<p>该策略要求 <code>metric_type: "l2"</code>，作用于所有批量构建的路径图及根节点路由图。
-各 hierarchy 使用自己的有效 <code>alpha</code> 和度数上限，动态策略和步长全局共享。
-增量 <code>Add</code> 沿用现有 NSW 插入策略。另一个开关 <code>adaptive_pruning</code> 控制 NSW，使用 PiPNN 时应保持关闭。</p>
-<p>启用时要求 <code>alpha</code> 有限且不小于 1，步长有限且非负，<code>alpha - 2*step &gt; 0</code>，且
-<code>alpha + 3*step</code> 有限。零步长保持固定 alpha 的 PiPNN 选边结果。
-加载已启用策略的索引时，策略、基础 alpha、步长和 hierarchy 配置必须匹配；
-旧索引缺少这些字段时默认关闭。改变已有索引的策略需要重建。</p>
-<h3 id="rabitq-split-配置"><a class="header" href="#rabitq-split-配置">RaBitQ split 配置</a></h3>
-<p>需要同时设置以下五个参数，才能启用 RaBitQ x+y split 存储和精排：</p>
-<pre><code class="language-json">{
-    "use_reorder": true,
-    "base_quantization_type": "rabitq",
-    "precise_quantization_type": "rabitq",
-    "rabitq_bits_per_dim_base": 3,
-    "rabitq_bits_per_dim_precise": 5
-}
-</code></pre>
-<p>Pyramid 使用 split code 的 code-code 距离完成增量 FLAT→GRAPH 晋升，因此默认不保留
-内部 FP32 副本。需要访问原始向量或完整 Analyzer 指标时，可在构建时将
-<code>store_raw_vector</code> 设置为 <code>true</code>。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>adaptive_pruning</code></td><td>bool</td><td><code>false</code></td><td>在 NSW 底层子图插入时启用多轮 L2 自适应选边策略。</td></tr>
+<tr><td><code>adaptive_pruning_adjust_step</code></td><td>float</td><td><code>0.06</code></td><td>相对基准 <code>alpha</code> 放宽或收紧的非负步长（要求 <code>alpha - 2 * step &gt; 0</code> 且 <code>alpha + 3 * step</code> 有限）。</td></tr>
+<tr><td><code>adaptive_pruning_apply_to_reverse</code></td><td>bool</td><td><code>false</code></td><td>底层反向邻居表满溢时也按自适应策略重新剪枝。</td></tr>
+<tr><td><code>adaptive_pruning_apply_to_upper</code></td><td>bool</td><td><code>false</code></td><td>预留字段；设为 <code>true</code> 会在参数校验阶段报错。</td></tr>
+</tbody>
+</table>
+</div>
 <h3 id="pyramid-fused-split"><a class="header" href="#pyramid-fused-split">Pyramid fused split</a></h3>
-<p>在 3+5 布局中，根图的每条内存记录保存 <code>max_degree</code> 个邻居槽、外部标签、簇 ID 和 3-bit 过滤码。独立的 5-bit 补码可放在内存或磁盘。Pyramid 的融合布局仅支持 <code>external_supplement</code>，要求 L2 或内积、flat 根图、开启精排，以及常驻内存的 RaBitQ 过滤码。度数按根图及构图算法支持的范围设置，加载快照时使用构建时的度数。使用原生 RaBitQ，关闭 PCA 和变换链。过滤码可选 1 到 4 位，补码至少 1 位，两者合计最多 8 位。HGraph 还支持 inline 布局。</p>
-<p>将以下配置传给 <code>CreateIndex("pyramid", …)</code>。PiPNN 构建底图，保留默认的 <code>pipnn_incremental_add=false</code> 时，ODescent 构建多层根图的上层导航图。量化器默认用 K-means 训练 16 个簇中心。如需使用 E-means，在构建前设置 <code>rabitq_fused_train_type="e_means"</code>。</p>
+<p><strong>[Experimental]</strong> 设置 <code>rabitq_fused_datacell: true</code> 可将根图的 <code>flat</code> 邻接表（<code>max_degree</code> 个邻居槽）、外部标签、簇 ID 与 <code>x</code> 位 RaBitQ 过滤码（<code>1 &lt;= x &lt;= 4</code>、<code>x + y &lt;= 8</code>）打包进同一条缓存对齐的内存记录，而将 <code>y</code> 位补充码独立存放在内存或磁盘（Pyramid 仅支持 <code>"external_supplement"</code> 融合布局；多命名层级下由字典序第一个根图持有融合记录，各路径子图保留自身邻接表并共享向量编码）。要求 <code>l2</code> 或 <code>ip</code>、<code>use_reorder: true</code>、内存型 <code>base_io_type</code>（<code>memory_io</code> 或 <code>block_memory_io</code>）、<code>rabitq_pca_dim: 0</code> 且不使用 <code>tq_chain</code>。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rabitq_fused_datacell</code></td><td>bool</td><td><code>false</code></td><td>将根图 <code>flat</code> 邻接表、标签、簇 ID 与 RaBitQ 过滤短码融合存入内存（仅支持 <code>l2</code> / <code>ip</code>）。</td></tr>
+<tr><td><code>rabitq_fused_layout</code></td><td>string</td><td><code>"external_supplement"</code></td><td>融合补充码布局；Pyramid 仅支持 <code>"external_supplement"</code>（需开启 <code>rabitq_fused_datacell: true</code>）。</td></tr>
+<tr><td><code>rabitq_fused_train_type</code></td><td>string</td><td><code>"kmeans"</code></td><td>16 个融合簇中心的训练方式：<code>"kmeans"</code> 或 <code>"e_means"</code>（需开启 <code>rabitq_fused_datacell: true</code>）。</td></tr>
+<tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td>多比特 RaBitQ 使用快速坐标微调编码器（设为 <code>false</code> 切回精确编码器）。</td></tr>
+<tr><td><code>fast_encode_rabitq_rounds</code></td><td>int</td><td><code>6</code></td><td><code>fast_encode_rabitq</code> 的坐标微调轮数，范围 <code>[1, 32]</code>。</td></tr>
+</tbody>
+</table>
+</div>
+<p>3+5 融合构建示例配置（对应 <code>examples/cpp/115_index_pyramid_fused_split.cpp</code>）：</p>
 <pre><code class="language-json">{
-  "dtype": "float32",
-  "metric_type": "l2",
-  "dim": 64,
-  "index_param": {
-    "graph_type": "pipnn",
-    "root_graph_type": "multi_layer",
-    "graph_storage_type": "flat",
-    "max_degree": 64,
-    "no_build_levels": [
-      1
-    ],
-    "index_min_size": 8,
-    "build_thread_count": 4,
-    "base_io_type": "block_memory_io",
-    "use_reorder": true,
-    "base_quantization_type": "rabitq",
-    "precise_quantization_type": "rabitq",
-    "rabitq_bits_per_dim_base": 3,
-    "rabitq_bits_per_dim_precise": 5,
-    "rabitq_bits_per_dim_query": 32,
-    "rabitq_use_fht": true,
-    "rabitq_fused_datacell": true,
-    "rabitq_fused_layout": "external_supplement"
-  }
+    "dtype": "float32",
+    "metric_type": "l2",
+    "dim": 64,
+    "index_param": {
+        "graph_type": "pipnn",
+        "root_graph_type": "multi_layer",
+        "graph_storage_type": "flat",
+        "max_degree": 64,
+        "no_build_levels": [1],
+        "index_min_size": 8,
+        "build_thread_count": 4,
+        "base_io_type": "block_memory_io",
+        "use_reorder": true,
+        "base_quantization_type": "rabitq",
+        "precise_quantization_type": "rabitq",
+        "rabitq_bits_per_dim_base": 3,
+        "rabitq_bits_per_dim_precise": 5,
+        "rabitq_bits_per_dim_query": 32,
+        "rabitq_use_fht": true,
+        "rabitq_fused_datacell": true,
+        "rabitq_fused_layout": "external_supplement"
+    }
 }
 </code></pre>
-<p>在内存中构建一次并序列化。加载内存补码时，用相同配置创建目标索引，然后调用 <code>Deserialize</code>。加载磁盘补码时，先在目标索引的 <code>index_param</code> 中加入以下两个字段，再从同一份快照调用 <code>Deserialize</code>。为该索引指定独立且可写的补码文件路径。未编入 libaio 时，补码使用缓冲文件 I/O。</p>
-<pre><code class="language-json">{
-  "base_supplement_io_type": "async_io",
-  "base_supplement_file_path": "./pyramid-supplement.codes"
-}
-</code></pre>
-<p>检索根图时，查询数据省略路径，并将以下参数传给 <code>KnnSearch</code>。遍历先在内存中对 3-bit 过滤码打分。精排按批读取 5-bit 补码，当剩余候选的距离下界无法改善当前 top-k 时停止。</p>
-<pre><code class="language-json">{"pyramid": {"ef_search": 128, "rabitq_one_bit_search": true}}
-</code></pre>
-<p><a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/115_index_pyramid_fused_split.cpp">C++ 示例</a> 在两份加载后的索引上分别检查 <code>GetStats()</code> 中的 <code>root_graphs.default.rabitq_fused_layout</code>，确认磁盘补码文件非空，再按排名比较 16 条查询的 top-10 ID 和距离。在仓库根目录运行以下命令。</p>
-<pre><code class="language-bash">cmake -S . -B build -DENABLE_EXAMPLES=ON
-cmake --build build --target 115_index_pyramid_fused_split
-./build/examples/cpp/115_index_pyramid_fused_split
-</code></pre>
+<p>若需在反序列化同一份快照时将 5-bit 补充码放到磁盘，只需在目标索引的 <code>index_param</code> 中追加 <code>"base_supplement_io_type": "async_io"</code>（无 libaio 时回退 <code>"buffer_io"</code>）与互不冲突的 <code>"base_supplement_file_path"</code> 后调用 <code>Deserialize</code>，查询全库根图时省略查询路径并传入 <code>{"pyramid": {"ef_search": 128, "rabitq_one_bit_search": true}}</code>；详见 <a href="../quantization/rabitq_split.html">RaBitQ x+y 拆分</a>。</p>
+<p><a id="mrle-with-split-rabitq"></a></p>
 <h3 id="mrle-与-split-rabitq"><a class="header" href="#mrle-与-split-rabitq">MRLE 与 split RaBitQ</a></h3>
-<p>对于使用 Matryoshka Representation Learning 训练的向量，Pyramid 可以先截断维度，再编码
-为 split RaBitQ：</p>
+<p><strong>[Experimental]</strong> 对于针对前缀维度训练的 Matryoshka Representation Learning（MRL）向量，Pyramid 可通过 <code>tq_chain: "mrle, rabitq"</code> 先截断前缀维度，再编码为 <code>x+y</code> 拆分 RaBitQ：</p>
 <pre><code class="language-json">{
     "base_quantization_type": "tq",
     "tq_chain": "mrle, rabitq",
@@ -570,284 +841,13 @@ cmake --build build --target 115_index_pyramid_fused_split
     "use_reorder": true
 }
 </code></pre>
-<p>该配置使用 3-bit filter planes 构图和搜索、5-bit supplement planes 精排；两部分编码的是
-同一个截断后向量。Pyramid 使用 split code-code 距离完成构图提升，不保留原始 FP32
-向量；除非构建时启用 <code>store_raw_vector</code>，否则依赖可解码向量的 Analyzer 指标会被标记为
-不可用。如果 embedding 模型没有针对前缀维度训练，截断可能显著降低召回率。</p>
-<h2 id="构建缓存"><a class="header" href="#构建缓存">构建缓存</a></h2>
-<p><code>ExportCache</code> 保存每个层级、每个节点的 NSW 图种子，<code>ImportCache</code> 可在后续 <code>Build</code> 中复用。缓存使用索引缓存 payload 格式，而非 streaming 索引序列化格式。需要复用缓存的索引通过 footer 序列化前应设置 <code>persist_source_id: true</code>，两次构建中的每个向量都须提供唯一的 <code>Dataset::SourceID</code> 和外部标签。以下 NSW 缓存预热规则适用于 <code>graph_type: "nsw"</code>；ODescent、缺少 source ID、source ID 或标签重复时回退到普通冷构建（保留普通构建拒绝重复标签的行为）。<code>ef_construction</code> 不作为准入条件。输入 source ID 至少 80% 须与缓存重合。未命中成员按正常流程构建；single-layer root 命中成员执行出边修复，multi-layer 节点重建未缓存的 routing overlay。</p>
-<p>启用 <code>support_duplicate: true</code> 时，Pyramid 显式保存每个图的组成员及实际邻接行代表，而不是最小标签或内部 ID。预热构建重映射 SourceID，并验证当前图成员关系和构建编码等价性。代表缺失或迁移、组等价性变化、组缓存行不可用时，仅将受影响的组转为 miss，其他合法组仍可复用。仅删除别名不会使其组失效。编码新合并的组保守重建。按哈希组织的有序索引通过比较完整构建编码字节处理冲突，不将哈希相同视为向量相等。每图至少 80% 的成员关系须保持可复用；缺少组元数据（含旧缓存）或复用比例不足时，整个图回退冷构建。缺少有效缓存邻接的全相同向量图仍冷构建。先恢复代表邻接再关联别名，过滤指向失效组的边；别名只计入成员关系，不增加恢复边或路由条目。</p>
-<p>并发插入使用临时的图级精确编码代表登记表，仅在相应的准入分片锁内完成代表发布。登记表引用已有构建编码，不复制完整向量；加载索引后在需要时重建。启用 duplicate 的 NSW <code>Build</code> 在冷构建和预热修整结束后，既检查从每个底层图入口出发的正向可达性，也检查各代表返回该入口的可达性。必要时补充有界、按几何距离选择的连接，同时保护正向遍历树边并保持最大度数。这两项检查共同确保图内物理代表之间的强连通性，也适用于路由下降为不同查询选择的底层入口。返回路径检查采用 CSR 反向邻接结构，对于 R 个代表和 E 条边需要 O(R + E) 临时内存，逐图处理并释放。这是 Build 阶段的不变量，不保证任意后续 <code>Add</code> 操作后的连通性。有限搜索预算的近似查询仍可能漏召回整个向量组，不承诺通用的召回率或构建加速。 反序列化后，稀疏图的显式空邻接行仍保留物理代表身份。旧版稠密或压缩存储可能丢失孤立空重复组的历史代表身份；准入初始化优先保留可由邻接行、入边或路由观察到的代表，然后为仍不可观察的已持久化重复组规范化一个成员作为代表，而不改变组内标签。这不等于恢复历史代表身份，也不保证任意增量图的连通性。此一次性旧索引准入扫描需要 O(H + A + E) 遍历工作和 O(H) 访问标记内存，其中 H 为已存储 ID 的高水位，A 为访问的重复成员数，E 为遍历的边数；精确编码有序索引操作另计通常的比较开销。</p>
-<p>带重复组的缓存使用 Pyramid 专用版本化格式；新读取器兼容旧普通缓存，旧读取器不能读取新重复组 payload。不含组元数据的普通缓存保留旧格式。旧版 NSW 缓存及索引序列化格式不变。<code>GetStats()</code> 区分向量、图成员关系的命中/未命中计数和恢复边数；图回退计为未命中，不计为已恢复组。</p>
-<h3 id="pipnn-reservoir-缓存"><a class="header" href="#pipnn-reservoir-缓存">PiPNN reservoir 缓存</a></h3>
-<p><code>graph_type: "pipnn"</code> 可通过同一缓存 API 导出和导入带版本的 reservoir。
-通过 Source ID 和原始 FP32 内容指纹识别可复用行；不兼容、旧版快照以及重复组图走冷构建。
-Pyramid 按层级名称和节点路径隔离缓存。生命周期、兼容性、内存开销、近似质量和诊断字段见
-<a href="../advanced/build_cache.html#pipnn-reservoir-缓存">PiPNN reservoir 缓存</a>。</p>
-<h2 id="检索参数"><a class="header" href="#检索参数">检索参数</a></h2>
-<p>检索参数放在 <code>pyramid</code> 子对象下：</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
-</thead>
-<tbody>
-<tr><td><code>ef_search</code></td><td>int</td><td>—（必填）</td><td>叶子层子图检索的候选集大小。省略该键会解析失败；<code>KnnSearch</code> 还要求取值位于 <code>[1, max(100 * topk, 1000)]</code>。参数结构体中的 <code>100</code> 不是可省略的默认值</td></tr>
-<tr><td><code>factor</code></td><td>float</td><td>未设置</td><td>KNN 重排候选倍率。值 <code>&lt;= 1</code> 时不增加限制；值大于 <code>1</code> 时，Pyramid 保持各子图原有搜索行为，先合并子图结果，再将至多 <code>min(max(ef_search, topk), floor(topk * factor))</code> 个主图候选送入重排。与 HGraph 一致，RaBitQ lower-bound 安全候选可在该限制后额外并入，<code>reorder_candidate_count</code> 记录实际合并数量。参数必须为有限正数；范围检索或关闭重排时不生效。</td></tr>
-<tr><td><code>hops_limit</code></td><td>int</td><td>不限</td><td>根节点底图及每个非根 GRAPH 的逐图 KNN 跳数上限；不大于 <code>ef_search</code> 时忽略。根节点的稀疏路由层不受限制，FLAT 扫描与范围检索不受影响。</td></tr>
-<tr><td><code>subindex_ef_search</code></td><td>int</td><td><code>50</code></td><td>沿路径向下遍历中间子图时的候选集大小</td></tr>
-<tr><td><code>parallelism</code></td><td>int</td><td><code>1</code></td><td>单次请求同时检索子图的数量上限。大于 <code>1</code> 时使用索引线程池，各子图结果合并并按 inner id 去重后再重排；线程池前提见下方说明。</td></tr>
-<tr><td><code>hierarchies</code></td><td>string[]</td><td><code>[]</code></td><td>指定检索哪个层级。空数组表示使用默认（匿名）层级。</td></tr>
-<tr><td><code>hierarchy_op</code></td><td>string</td><td><code>"single"</code></td><td>多层级结果合并方式：<code>single</code>（检索单个层级）、<code>union</code>、<code>intersection</code>。<strong>注意：</strong> <code>union</code> 和 <code>intersection</code> 尚未实现——设置后 <code>KnnSearch</code>/<code>RangeSearch</code> 会返回错误。</td></tr>
-<tr><td><code>rabitq_one_bit_search</code></td><td>bool</td><td>自动</td><td>在图遍历时启用 RaBitQ 1-bit lower-bound 安全候选收集。未显式设置时，若同时启用了 <code>use_reorder</code> 且 base codes 以 RaBitQ split 数据单元存储，则默认为 <code>true</code>；否则为 <code>false</code>。</td></tr>
-<tr><td><code>timeout_ms</code></td><td>int</td><td>—</td><td>软超时毫秒数；超时后 coarse search 不再扩展，reorder 批次间检查计时器。<strong>不传</strong>该字段表示不超时；设为 <code>0</code> 会立即超时，并非不限时。</td></tr>
-<tr><td><code>rabitq_error_rate</code></td><td>float</td><td><code>1.9</code></td><td>本次搜索使用的正数 lower-bound 误差倍率。默认值 <code>1.9</code> 较大；值越大，精度越高，但搜索速度越慢。</td></tr>
-<tr><td><code>threshold</code></td><td>float</td><td>—</td><td>（根级）KNN 距离上限。检索过程中距离超过该阈值的候选会被丢弃。仅对 <code>KnnSearch</code> 生效，<code>RangeSearch</code> 不受影响。</td></tr>
-</tbody>
-</table>
-</div>
-<blockquote>
-<p><strong>注意：</strong> 根级检索 JSON 中的 <code>enable_reorder</code> 虽然被解析但 <strong>Pyramid 并不使用</strong>；精排由构建时的 <code>use_reorder</code> 控制。</p>
-</blockquote>
-<pre><code class="language-cpp">auto result = index-&gt;KnnSearch(
-    query, topk,
-    R"({"pyramid": {"ef_search": 200, "subindex_ef_search": 80}})").value();
-</code></pre>
-<h3 id="parallelism-的线程池前提"><a class="header" href="#parallelism-的线程池前提"><code>parallelism</code> 的线程池前提</a></h3>
-<p><code>parallelism</code> 只有在索引持有线程池时才生效。通过 <code>Engine</code> 创建索引、并由 <code>Resource</code> 提供 <code>ThreadPool</code>（例如 <code>Engine::CreateThreadPool(n)</code>），或者建库时设置 <code>build_thread_count &gt; 1</code>，索引才会持有线程池。<code>Factory::CreateIndex</code> 与 <code>Index::Load</code> 都不会挂载线程池，因此这两条路径上 <code>parallelism</code> 会被忽略，各子图按顺序串行检索。参数无法生效时，Pyramid 会为每个索引打印一次告警。</p>
-<p><code>&lt;= 0</code> 的取值会被钳到 <code>1</code>。当 <code>parallelism &gt;= 2</code> 时，Pyramid 最多同时检索 <code>parallelism</code> 个解析出的子图。实际并发上限为 <code>min(parallelism, 线程池大小, 解析出的子图数)</code>；与其他请求竞争资源时可能更低。因此，线程池为 32、<code>parallelism: 2</code> 时最多同时检索两个子图。</p>
-<p>结果按 inner id 合并，保留最小距离。结束于中间节点的路径可能展开为多个后代索引节点，这些节点仍共用本次请求的并行预算。</p>
-<h2 id="多层级支持-multi-hierarchy"><a class="header" href="#多层级支持-multi-hierarchy">多层级支持 (Multi-Hierarchy)</a></h2>
-<p>一个 Pyramid 索引可以同时维护<strong>多棵独立的路径树</strong>，每棵树由名称标识（如
-<code>"site"</code>、<code>"category"</code>）。所有层级共享向量 ID 和数据——只有路径不同。每个层级可以
-选择性地覆盖图构建参数。</p>
-<p>当同一组向量需要沿多个维度同时分区时，这个特性非常有用。例如，一个电商平台可能
-需要按<strong>站点</strong>（<code>site-a/lang-en</code>）和按<strong>品类</strong>（<code>electronics/phones</code>）同时分区，
-检索时可以独立选择任一层级。</p>
-<h3 id="构建配置"><a class="header" href="#构建配置">构建配置</a></h3>
-<p>在 <code>index_param</code> 中添加 <code>hierarchies</code> 数组。每个元素可以是：</p>
-<ul>
-<li><strong>字符串</strong>（继承全部顶层参数）：<code>"site"</code></li>
-<li><strong>对象</strong>（含 <code>name</code> 和可选的参数覆盖）：
-<code>{"name": "category", "max_degree": 64, "no_build_levels": [0]}</code></li>
-</ul>
-<p>可按层级覆盖的参数：<code>max_degree</code>、<code>ef_construction</code>、<code>alpha</code>、<code>no_build_levels</code>、
-<code>index_min_size</code>、<code>root_graph_type</code>。</p>
-<p><code>root_graph_type: "multi_layer"</code> 只改变所选层级的根节点。底图使用顶层
-<code>graph_storage_type</code>：默认使用 Flat，也可使用 Compressed，以构建和检索速度换取更低的图
-内存；路由图和子图仍使用 Sparse。稀疏路由图先选择更好的入口点，再进入底图检索。NSW Build
-与增量 Add 使用类似 HGraph 的 route 与 bottom 联合插入流程；PiPNN Build 则批量构建这两类图。
-参数校验会拒绝 <code>multi_layer</code> 与 <code>odescent</code> 的组合。存在独立 precise
-storage 时，底图和路由图的边统一使用 precise codes 构建，否则使用 base codes；查询遍历
-继续使用 base codes，最终精排使用配置的 reorder source。</p>
-<pre><code class="language-json">{
-    "dtype": "float32",
-    "metric_type": "l2",
-    "dim": 128,
-    "index_param": {
-        "base_quantization_type": "sq8",
-        "max_degree": 32,
-        "alpha": 1.2,
-        "graph_type": "odescent",
-        "graph_iter_turn": 15,
-        "neighbor_sample_rate": 0.2,
-        "no_build_levels": [0, 1],
-        "use_reorder": true,
-        "build_thread_count": 16,
-        "hierarchies": [
-            "site",
-            {"name": "category", "max_degree": 64, "no_build_levels": [0]}
-        ]
-    }
-}
-</code></pre>
-<h3 id="命名层级的-dataset-api"><a class="header" href="#命名层级的-dataset-api">命名层级的 Dataset API</a></h3>
-<p>使用重载方法 <code>Paths(hierarchy_name, paths)</code> 为每个层级设置路径。所有层级共享同一份
-<code>Ids()</code> 和 <code>Float32Vectors()</code>。指针重载保留原有的“每条向量一条路径”形式：</p>
-<pre><code class="language-cpp">auto base = vsag::Dataset::Make();
-base-&gt;NumElements(n)
-    -&gt;Dim(128)
-    -&gt;Ids(ids)
-    -&gt;Float32Vectors(data)
-    -&gt;Paths("site", site_paths)         // std::string* 长度为 n
-    -&gt;Paths("category", category_paths) // 第二个层级的独立路径
-    -&gt;Owner(false);
-index-&gt;Build(base);
-</code></pre>
-<h3 id="按-id-取回路径"><a class="header" href="#按-id-取回路径">按 ID 取回路径</a></h3>
-<p>将顶层构建参数 <code>store_paths</code> 设为 <code>true</code> 后，Pyramid 会保留原始路径，供按 ID
-取回。在 <code>GetDataByIdsWithFlag</code> 中选择 <code>DATA_FLAG_PATH</code> 后，返回路径的顺序与请求 ID
-的顺序一致。默认匿名 hierarchy 使用 <code>GetPaths()</code>，命名 hierarchy 使用
-<code>GetPaths(hierarchy_name)</code>：</p>
-<pre><code class="language-cpp">int64_t requested_ids[] = {product_id_b, product_id_a};
-auto data = index-&gt;GetDataByIdsWithFlag(
-    requested_ids, 2, DATA_FLAG_ID | DATA_FLAG_PATH).value();
-
-const std::string* site_paths = data-&gt;GetPaths("site");
-const std::string* category_paths = data-&gt;GetPaths("category");
-</code></pre>
-<p><code>GetDataByIds</code> 以及未选择 <code>DATA_FLAG_PATH</code> 的 <code>GetDataByIdsWithFlag</code> 都不会附带路径
-数组。<code>store_paths</code> 为 <code>false</code> 时选择 <code>DATA_FLAG_PATH</code> 会返回参数错误。开启路径存储
-后，只有当所有请求 ID 在某个 hierarchy 中都恰好有一条已记录路径时，这些旧 getter
-才会返回该 hierarchy。只要其中一个 ID 没有已记录路径或有多条路径，对应 getter 就返回
-<code>nullptr</code>；其他路径完整的 hierarchy 仍会正常返回。单 hierarchy 模式下，
-<code>GetPaths()</code> 遵循相同规则。</p>
-<p>使用结构化重载可以统一取回旧表示或新表示中的全部路径：</p>
-<pre><code class="language-cpp">std::vector&lt;std::vector&lt;std::string&gt;&gt; tag_paths;
-if (data-&gt;GetPaths("tag", tag_paths)) {
-    // tag_paths[i] 包含 requested_ids[i] 的全部路径。
-}
-</code></pre>
-<p>若要让同一条向量在同一个层级中属于多条独立路径，请传入嵌套 vector。外层 vector
-与 dataset 元素一一对应，每个内层 vector 可以包含一条或多条路径：</p>
-<pre><code class="language-cpp">std::vector&lt;std::vector&lt;std::string&gt;&gt; tag_paths = {
-    {"technology", "military"}, // 向量 0 同时属于两条路径
-    {"sports"},                  // 向量 1 属于一条路径
-    {""},                        // 向量 2 属于层级根节点
-};
-
-auto base = vsag::Dataset::Make();
-base-&gt;NumElements(3)
-    -&gt;Dim(128)
-    -&gt;Ids(ids)
-    -&gt;Float32Vectors(data)
-    -&gt;Paths("tag", std::move(tag_paths))
-    -&gt;Paths("site", site_paths) // 可与旧指针形式共存
-    -&gt;Owner(false);
-index-&gt;Build(base);
-</code></pre>
-<p>空的内层 vector 非法；只包含 <code>""</code> 的内层 vector 表示挂到根节点。
-重复路径和共享前缀在同一个树节点内只插入一次。<code>Add()</code> 支持相同形式，序列化会保留
-最终形成的全部路径归属。</p>
-<h3 id="检索指定层级"><a class="header" href="#检索指定层级">检索指定层级</a></h3>
-<p>通过检索参数中的 <code>"hierarchies"</code> 指定要检索的层级。查询 Dataset 也需要在对应的
-层级名称上设置路径：</p>
-<pre><code class="language-cpp">auto query = vsag::Dataset::Make();
-query-&gt;NumElements(1)
-    -&gt;Dim(128)
-    -&gt;Float32Vectors(q)
-    -&gt;Paths("site", &amp;query_path)   // 指向 "site" 层级
-    -&gt;Owner(false);
-
-auto result = index-&gt;KnnSearch(
-    query, /*topk=*/10,
-    R"({"pyramid": {"ef_search": 100, "hierarchies": ["site"]}})").value();
-</code></pre>
-<p>旧查询形式用 <code>|</code> 表示多条候选路径的并集，例如 <code>"technology|military"</code>；同一向量即使
-同时可由两条路径到达，在结果中也只出现一次。旧字符串形式中的 <code>|</code> 是保留分隔符，
-目前没有转义语法。结构化查询不依赖这个分隔约定，也允许路径段中包含字面量 <code>|</code>：</p>
-<pre><code class="language-cpp">auto query = vsag::Dataset::Make();
-query-&gt;NumElements(1)
-    -&gt;Dim(128)
-    -&gt;Float32Vectors(q)
-    -&gt;Paths("tag", std::vector&lt;std::vector&lt;std::string&gt;&gt;{{"technology", "military"}})
-    -&gt;Owner(false);
-</code></pre>
-<h3 id="增量插入-add"><a class="header" href="#增量插入-add">增量插入 (Add)</a></h3>
-<p><code>Add()</code> 的用法与 <code>Build()</code> 一致——可以提供单路径或结构化命名路径，每条通过校验的向量
-都会插入到所有匹配路径：</p>
-<pre><code class="language-cpp">auto new_data = vsag::Dataset::Make();
-new_data-&gt;NumElements(count)
-    -&gt;Dim(128)
-    -&gt;Ids(new_ids)
-    -&gt;Float32Vectors(new_vectors)
-    -&gt;Paths("site", new_site_paths)
-    -&gt;Paths("category", new_cat_paths);
-index-&gt;Add(new_data);
-</code></pre>
-<h3 id="范围检索-rangesearch"><a class="header" href="#范围检索-rangesearch">范围检索 (RangeSearch)</a></h3>
-<p>RangeSearch 同样支持通过检索参数选择层级：</p>
-<pre><code class="language-cpp">auto result = index-&gt;RangeSearch(
-    query, /*radius=*/20.0f,
-    R"({"pyramid": {"ef_search": 100, "hierarchies": ["category"]}})").value();
-</code></pre>
-<h3 id="序列化与反序列化"><a class="header" href="#序列化与反序列化">序列化与反序列化</a></h3>
-<p>多 hierarchy 索引的序列化和反序列化完全透明。序列化格式包含所有 hierarchy
-名称及其图结构。当 <code>store_paths: true</code> 时，常规序列化和 streaming 序列化还会持久化
-已保留的原始路径，因此反序列化后仍可通过 <code>GetDataByIdsWithFlag</code> 获取。使用默认值
-<code>false</code> 时，图 hierarchy 会被持久化，但不会保留按 ID 索引的原始路径：</p>
-<pre><code class="language-cpp">// 序列化
-auto binary_set = index-&gt;Serialize().value();
-
-// 反序列化到新索引（必须使用相同的构建参数）
-auto new_index = vsag::Factory::CreateIndex("pyramid", build_params).value();
-new_index-&gt;Deserialize(binary_set);
-</code></pre>
-<h2 id="何时选择-pyramid"><a class="header" href="#何时选择-pyramid">何时选择 Pyramid</a></h2>
-<ul>
-<li>多租户服务：每个租户只能看到自己分区的结果，且希望避免为每个租户单独维护一份索引。</li>
-<li>带有层级标签的物料库（语言 / 地域 / 品类），查询永远限定在某个已知的前缀下。</li>
-<li>小分区非常多的负载：可以用 <code>no_build_levels</code> 与 <code>index_min_size</code> 跳过那些小到不值得
-构图的分区。</li>
-</ul>
-<p>如果不需要按路径限定查询范围，<a href="hgraph.html">HGraph</a> 更简洁，性能通常也更高。</p>
-<p>可以通过<a href="../resources/analyze_index.html">索引分析</a>检查 Pyramid 的树结构、子索引质量、
-<code>GetStats()</code> 输出的 base 采样召回率和重复比例。每个 hierarchy 的 <code>root_graphs</code> 会报告
-<code>root_graph_type</code>、<code>bottom_graph_storage_type</code>、<code>bottom_graph_node_count</code>、
-<code>bottom_graph_size</code>、<code>route_graph_count</code>、<code>route_node_counts</code> 和 <code>route_graph_size</code>。
-<code>AnalyzeIndexBySearch</code> 还会输出按路径限定的
-query 召回率、距离、耗时，以及开启 reorder 时的量化指标。query 数据集必须包含与
-<code>KnnSearch</code> 相同的默认或命名 hierarchy 路径。对于批量数据集，外层路径集合的每一行对应
-一条 query：旧重载每行提供一个路径字符串（并用 <code>|</code> 表示并集），结构化重载则可为每行提供
-一条或多条原子路径，并允许路径中包含字面量 <code>|</code>。<code>analyze_index</code> 工具（已废弃；pip CLI <code>pyvsag-analyze-index</code> 仅支持 HGraph 索引，因此在移除之前
-其它索引类型仍可使用该工具）当前无法从 dense query 文件加载 hierarchy 路径，因此按路径执行
-动态分析时请使用 C++ 接口。</p>
-<h2 id="标记删除"><a class="header" href="#标记删除">标记删除</a></h2>
-<p>Pyramid 支持 <code>RemoveMode::MARK_REMOVE</code>。调用 <code>Remove(ids)</code>（默认模式）会为给定的 id
-打上删除标记：它们会从后续检索结果中排除，<code>GetNumElements()</code> 相应减少，
-<code>GetNumberRemoved()</code> 返回累计删除数量。删除不存在或已删除的 id 不会有任何效果。
-<code>RemoveMode::FORCE_REMOVE</code> 不支持，调用会返回错误。</p>
-<p>被标记删除的向量在索引重建前仍占用内存，空间不会被物理回收。</p>
-<h2 id="标签查询与持久化"><a class="header" href="#标签查询与持久化">标签查询与持久化</a></h2>
-<p>标签 <code>0</code> 是合法标签。预留容量不会创建标签：没有向量使用该标签时，<code>CheckIdExist(0)</code>
-返回 false，单 ID 的 <code>CalcDistanceById</code> 对不存在或已标记删除的标签返回错误。</p>
-<p>Pyramid 仅写入已填充的标签槽位，继续使用现有的带长度前缀的向量格式。
-读取包含未使用槽位的旧数据时，根据已存储的向量数量移除未使用的尾部并重建标签映射。
-可寻址格式和流式格式均支持此恢复过程。旧版读取器仍能解析新写入的数据，
-但不会因此获得修复后的查询行为，因此读取端也需要升级。</p>
-<h2 id="相关文档"><a class="header" href="#相关文档">相关文档</a></h2>
-<ul>
-<li><a href="../guide/quickstart.html">5 分钟快速上手</a></li>
-<li><a href="../resources/index_parameters.html">索引参数</a></li>
-<li><a href="../advanced/enhance_graph.html">图索引增强</a></li>
-<li><a href="hgraph.html">HGraph</a></li>
-</ul>
-<h2 id="实验性-nsw-自适应剪枝"><a class="header" href="#实验性-nsw-自适应剪枝">实验性 NSW 自适应剪枝</a></h2>
-<p>Pyramid 直接复用 HGraph 的<a href="adaptive_pruning.html">自适应邻居选择器</a>。参数平铺在 <code>index_param</code> 下，<code>adaptive_pruning</code> 是布尔开关；旧实验版嵌套配置和已删除的 <code>fill_rejected</code> 参数会报错，使用旧实验格式的索引需重新构建。配置一次，作用于每个已构建路径节点的底图，包括 <code>single_layer</code> 根图和 <code>multi_layer</code> 根图的底层。路由层保留原有固定 alpha 策略。平面节点升级为 NSW 图时开始使用该策略。</p>
-<pre><code class="language-json">{
-    "graph_type": "nsw",
-    "alpha": 1.06,
-    "adaptive_pruning": true,
-    "adaptive_pruning_adjust_step": 0.06,
-    "adaptive_pruning_apply_to_reverse": true,
-    "adaptive_pruning_apply_to_upper": false
-}
-</code></pre>
-<p>以上字段放在 <code>index_param</code> 内。这是实验配置，不是适用于所有数据集的推荐默认值。</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>字段</th><th>默认值</th><th>含义</th></tr>
-</thead>
-<tbody>
-<tr><td><code>adaptive_pruning</code></td><td><code>false</code></td><td>NSW 插入时使用共享的多轮选择器</td></tr>
-<tr><td><code>adaptive_pruning_adjust_step</code></td><td><code>0.06</code></td><td>相对所属 hierarchy 基准 alpha 放宽或收紧的步长</td></tr>
-<tr><td><code>adaptive_pruning_apply_to_reverse</code></td><td><code>false</code></td><td>同时对已满的反向邻居表重新剪枝，以已有邻居为中心</td></tr>
-<tr><td><code>adaptive_pruning_apply_to_upper</code></td><td><code>false</code></td><td>保留字段，暂不支持启用上层自适应</td></tr>
-</tbody>
-</table>
-</div>
-<p>策略全局共享，各 hierarchy 保留自己的有效 <code>alpha</code> 和最大度数；不支持 hierarchy 内单独覆盖 <code>adaptive_pruning</code>。每个有效 alpha 都必须有限，且满足 <code>adjust_step &gt;= 0</code>、<code>alpha - 2*adjust_step &gt; 0</code>、<code>alpha + 3*adjust_step</code> 有限。alpha=1.06、step=0.06 时，可能使用的调整值介于 0.94–1.24；这些常数不会根据向量维度自动推导。</p>
-<p>启用时要求 <code>graph_type: "nsw"</code> 和 <code>metric_type: "l2"</code>。导入非空构图缓存后的 Build 会被拒绝，空缓存可以正常使用。ODescent、路由层自适应和更新/精炼路径不在本策略范围内。尚有容量的反向邻居表仍直接追加；距离提供器和量化器不变。</p>
-<p>序列化会记录策略。加载要求启用状态一致；启用时还要求 alpha、步长和作用范围一致。旧参数中没有此字段时按关闭处理，从而保证后续 Add 继续使用一致策略；这不保证旧版本 VSAG 能读取新写出的索引。</p>
-<p>应在相近 recall 下比较 QPS，同时报告构图时间和内存。更多剪枝轮次可能增加构图耗时，即使得到的图能加速查询。当 <code>k=10</code> 时，Pyramid 当前仅接受 <code>[1, 1000]</code> 范围内的 <code>ef_search</code>。GIST 测试若构图路径全部为空、查询不传 <code>Paths</code>，只衡量根图无过滤搜索，不能据此推断路径过滤场景的收益。RaBitQ + SQ8 重排使用现有 SQ8 距离提供器构图，与 RaBitQ 3+5 split 存储配置不同。</p>
-<p>GIST 1M 的四组合消融中，补边的单因素 QPS 变化为 −3.4%～+4.7%，没有一致收益，因此移除了无条件补边及其参数。反向自适应仍可选：alpha=1.06 时本轮各匹配 recall 档位均减速，alpha=1.2 时均加速。每组只有一份并行构建索引，小幅差异尚不足以证明稳定收益；应按数据集和目标 recall 选择反向开关。</p>
+<p>3-bit 遍历过滤平面与 5-bit 精排补充平面编码同一个截断至 <code>mrle_dim</code> 的向量，扁平节点向图节点晋升直接复用拆分码的对称距离，默认不保留原始 <code>fp32</code> 向量（需要 <code>GetRawVectorByIds</code> 或依赖可解码向量的诊断指标时请开启 <code>store_raw_vector: true</code>）。仅在嵌入模型本身支持前缀截断时才应将 <code>mrle_dim</code> 设为小于 <code>dim</code>。</p>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../indexes/simq.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../indexes/lazy_hgraph.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
@@ -861,7 +861,7 @@ query 召回率、距离、耗时，以及开启 reorder 时的量化指标。qu
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../indexes/simq.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../indexes/lazy_hgraph.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 

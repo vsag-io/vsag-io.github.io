@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,118 +524,75 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="faq"><a class="header" href="#faq">FAQ</a></h1>
-<p>This page collects common questions that VSAG users hit while choosing indexes,
-tuning performance, and integrating APIs. Follow the linked pages for details.</p>
+                        <!-- vsag-doc
+tier: 2
+category: guide
+status: recommended
+-->
+<h1 id="faq"><a class="header" href="#faq">FAQ</a></h1>
+<p>This page answers common questions about choosing indexes, tuning recall and latency, persisting indexes, and filtering. Each answer links to the page with full details.</p>
 <h2 id="which-index-should-i-choose"><a class="header" href="#which-index-should-i-choose">Which index should I choose?</a></h2>
-<p>Common VSAG indexes target different workloads. Choose by data type, scale,
-and recall / latency target.</p>
-<p><code>hgraph</code> is the default choice for dense vectors. It fits text, image, and
-multimodal embeddings in online search systems that need high recall and low
-latency. It supports multiple quantizers, incremental insertion, deletion,
-reranking, and automatic tuning.</p>
-<p><code>ivf</code> fits large-scale or high-throughput workloads where memory is tight and
-queries can tolerate bucket-based recall tradeoffs. It reduces scanning by
-partitioning vectors into buckets.</p>
-<p><code>sindi</code> is for sparse vector retrieval, such as BM25, SPLADE, or BGE-M3 sparse
-outputs. It only accepts <code>dtype: "sparse"</code> and primarily uses
-<code>metric_type: "ip"</code>.</p>
-<p><code>pyramid</code> fits multi-tenant, partitioned, or tag-path workloads. It keeps
-multiple subgraphs inside one index and supports tag / path based retrieval.</p>
-<p><code>brute_force</code> is for small datasets, functional validation, and exact-recall
-baselines. It is exact, but latency and throughput usually do not scale to large
-datasets.</p>
-<p>Practical guidance:</p>
-<ul>
-<li>If you are unsure and your vectors are dense, start with <code>hgraph</code>.</li>
-<li>Use <code>sindi</code> for sparse vectors.</li>
-<li>Use <code>brute_force</code> for small datasets or recall baselines.</li>
-<li>Compare <code>ivf</code> when throughput and memory matter more than single-query latency.</li>
-<li>Consider <code>pyramid</code> when your data has clear partition, tenant, or path structure.</li>
-</ul>
-<p>Related pages: <a href="../indexes/">Index Overview</a>, <a href="best_practices.html">Best Practices</a>.</p>
+<p>Choose by data type first, then by scale and update pattern:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Workload</th><th>Recommended index</th><th>Why</th></tr>
+</thead>
+<tbody>
+<tr><td>Dense vectors, online search (default)</td><td><a href="../indexes/hgraph.html"><code>hgraph</code></a></td><td>Graph index with high recall at low latency, quantization with reorder, incremental insert and delete, and automatic tuning.</td></tr>
+<tr><td>Large dense collections or batch queries</td><td><a href="../indexes/ivf.html"><code>ivf</code></a></td><td>Partitions vectors into buckets and scans only the closest buckets, which lowers memory and raises throughput.</td></tr>
+<tr><td>Sparse vectors (BM25, SPLADE, BGE-M3 sparse)</td><td><a href="../indexes/sindi_v2.html"><code>sindi_v2</code></a></td><td>Inverted index for <code>dtype: "sparse"</code> with <code>metric_type: "ip"</code>.</td></tr>
+<tr><td>Multi-vector documents (ColBERT-style MaxSim)</td><td><a href="../indexes/simq.html"><code>simq</code></a></td><td>Scores documents that hold several vectors each.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Tier 2 indexes cover narrower cases: <a href="../indexes/lazy_hgraph.html"><code>lazy_hgraph</code></a> for collections that start small and grow, <a href="../indexes/pyramid.html"><code>pyramid</code></a> for tenant or path partitions, and <a href="../indexes/brute_force.html"><code>brute_force</code></a> for small datasets and exact-recall baselines.</p>
+<p>VSAG 1.1.0 removed the <code>hnsw</code>, <code>fresh_hnsw</code>, and <code>diskann</code> index types; creating them now returns an unsupported-index error. Use <code>hgraph</code> for in-memory graph search, and see <a href="../scenarios/disk_search.html">Disk-Backed and Low-Memory Search</a> for workloads that previously used DiskANN.</p>
+<p>Related pages: <a href="../indexes/">Index Overview</a>, <a href="../tuning/selection_guide.html">Index and Quantizer Selection Guide</a>.</p>
+<h2 id="how-should-i-save-and-load-an-index"><a class="header" href="#how-should-i-save-and-load-an-index">How should I save and load an index?</a></h2>
+<p>VSAG has two binary formats, and they are not interchangeable:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Format</th><th>Write and read calls</th><th>Use it for</th></tr>
+</thead>
+<tbody>
+<tr><td>Streaming (recommended for C++)</td><td><code>SerializeStreaming</code> → <code>Index::Load</code> (or <code>DeserializeStreaming</code>)</td><td>Single-file C++ serving. <code>Index::Load</code> creates the index from file metadata and lets <code>LoadParameters</code> choose memory or disk placement.</td></tr>
+<tr><td>Segment and stream</td><td><code>Serialize</code> → <code>Deserialize</code> with <code>BinarySet</code>, <code>ReaderSet</code>, or a stream; <code>pyvsag</code> <code>save</code> / <code>load</code></td><td>Key-value or object storage, Python, and indexes that need this format: <code>simq</code>, <code>lazy_hgraph</code>, and HGraph MCI.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The legacy <code>Serialize</code> / <code>BinarySet</code> path remains supported. Always read a file with the API family that wrote it.</p>
+<p>Related pages: <a href="../scenarios/persistence.html">Persistence and Loading</a>, <a href="../api/serialization.html">Serialization Types</a>.</p>
 <h2 id="why-does-the-same-parameter-set-perform-very-differently-on-different-datasets"><a class="header" href="#why-does-the-same-parameter-set-perform-very-differently-on-different-datasets">Why does the same parameter set perform very differently on different datasets?</a></h2>
-<p>This is common in vector search. Even if the vector count, dimensionality, and
-index parameters are identical, different datasets can have very different
-search difficulty.</p>
-<p>The root cause is data distribution:</p>
-<ul>
-<li>Some datasets have clear neighbor structure, so graph search reaches the right
-region quickly.</li>
-<li>Some datasets have ambiguous neighbor boundaries, so search must expand more
-candidates for the same recall.</li>
-<li>Embedding normalization, clustering, per-dimension distribution, and noise all
-affect search difficulty.</li>
-</ul>
-<p>For HGraph-like graph indexes, <code>ef_search</code> is a key search-time parameter for
-recall and latency. It controls how many candidates the search keeps and
-expands:</p>
-<ul>
-<li>Larger <code>ef_search</code> usually improves recall.</li>
-<li>Larger <code>ef_search</code> usually increases per-query latency.</li>
-<li>When other factors are similar, query latency is often approximately linear in
-<code>ef_search</code>.</li>
-</ul>
-<p>Therefore, do not compare datasets only by QPS at the same <code>ef_search</code>. A more
-meaningful process is:</p>
+<p>Search difficulty depends on the data distribution, not only on vector count and dimension. Datasets with clear neighbor structure reach the right region quickly. Datasets with blurred neighbor boundaries, uneven per-dimension ranges, or noisy embeddings need more candidates for the same recall.</p>
+<p>For HGraph, <code>ef_search</code> sets how many candidates the search keeps and expands. A larger value raises recall and latency, and latency grows roughly linearly with it. If dataset A reaches 95% recall at <code>ef_search = 80</code> and dataset B needs <code>ef_search = 300</code>, B is harder to search; the index has not degraded.</p>
+<p>Compare datasets at a fixed target recall instead of a fixed <code>ef_search</code>:</p>
 <ol>
-<li>Tune <code>ef_search</code> separately on each dataset.</li>
-<li>Make each dataset reach the same target recall, such as 95% or 98% recall.</li>
-<li>Compare P50 / P95 / P99 latency and QPS at that target recall.</li>
+<li>Tune <code>ef_search</code> on each dataset until it reaches the target recall, such as 95% or 98%.</li>
+<li>Compare QPS and P50 / P95 / P99 latency at that recall.</li>
+<li>Report dataset name and size, dimension, index parameters, target and measured recall, <code>ef_search</code>, QPS, and latency percentiles.</li>
 </ol>
-<p>If dataset A reaches 95% recall with <code>ef_search = 80</code>, while dataset B needs
-<code>ef_search = 300</code>, B being much slower is expected. It means B is harder to
-search; it does not necessarily mean the index degraded.</p>
-<p>When reporting performance, record:</p>
-<ul>
-<li>Dataset name and scale.</li>
-<li>Dimensionality.</li>
-<li>Index parameters.</li>
-<li>Target recall and actual recall.</li>
-<li><code>ef_search</code>.</li>
-<li>QPS.</li>
-<li>P50 / P95 / P99 latency.</li>
-</ul>
-<p>Related pages: <a href="../indexes/hgraph.html">HGraph</a>, <a href="eval.html">Evaluation Tool</a>.</p>
+<p>Related pages: <a href="../indexes/hgraph.html">HGraph</a>, <a href="../tuning/autotune_and_eval.html#evaluation-tool">Automated Tuning and Evaluation</a>.</p>
 <h2 id="why-is-sq8_uniform-usually-faster-than-sq8-when-should-i-enable-use_reorder"><a class="header" href="#why-is-sq8_uniform-usually-faster-than-sq8-when-should-i-enable-use_reorder">Why is <code>sq8_uniform</code> usually faster than <code>sq8</code>? When should I enable <code>use_reorder</code>?</a></h2>
-<p>Both <code>sq8</code> and <code>sq8_uniform</code> are 8-bit scalar quantizers, but they use different
-scaling strategies.</p>
-<p><code>sq8</code> is per-dimension quantization:</p>
-<ul>
-<li>Each dimension has its own <code>min_i</code> / <code>max_i</code> / <code>scale_i</code>.</li>
-<li>This adapts better to each dimension’s value range.</li>
-<li>Distance computation has to handle per-dimension scales, so the hot path is
-more complex.</li>
-</ul>
-<p><code>sq8_uniform</code> is global uniform quantization:</p>
-<ul>
-<li>All dimensions share one <code>min</code> / <code>max</code> / <code>scale</code>.</li>
-<li>Query and base codes can more easily be computed directly in the integer domain.</li>
-<li>SIMD, AVX-512, AMX, and NEON paths are more efficient.</li>
-<li>Distance computation can avoid per-element dequantization and per-dimension
-scale handling.</li>
-</ul>
-<p>When the data distribution fits this assumption, <code>sq8_uniform</code> is often faster
-than <code>sq8</code>.</p>
-<p>Good use cases for <code>sq8_uniform</code>:</p>
-<ul>
-<li>Normalized vectors, especially <code>cosine</code> workloads.</li>
-<li>Dimensions have similar value ranges.</li>
-<li>Distance computation is the query bottleneck.</li>
-<li>Throughput and latency matter more than the last bit of recall.</li>
-<li>You can use <code>use_reorder</code> to fix coarse-ranking errors.</li>
-</ul>
-<p>Less suitable cases:</p>
-<ul>
-<li>Different dimensions have very different value ranges.</li>
-<li>Vectors concatenate heterogeneous feature blocks.</li>
-<li>Some dimensions have heavy tails or strong outliers.</li>
-<li>You do not plan to enable reorder and are very sensitive to recall.</li>
-</ul>
-<p><code>use_reorder</code> first uses the compressed base quantizer for coarse ranking, then
-reranks candidates with a higher-precision precise quantizer.</p>
-<p>Common configuration:</p>
+<p>Both are 8-bit scalar quantizers with different scaling:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Quantizer</th><th>Scaling</th><th>Effect</th></tr>
+</thead>
+<tbody>
+<tr><td><code>sq8</code></td><td>One <code>min</code> / <code>max</code> / <code>scale</code> per dimension</td><td>Fits uneven per-dimension ranges, but distance kernels must apply a scale per dimension.</td></tr>
+<tr><td><code>sq8_uniform</code></td><td>One <code>min</code> / <code>max</code> / <code>scale</code> for all dimensions</td><td>Distances run in the integer domain with SIMD (AVX-512, AMX, NEON), so kernels are faster.</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>sq8_uniform</code> works best on normalized vectors (especially <code>cosine</code>) whose dimensions share a similar range. Prefer <code>sq8</code> when dimensions have very different ranges, heavy tails, or concatenated heterogeneous feature blocks.</p>
+<p><code>use_reorder</code> ranks candidates with the compressed base codes, then recomputes distances for the top candidates with <code>precise_quantization_type</code>. A typical HGraph build configuration:</p>
 <pre><code class="language-json">{
+    "dtype": "float32",
+    "metric_type": "cosine",
+    "dim": 768,
     "index_param": {
         "base_quantization_type": "sq8_uniform",
         "use_reorder": true,
@@ -423,253 +600,89 @@ reranks candidates with a higher-precision precise quantizer.</p>
     }
 }
 </code></pre>
-<p>Enable <code>use_reorder</code> when:</p>
 <ul>
-<li>You use lossy quantizers such as <code>sq4</code>, <code>sq4_uniform</code>, <code>pq</code>, <code>pqfs</code>, or <code>rabitq</code>.</li>
-<li>Recall is not stable enough with <code>sq8</code> or <code>sq8_uniform</code>.</li>
-<li><code>topk</code> is small but final ranking quality is important.</li>
-<li>You can afford an additional higher-precision representation.</li>
-<li>Production recall stability matters more than maximum compression.</li>
+<li>Enable it with lossy quantizers (<code>sq4_uniform</code>, <code>pq</code>, <code>pqfs</code>, <code>rabitq</code>), when <code>sq8</code> or <code>sq8_uniform</code> recall is unstable, or when a small <code>topk</code> needs exact final ordering.</li>
+<li>Skip it when <code>fp32</code>, <code>fp16</code>, or <code>sq8_uniform</code> alone meets the recall target, or when memory cannot hold a second, higher-precision copy.</li>
 </ul>
-<p>You can skip <code>use_reorder</code> when:</p>
-<ul>
-<li><code>fp32</code> or <code>fp16</code> already meets recall.</li>
-<li><code>sq8_uniform</code> reaches recall targets without reorder.</li>
-<li>Memory budget is very tight.</li>
-<li>Latency is extremely sensitive and reranking overhead is unacceptable.</li>
-</ul>
-<p>Simple guidance:</p>
-<ul>
-<li>Throughput first: try <code>sq8_uniform</code> without reorder and measure recall.</li>
-<li>Safer default: <code>sq8_uniform</code> + <code>use_reorder: true</code> +
-<code>precise_quantization_type: "fp32"</code>.</li>
-<li>Strong compression: <code>sq4_uniform</code> / <code>pq</code> / <code>rabitq</code> usually need reorder.</li>
-</ul>
-<p>Related pages: <a href="../quantization/sq_uniform.html">Scalar Uniform Quantization</a>,
-<a href="../quantization/sq.html">Scalar Quantization</a>.</p>
+<p>Related pages: <a href="../quantization/sq_uniform.html">Scalar Uniform Quantization</a>, <a href="../quantization/sq.html">Scalar Quantization</a>.</p>
 <h2 id="what-are-the-distance-semantics-of-l2-ip-and-cosine"><a class="header" href="#what-are-the-distance-semantics-of-l2-ip-and-cosine">What are the distance semantics of <code>l2</code>, <code>ip</code>, and <code>cosine</code>?</a></h2>
-<p>VSAG search results are always sorted by smaller distance first. Even when the
-underlying metric is inner product or cosine similarity, VSAG converts the score
-into distance semantics.</p>
-<p>Specific semantics:</p>
-<ul>
-<li><code>l2</code> returns <code>L2Sqr</code>, the squared L2 distance.</li>
-<li><code>ip</code> returns <code>1 - inner_product</code>.</li>
-<li><code>cosine</code> returns <code>1 - cosine_similarity</code>.</li>
-</ul>
-<p>Why does <code>l2</code> return squared distance? Squared L2 distance has the same ordering
-as L2 distance, and avoiding the square root improves performance. VSAG
-therefore commonly uses <code>L2Sqr</code> internally and in returned distances.</p>
-<p>This affects <code>RangeSearch</code> radius settings:</p>
-<ul>
-<li>If you want L2 distance smaller than <code>2.0</code>, pass radius <code>4.0</code>.</li>
-<li>For <code>ip</code>, radius means <code>1 - inner_product</code>.</li>
-<li>For <code>cosine</code>, radius means <code>1 - cosine_similarity</code>.</li>
-</ul>
-<p>For example, if you want cosine similarity at least <code>0.8</code>:</p>
-<pre><code class="language-text">distance = 1 - cosine_similarity
-radius = 1 - 0.8 = 0.2
-</code></pre>
-<p>Notes:</p>
-<ul>
-<li>Different systems may return similarity or distance.</li>
-<li>Before comparing with another library or ground truth, confirm the scoring semantics.</li>
-<li>After an index is created, <code>metric_type</code> cannot be changed at search time.</li>
-</ul>
-<p>Related pages: <a href="metric_semantics.html">Metric Semantics</a>,
-<a href="../advanced/range_search.html">Range Search</a>.</p>
+<p>VSAG always returns distances, and smaller values rank first:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th><code>metric_type</code></th><th>Returned distance</th><th><code>RangeSearch</code> radius example</th></tr>
+</thead>
+<tbody>
+<tr><td><code>l2</code></td><td>Squared L2 distance (<code>L2Sqr</code>)</td><td>For L2 distance below <code>2.0</code>, pass radius <code>4.0</code>.</td></tr>
+<tr><td><code>ip</code></td><td><code>1 - inner_product</code></td><td>For inner product at least <code>0.8</code>, pass radius <code>0.2</code>.</td></tr>
+<tr><td><code>cosine</code></td><td><code>1 - cosine_similarity</code></td><td>For cosine similarity at least <code>0.8</code>, pass radius <code>0.2</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>L2Sqr</code> keeps the same ordering as L2 and skips the square root. Confirm the scoring semantics before you compare results with another library or ground truth. <code>metric_type</code> is fixed when the index is created.</p>
+<p>Related pages: <a href="../guide/core_concepts.html#metric-semantics">Metric Semantics</a>, <a href="../scenarios/query_modes.html#range-search">Range Search</a>.</p>
 <h2 id="what-is-the-difference-between-base_quantization_type-and-precise_quantization_type"><a class="header" href="#what-is-the-difference-between-base_quantization_type-and-precise_quantization_type">What is the difference between <code>base_quantization_type</code> and <code>precise_quantization_type</code>?</a></h2>
-<p>These two parameters control coarse storage and rerank storage.</p>
-<p><code>base_quantization_type</code> is the main storage quantizer:</p>
-<ul>
-<li>It stores the main vectors inside the index.</li>
-<li>It is used for coarse distance computation during graph search or inverted-list scanning.</li>
-<li>It directly affects memory usage, search speed, and coarse-ranking recall.</li>
-<li>Common values include <code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8</code>, <code>sq8_uniform</code>, and <code>pq</code>.</li>
-</ul>
-<p><code>precise_quantization_type</code> is the higher-precision quantizer for reranking:</p>
-<ul>
-<li>It only takes effect when <code>use_reorder: true</code>.</li>
-<li>It reranks coarse candidates.</li>
-<li>It corrects distance errors introduced by lossy quantization.</li>
-<li>The common choice is <code>fp32</code>; depending on memory budget, <code>fp16</code>, <code>bf16</code>, or
-<code>sq8</code> may also be used.</li>
-</ul>
-<p>A useful mental model:</p>
-<pre><code class="language-text">base_quantization_type    = format used to quickly find candidates
-precise_quantization_type = format used to recompute candidate distances
-</code></pre>
-<p>High-recall baseline:</p>
-<pre><code class="language-json">{
-    "index_param": {
-        "base_quantization_type": "fp32"
-    }
-}
-</code></pre>
-<p>Memory / recall tradeoff:</p>
-<pre><code class="language-json">{
-    "index_param": {
-        "base_quantization_type": "sq8_uniform",
-        "use_reorder": true,
-        "precise_quantization_type": "fp32"
-    }
-}
-</code></pre>
-<p>Lower memory:</p>
-<pre><code class="language-json">{
-    "index_param": {
-        "base_quantization_type": "sq4_uniform",
-        "use_reorder": true,
-        "precise_quantization_type": "fp32"
-    }
-}
-</code></pre>
-<p>More aggressive compression:</p>
-<pre><code class="language-json">{
-    "index_param": {
-        "base_quantization_type": "pq",
-        "use_reorder": true,
-        "precise_quantization_type": "fp32"
-    }
-}
-</code></pre>
-<p>Setting guidance:</p>
-<ul>
-<li>Recall first, enough memory: <code>base_quantization_type: "fp32"</code>.</li>
-<li>General production choice: <code>base_quantization_type: "sq8_uniform"</code>.</li>
-<li>Data distribution does not fit uniform scaling: try <code>sq8</code>.</li>
-<li>Tight memory: try <code>sq4_uniform</code>, <code>pq</code>, or <code>rabitq</code>, and enable reorder.</li>
-<li>If <code>use_reorder</code> is enabled, start with <code>precise_quantization_type: "fp32"</code>.</li>
-</ul>
-<p>Note that <code>dtype</code> is the input data type, while <code>base_quantization_type</code> is the
-internal storage / computation format. They are not the same. For example, input
-can be <code>dtype: "float32"</code> while the index stores vectors with
-<code>base_quantization_type: "sq8_uniform"</code>.</p>
-<p>Related pages: <a href="../quantization/">Quantization Overview</a>,
-<a href="../indexes/hgraph.html">HGraph</a>, <a href="../indexes/ivf.html">IVF</a>.</p>
+<p><code>base_quantization_type</code> sets the main storage format. The index uses it for every distance during graph traversal or bucket scanning, so it drives memory use, speed, and first-pass recall. <code>precise_quantization_type</code> sets a second, higher-precision copy that takes effect only with <code>use_reorder: true</code> and recomputes distances for the top candidates.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Goal</th><th><code>base_quantization_type</code></th><th><code>use_reorder</code></th><th><code>precise_quantization_type</code></th></tr>
+</thead>
+<tbody>
+<tr><td>Highest recall, enough memory</td><td><code>fp32</code></td><td><code>false</code></td><td>—</td></tr>
+<tr><td>General production default</td><td><code>sq8_uniform</code> (or <code>sq8</code> for uneven ranges)</td><td><code>true</code></td><td><code>fp32</code></td></tr>
+<tr><td>Lower memory</td><td><code>sq4_uniform</code> or <code>rabitq</code></td><td><code>true</code></td><td><code>fp32</code></td></tr>
+<tr><td>Strongest compression</td><td><code>pq</code></td><td><code>true</code></td><td><code>fp32</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>Start with <code>precise_quantization_type: "fp32"</code>; switch to <code>fp16</code>, <code>bf16</code>, or <code>sq8</code> when memory is tight. <code>dtype</code> is the input type and is independent of the storage format: a <code>dtype: "float32"</code> index can store <code>sq8_uniform</code> codes.</p>
+<p>Related pages: <a href="../quantization/">Quantization Overview</a>, <a href="../indexes/hgraph.html">HGraph</a>, <a href="../indexes/ivf.html">IVF</a>.</p>
 <h2 id="should-i-use-bitset-lambda-filter-attribute-filtering-or-extra_info"><a class="header" href="#should-i-use-bitset-lambda-filter-attribute-filtering-or-extra_info">Should I use Bitset, lambda, <code>Filter</code>, attribute filtering, or <code>extra_info</code>?</a></h2>
-<p>VSAG provides multiple filtering APIs for different workloads.</p>
-<p>Bitset filtering fits a known set of ids to exclude, such as tombstones,
-blacklists, or permission-denied ids. <code>Bitset::Test(id) == true</code> means the id is
-filtered out.</p>
-<p>Lambda or <code>std::function&lt;bool(int64_t)&gt;</code> fits simple filtering logic. Returning
-<code>true</code> means the id is filtered out.</p>
-<p>A <code>Filter</code> object fits more complex filtering logic, or cases where you can
-provide hints such as <code>ValidRatio()</code>. <code>Filter::CheckValid(id) == true</code> means the
-id is kept.</p>
-<p>Attribute filtering fits structured predicates, such as
-<code>category = "book" AND price &lt;= 100</code>. It is used through <code>SearchRequest</code> and fits
-vector + structured field hybrid search.</p>
-<p><code>extra_info</code> filtering fits fixed-size byte payloads stored beside each vector.
-HGraph can filter on those bytes during graph traversal.
-<code>Filter::CheckValid(const char*) == true</code> means the vector is kept.</p>
-<p>How to choose:</p>
-<ul>
-<li>Use Bitset if you only need to exclude a known id set.</li>
-<li>Use lambda for simple ad hoc logic.</li>
-<li>Use a <code>Filter</code> object for complex logic and when you can estimate pass ratio.</li>
-<li>Use attribute filtering for named, typed structured fields.</li>
-<li>Use <code>extra_info</code> when metadata is a fixed-size byte payload stored with vectors.</li>
-</ul>
-<p>The most confusing part is true / false semantics:</p>
-<ul>
-<li><code>Bitset::Test(id)</code> returns <code>true</code> to filter out this id.</li>
-<li>A lambda returns <code>true</code> to filter out this id.</li>
-<li><code>Filter::CheckValid(id)</code> returns <code>true</code> to keep this id.</li>
-<li><code>Filter::CheckValid(const char*)</code> returns <code>true</code> to keep the vector.</li>
-</ul>
-<p>When using bitset filtering, keep ids in <code>[0, 2^32)</code> when possible to avoid
-low-32-bit collisions. If the predicate is very selective, graph search may need
-to expand more candidates to collect enough valid results. For HGraph, consider
-<code>brute_force_threshold</code> so highly selective filters can automatically fall back
-to brute-force scanning.</p>
-<p>Related pages: <a href="../advanced/filtered_search.html">Filtering and Hybrid Search</a>,
-<a href="../advanced/extra_info.html">Extra Info</a>.</p>
+<p>Pick the narrowest mechanism that matches how your metadata is stored:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Approach</th><th>Return value meaning</th><th>Best when</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Bitset</code></td><td><code>Test(id) == true</code> removes the id</td><td>You exclude a known id set, such as tombstones or blocklists.</td></tr>
+<tr><td>Lambda <code>std::function&lt;bool(int64_t)&gt;</code></td><td><code>true</code> removes the id</td><td>You need short inline exclusion logic.</td></tr>
+<tr><td><code>vsag::Filter</code> subclass</td><td><code>CheckValid(id) == true</code> keeps the id</td><td>Logic is complex, or you can report a pass ratio through <code>ValidRatio()</code>.</td></tr>
+<tr><td>Attribute filter (<code>SearchRequest</code>)</td><td>Expression match keeps the vector</td><td>You filter on named, typed fields, such as <code>category = "book" AND price &lt;= 100</code>.</td></tr>
+<tr><td><a href="../advanced/extra_info.html"><code>extra_info</code></a> filter</td><td><code>CheckValid(const char*) == true</code> keeps the vector</td><td>Metadata is a fixed-size byte payload stored with each vector.</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>Bitset</code> and lambdas use removal polarity; <code>Filter</code> uses keep polarity. Keep bitset ids in <code>[0, 2^32)</code> to avoid low-32-bit collisions. A very selective filter forces graph search to expand more candidates; on HGraph, set <code>brute_force_threshold</code> so such filters fall back to a brute-force scan.</p>
+<p>Related pages: <a href="../advanced/filtered_search.html">Filtering and Hybrid Search</a>, <a href="../advanced/extra_info.html">Extra Info</a>.</p>
 <h2 id="why-do-c-abi-structs-use-lower_case-while-internal-c-and-test-structs-use-camelcase"><a class="header" href="#why-do-c-abi-structs-use-lower_case-while-internal-c-and-test-structs-use-camelcase">Why do C ABI structs use <code>lower_case</code> while internal C++ and test structs use <code>CamelCase</code>?</a></h2>
-<p>VSAG intentionally separates naming rules across three layers so the public C
-interface stays idiomatic for C/FFI callers while the rest of the repository
-stays consistent and easy to lint.</p>
-<ol>
-<li>
-<p><strong>Public C ABI opaque handles use <code>lower_case</code> (<code>vsag_*</code>)</strong></p>
-<p>The public C ABI in <code>include/vsag/vsag_c_api.h</code> exposes opaque handles such as
-<code>struct vsag_index</code> (<code>vsag_index_t</code>), <code>struct vsag_dataset</code> (<code>vsag_dataset_t</code>),
-and <code>struct vsag_error</code> (<code>vsag_error_t</code>).</p>
-<p>Why:</p>
+<p>VSAG applies one naming rule per layer, so the public C interface stays idiomatic for C and FFI callers while the rest of the repository follows one lintable style:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Layer</th><th>Naming</th><th>Reason</th></tr>
+</thead>
+<tbody>
+<tr><td>Public C ABI handles in <code>include/vsag/vsag_c_api.h</code></td><td><code>lower_case</code> with a library prefix: <code>struct vsag_index</code> (<code>vsag_index_t</code>), <code>vsag_dataset_t</code>, <code>vsag_error_t</code></td><td>C hosts and FFI bindings expect the <code>&lt;lib&gt;_&lt;type&gt;_t</code> convention used by RocksDB, DuckDB, SQLite, libuv, and libgit2. Renaming would break ABI and source expectations.</td></tr>
+<tr><td>Internal C++ structs, including helpers in the C ABI implementation</td><td><code>CamelCase</code>, for example <code>DatasetView</code>, <code>EngineState</code>, <code>LogSink</code></td><td>VSAG follows Google C++ naming: types use <code>CamelCase</code>, variables and free functions use <code>lower_case</code>.</td></tr>
+<tr><td>Structs in <code>.c</code> test and client files such as <code>tests/c_client/vsag_c_client.c</code></td><td><code>CamelCase</code>, for example <code>struct MemoryStorage</code></td><td>The repository has few <code>.c</code> files, so one repository-wide rule with a small allowlist keeps linting simple and remains valid C11.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Only the declared public handles are allowlisted, in <code>.clang-tidy</code> (<code>StructIgnoredRegexp</code>) and <code>scripts/linters/check-struct-names.py</code>. This keeps C-style structs out of the C++ implementation. If VSAG later ships a large standalone C SDK, a separate rule for <code>.c</code> files would be reasonable.</p>
+<p>Rules for contributors:</p>
 <ul>
-<li>This boundary is designed for pure C hosts and cross-language FFI bindings
-(Python, Go, Rust, Java, Node.js), not C++ callers.</li>
-<li>Prefixed lowercase <code>snake_case</code> (<code>&lt;lib&gt;_&lt;type&gt;</code> / <code>&lt;lib&gt;_&lt;type&gt;_t</code>) is the
-established C ecosystem convention used by widely adopted C APIs of C++
-engines (for example RocksDB, DuckDB, SQLite, libuv, and libgit2).</li>
-<li>Renaming these public handle tags to <code>CamelCase</code> would go against C idioms
-and break ABI/source expectations, so VSAG explicitly allowlists only this
-finite set of public C ABI handle tags in both <code>.clang-tidy</code>
-(<code>StructIgnoredRegexp</code>) and <code>scripts/linters/check-struct-names.py</code>.</li>
+<li>For a new public C ABI opaque handle in <code>include/vsag/vsag_c_api.h</code>, use <code>vsag_&lt;name&gt;</code> / <code>vsag_&lt;name&gt;_t</code>. Then update <code>C_ABI_TAGS</code> in <code>scripts/linters/check-struct-names.py</code> and <code>StructIgnoredRegexp</code> in <code>.clang-tidy</code>; <code>tests/scripts/check_struct_names_test.py</code> checks that both lists match.</li>
+<li>For any other named <code>struct</code>, in C++ code, C ABI helpers, or C client tests, use <code>CamelCase</code>.</li>
 </ul>
-</li>
-<li>
-<p><strong>Internal C++ structs use <code>CamelCase</code> (including inside C ABI implementation files)</strong></p>
-<p>Even inside <code>src/vsag_c_api.cpp</code> and <code>src/vsag_c_api_internal.h</code>, internal
-helper structs such as <code>DatasetView</code>, <code>EngineState</code>, and <code>LogSink</code> must use
-<code>CamelCase</code>.</p>
-<p>Why:</p>
-<ul>
-<li>VSAG is a C++-first codebase following Google C++ naming conventions: types
-(<code>class</code>, <code>struct</code>, type template parameters) use <code>CamelCase</code>, while
-variables and free functions use <code>lower_case</code>.</li>
-<li>Keeping types visually distinct from variables and functions makes
-template-heavy code, RAII wrappers, and distance kernels easier to read.</li>
-<li>Limiting the <code>lower_case</code> allowlist to the declared public opaque handles
-prevents C-style internal structs from leaking into the C++ implementation
-and splitting the codebase into two competing styles.</li>
-</ul>
-</li>
-<li>
-<p><strong>Pure <code>.c</code> test and client files also use <code>CamelCase</code> structs today</strong></p>
-<p>Files such as <code>tests/c_client/vsag_c_client.c</code> are also checked by
-<code>scripts/linters/check-struct-names.py</code> and therefore name local structs in
-<code>CamelCase</code> (for example <code>struct MemoryStorage</code>).</p>
-<p>Why:</p>
-<ul>
-<li>Mixed C/C++ repositories generally choose between two trade-offs for <code>.c</code>
-files:
-<ul>
-<li><em>Language-split rules</em>: exempt <code>.c</code> files from C++ naming checks so C
-tests and examples can use C-style <code>snake_case</code> structs. This pays off
-when a repository maintains a large standalone C codebase or many C
-examples.</li>
-<li><em>Single repository-wide rule with a minimal allowlist</em>: enforce
-<code>CamelCase</code> across all tracked C/C++ files and exempt only the declared
-public C ABI handles.</li>
-</ul>
-</li>
-<li>Because VSAG is predominantly C++ and only maintains a handful of <code>.c</code>
-files (mainly C ABI smoke tests and build probes), a single repository-wide
-rule keeps linter maintenance minimal, avoids file-extension loopholes, and
-remains completely valid standard C11. If VSAG later grows a large
-standalone C SDK or extensive C examples, scoping <code>.c</code> files under a
-separate C naming rule would be a natural evolution.</li>
-</ul>
-</li>
-</ol>
-<p>Practical rule of thumb for contributors:</p>
-<ul>
-<li>Adding a new <strong>public C ABI opaque handle</strong> in <code>include/vsag/vsag_c_api.h</code>:
-use <code>vsag_&lt;name&gt;</code> / <code>vsag_&lt;name&gt;_t</code>, and update both <code>C_ABI_TAGS</code> in
-<code>scripts/linters/check-struct-names.py</code> and <code>StructIgnoredRegexp</code> in
-<code>.clang-tidy</code> (verified by <code>tests/scripts/check_struct_names_test.py</code>).</li>
-<li>Adding <strong>any other named <code>struct</code></strong> (in C++ code, C ABI implementation
-helpers, or C client tests): use <code>CamelCase</code>.</li>
-</ul>
-<p>Related pages: <a href="../development/coding_style.html">C++ Coding Guide</a>,
-<a href="../guide/c_api.html">C API</a>.</p>
+<p>Related pages: <a href="../development/coding_style.html">C++ Coding Guide</a>, <a href="../guide/c_api.html">C API</a>.</p>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../resources/check_compatibility.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../resources/filing_issues_with_agent.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
@@ -683,7 +696,7 @@ helpers, or C client tests): use <code>CamelCase</code>.</li>
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../resources/check_compatibility.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../resources/filing_issues_with_agent.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 

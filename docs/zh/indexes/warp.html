@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-74594e1f.js";
+            window.path_to_searchindex_js = "../searchindex-3c07eac1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba16e64.js"></script>
+        <script src="../toc-1a5699f5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,139 +524,145 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="warp"><a class="header" href="#warp">WARP</a></h1>
-<p>WARP 是 VSAG 的<strong>多向量精确检索</strong>索引。它把每篇文档存成一组 token 级向量，而不是单个
-embedding，对应 ColBERT 这类 late-interaction 模型的表示方式；相关性用 <strong>MaxSim</strong> 打分
-（对每个查询 token 取最相似的文档 token，再对查询 token 求和）。</p>
-<p>WARP 没有独立的算法实现：它就是运行在多向量模式下的 <a href="brute_force.html">BruteForce</a>。
-<code>Factory::CreateIndex("warp", ...)</code> 会创建 <code>IndexImpl&lt;BruteForce&gt;</code>，并写入一个隐藏的内部
-标记（<code>_warp_mode</code>）把底层 datacell 切换成多向量版本。由于是全量扫描，在配置的量化器下
-结果是精确的。</p>
+                        <!-- vsag-doc
+tier: 2
+category: index
+status: specialized
+languages: cpp
+-->
+<h1 id="warp"><a class="header" href="#warp">WARP</a></h1>
+<p>WARP 是 VSAG 面向 ColBERT 等后期交互（Late-Interaction）模型的精确多向量检索索引。它将每篇文档存储为变长的 token 向量集合，并在查询时对所有存活文档逐一执行精确的 MaxSim 距离打分。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>能力项</th><th>取值</th></tr>
+</thead>
+<tbody>
+<tr><td>工厂名称</td><td><code>"warp"</code></td></tr>
+<tr><td>层级 / 状态</td><td>Tier 2 — 专用索引</td></tr>
+<tr><td>支持的 <code>dtype</code></td><td><code>float32</code>（<code>Dataset::MultiVectors</code>）、<code>float16</code>（<code>Dataset::Float16MultiVectors</code>）</td></tr>
+<tr><td>支持的 <code>metric_type</code></td><td><code>ip</code>、<code>l2</code>（不支持 <code>cosine</code>）</td></tr>
+<tr><td>基础量化器</td><td><code>fp32</code>、<code>fp16</code>、<code>bf16</code>、<code>sq8_uniform</code>、<code>int8</code></td></tr>
+<tr><td>支持的操作</td><td><code>Build</code>、<code>Train</code>、<code>Add</code>、<code>Remove</code>（仅 <code>MARK_REMOVE</code>）、<code>KnnSearch</code>、<code>RangeSearch</code>（<code>fp32</code> / <code>bf16</code>）、<code>CalcDistanceById</code>（<code>DatasetPtr</code>）、<code>Clone</code></td></tr>
+<tr><td>持久化接口</td><td><code>SerializeStreaming</code> / <code>Index::Load</code> 与 <code>Serialize</code> / <code>Deserialize</code></td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="适用场景与选型边界"><a class="header" href="#适用场景与选型边界">适用场景与选型边界</a></h2>
 <ul>
-<li>Source: <code>src/algorithm/bruteforce/bruteforce.{h,cpp}</code>、<code>src/datacell/multi_vector_datacell.{h,inl}</code>、<code>src/quantization/multi_vector_computer.cpp</code></li>
-<li>Example: <a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/110_index_warp.cpp"><code>examples/cpp/110_index_warp.cpp</code></a></li>
+<li><strong>优先选择 WARP</strong>：生成精确 MaxSim 评测真值（Ground Truth），或承载数千篇规模以内、要求零路由损失的中小规模多向量文档集合。</li>
+<li><strong>改选 <a href="simq.html">SIMQ</a></strong>：中大规模 <code>"ip"</code> 多向量语料，需要借助两阶段代表图粗排与 MaxSim 精排将检索延迟降至亚线性；详见<a href="../scenarios/multi_vector_search.html">多向量检索</a>。</li>
+<li><strong>改选 <a href="brute_force.html">BruteForce</a></strong>：每条数据仅对应单条稠密向量而非 token 向量集合。</li>
 </ul>
-<h2 id="工作原理"><a class="header" href="#工作原理">工作原理</a></h2>
-<ol>
-<li><strong>构建。</strong> 文档被追加进一个扁平的多向量存储，每条记录是 <code>uint32</code> 的 token 数，紧跟
-相应数量的编码后 token 向量。没有图结构、没有聚类；需要训练的量化器（<code>fp16</code>、
-<code>sq8_uniform</code>、<code>int8</code>）在第一批插入时对所有 token 跑一次训练，<code>fp32</code> / <code>bf16</code> 不训练。</li>
-<li><strong>追加。</strong> 新文档直接追加，没有重平衡成本；重复的 label 会通过 <code>failed_ids</code> 返回。</li>
-<li><strong>检索。</strong> 每篇文档都会被解码并与查询多向量比较：对每个查询 token 选出最近的文档
-token，再把各 token 的距离累加。top-k 堆按序填满，可用 <code>parallelism</code> 检索参数把单次
-查询切分到多个线程。</li>
-</ol>
-<p>MaxSim 需要一个“距离”，所以单 token 项在 <code>ip</code> 下是 <code>1 - &lt;q, d&gt;</code>，在 <code>l2</code> 下是
-<code>||q - d||^2</code>。因此 <code>ip</code> 下内积越大越接近，而两种 metric 返回的都是距离（越小越好）。</p>
-<h2 id="快速开始"><a class="header" href="#快速开始">快速开始</a></h2>
+<h2 id="快速示例"><a class="header" href="#快速示例">快速示例</a></h2>
+<p>多向量载荷类型（<code>vsag::MultiVector</code>、<code>vsag::MultiVector16</code> 与 <code>Dataset::MultiVectorDim</code>）当前仅提供 C++ 接口（<code>include/vsag/dataset.h</code>）。检索时请将 <code>"parallelism"</code> 等选项直接写在 JSON 根层。</p>
+<h3 id="c"><a class="header" href="#c">C++</a></h3>
 <pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
-std::string build_params = R"({
-    "dtype": "float32",
-    "metric_type": "ip",
-    "dim": 128
-})";
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
 
-auto index = vsag::Factory::CreateIndex("warp", build_params).value();
+int main() {
+    constexpr int64_t dim = 32;
+    constexpr int64_t num_docs = 100;
+    constexpr uint32_t tokens_per_doc = 6;
 
-// 每篇文档都是维度为 `dim` 的一组 token 向量。
-std::vector&lt;vsag::MultiVector&gt; multi_vectors(num_docs);
-for (int64_t i = 0; i &lt; num_docs; ++i) {
-    multi_vectors[i].len_ = token_count_of_doc_i;          // token 数
-    multi_vectors[i].vectors_ = token_vectors_of_doc_i;    // len_ * dim 个 float
+    std::vector&lt;int64_t&gt; ids(num_docs);
+    std::vector&lt;float&gt; token_pool(num_docs * tokens_per_doc * dim, 0.1F);
+    std::vector&lt;vsag::MultiVector&gt; docs(num_docs);
+    for (int64_t i = 0; i &lt; num_docs; ++i) {
+        ids[i] = i;
+        docs[i].len_ = tokens_per_doc;
+        docs[i].vectors_ = token_pool.data() + i * tokens_per_doc * dim;
+    }
+
+    const std::string build_params = R"({
+        "dtype": "float32",
+        "metric_type": "ip",
+        "dim": 32
+    })";
+    auto index_res = vsag::Factory::CreateIndex("warp", build_params);
+    if (!index_res.has_value()) {
+        std::cerr &lt;&lt; index_res.error().message &lt;&lt; "\n";
+        return 1;
+    }
+    auto index = index_res.value();
+
+    auto base = vsag::Dataset::Make();
+    base-&gt;NumElements(num_docs)
+        -&gt;Dim(dim)
+        -&gt;Ids(ids.data())
+        -&gt;MultiVectors(docs.data())
+        -&gt;MultiVectorDim(dim)
+        -&gt;Owner(false);
+    if (auto res = index-&gt;Build(base); !res.has_value()) {
+        std::cerr &lt;&lt; res.error().message &lt;&lt; "\n";
+        return 1;
+    }
+
+    vsag::MultiVector query_mv{tokens_per_doc, token_pool.data()};
+    auto query = vsag::Dataset::Make();
+    query-&gt;NumElements(1)
+        -&gt;Dim(dim)
+        -&gt;MultiVectors(&amp;query_mv)
+        -&gt;MultiVectorDim(dim)
+        -&gt;Owner(false);
+
+    auto result = index-&gt;KnnSearch(query, /*topk=*/5, R"({"parallelism": 4})").value();
+    std::cout &lt;&lt; "top-1 id=" &lt;&lt; result-&gt;GetIds()[0]
+              &lt;&lt; " dist=" &lt;&lt; result-&gt;GetDistances()[0] &lt;&lt; "\n";
+    return 0;
 }
-
-auto base = vsag::Dataset::Make();
-base-&gt;NumElements(num_docs)
-    -&gt;Dim(dim)
-    -&gt;Ids(ids)
-    -&gt;MultiVectors(multi_vectors.data())
-    -&gt;MultiVectorDim(dim)
-    -&gt;Owner(true);
-index-&gt;Build(base);
-
-auto query = vsag::Dataset::Make();
-query-&gt;NumElements(1)
-    -&gt;Dim(dim)
-    -&gt;MultiVectors(&amp;query_multi_vector)   // 一个 vsag::MultiVector
-    -&gt;MultiVectorDim(dim)
-    -&gt;Owner(false);
-
-auto result = index-&gt;KnnSearch(query, topk, R"({"parallelism": 4})").value();
 </code></pre>
-<p>检索 JSON 很宽松，但只有 <code>brute_force</code> 和 <code>hgraph</code> 这两个子对象名会被识别；由于 WARP 复用
-BruteForce 的检索参数解析器，<code>{"warp": {...}}</code> 会被当作根对象处理，写在 <code>warp</code> 里的键全部被忽略。
-要让检索参数生效，请直接写在根层（例如 <code>{"parallelism": 4}</code>）。</p>
-<h2 id="构建参数"><a class="header" href="#构建参数">构建参数</a></h2>
-<p>顶层字段是 <code>dim</code>、<code>dtype</code>、<code>metric_type</code>：</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>参数</th><th>取值</th><th>说明</th></tr>
-</thead>
-<tbody>
-<tr><td><code>dim</code></td><td>正整数</td><td>token 维度，必填</td></tr>
-<tr><td><code>dtype</code></td><td><code>float32</code> / <code>float16</code></td><td>token 输入类型，与 <code>base_quantization_type</code> 独立。</td></tr>
-<tr><td><code>metric_type</code></td><td><code>ip</code> / <code>l2</code></td><td><code>cosine</code> 会在检索阶段被 <code>MultiVectorComputer</code> 拒绝</td></tr>
-</tbody>
-</table>
-</div>
-<p><code>index_param</code> 只接受下面这些键，其他键会抛 <code>invalid config param: &lt;key&gt;</code>：</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
-</thead>
-<tbody>
-<tr><td><code>base_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>存储 token 向量的量化器：<code>fp32</code>、<code>fp16</code>、<code>bf16</code>、<code>sq8_uniform</code>、<code>int8</code>。<code>fp16</code>、<code>sq8_uniform</code>、<code>int8</code> 需要显式训练。</td></tr>
-<tr><td><code>base_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>token 存储的 IO 后端：<code>block_memory_io</code>、<code>memory_io</code>、<code>buffer_io</code>、<code>async_io</code>、<code>uring_io</code>、<code>mmap_io</code>；加载序列化索引时使用 <code>reader_io</code>。</td></tr>
-<tr><td><code>base_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>磁盘型 <code>base_io_type</code> 的文件路径。两个索引共用同一路径并同时写入会损坏存储，请为每次构建指定不同路径。</td></tr>
-<tr><td><code>resize_increase_count_bit</code></td><td>int</td><td><code>10</code></td><td>存储扩容时增量批次的 <code>log2</code>，取值需在 <code>[1, 31]</code> 内。</td></tr>
-</tbody>
-</table>
-</div>
-<p>WARP 比 <a href="brute_force.html">BruteForce</a> 更窄。以下 BruteForce 构建键<strong>不被</strong> WARP 接受，会抛
-<code>invalid config param</code>：<code>precise_quantization_type</code>、<code>precise_io_type</code>、<code>precise_file_path</code>、
-<code>base_pq_dim</code>、<code>thread_count</code>、<code>store_raw_vector</code>、<code>use_attribute_filter</code>、<code>use_residual</code>。
-WARP 只构建一份多向量底座存储，没有精排编码，也没有 extra info 存储。</p>
-<p>使用 <code>dtype: "float16"</code> 时，将 IEEE FP16 位模式放入 <code>vsag::MultiVector16</code>，通过 <code>Dataset::Float16MultiVectors(...)</code> 传入，并照常设置 <code>MultiVectorDim</code>。构建、增量写入、检索及基于 Dataset 的按 ID 计算距离均使用同一种输入表示。序列化的 token 存储格式不变。</p>
-<h2 id="检索参数"><a class="header" href="#检索参数">检索参数</a></h2>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
-</thead>
-<tbody>
-<tr><td><code>parallelism</code></td><td>int</td><td><code>1</code></td><td>把单次查询的扫描切分到该数量的线程；<code>&lt;= 0</code> 按 <code>1</code> 处理。</td></tr>
-<tr><td><code>use_extra_info_filter</code></td><td>bool</td><td><code>false</code></td><td>扫描时按 extra info 谓词过滤候选 id。只有创建索引时给了顶层 <code>extra_info_size</code> 才有意义。</td></tr>
-<tr><td><code>threshold</code></td><td>float</td><td>—（不过滤）</td><td>根层键，由 <code>ParseSearchThreshold</code> 读取；距离高于阈值的结果会从 top-k 中剔除，必须是有限数值。</td></tr>
-</tbody>
-</table>
-</div>
-<p><code>timeout_ms</code>、<code>factor</code>、<code>enable_reorder</code> 会被共享的检索解析器接受，但 WARP <strong>不使用</strong>它们：
-全量扫描没有时间上限，<code>factor</code> 不会改变精确检索的候选集，也不存在重排阶段。</p>
-<h2 id="运维说明"><a class="header" href="#运维说明">运维说明</a></h2>
+<h3 id="可运行示例"><a class="header" href="#可运行示例">可运行示例</a></h3>
 <ul>
-<li><strong>删除。</strong> 只支持 <code>MARK_REMOVE</code>；<code>FORCE_REMOVE</code> 会报错
-（<code>multi-vector mode only supports MARK_REMOVE</code>）。标记不存在或已删除的 id 是空操作。</li>
-<li><strong>不支持属性过滤。</strong> WARP 的 <code>use_attribute_filter</code> 恒为 false，因此带属性表达式的
-<code>SearchWithRequest</code> 会报 <code>attribute filter is not available</code>。请改用基于 id 的过滤
-（见 <a href="../advanced/filtered_search.html">带过滤的搜索</a>）。</li>
-<li><strong>不支持向量更新。</strong> <code>UpdateVector</code> 需要单条稠密 FP32 向量，多向量索引下会被拒绝；请
-重建索引或先删后加。</li>
-<li><strong>内存估算。</strong> <code>EstimateMemory</code> 假定每篇文档平均 10 个 token，并按每个 token
-<code>dim * sizeof(float)</code> 计算，因此对真实多向量语料只是近似值。</li>
+<li>多向量精确检索独立示例：<code>examples/cpp/110_index_warp.cpp</code>。</li>
+<li>与 <a href="simq.html">SIMQ</a> 同数据集对比：<a href="../scenarios/multi_vector_search.html">多向量检索</a>。</li>
 </ul>
-<h2 id="何时选择-warp"><a class="header" href="#何时选择-warp">何时选择 WARP</a></h2>
-<p>当文档是 token 集合、并且 MaxSim 质量比延迟更重要时使用 WARP：它在中等规模语料上给出
-精确的 late-interaction 分数。若需要图加速的多向量检索和两阶段粗排/精排流程，请使用
-<a href="simq.html">SIMQ</a>。</p>
-<h2 id="相关文档"><a class="header" href="#相关文档">相关文档</a></h2>
+<h2 id="构建参数"><a class="header" href="#构建参数">构建参数</a></h2>
+<p>顶层公共字段必须指定正整数 <code>dim</code>（单 token 维度）、<code>dtype</code>（<code>"float32"</code> 或 <code>"float16"</code>）以及 <code>metric_type</code>（<code>"ip"</code> 或 <code>"l2"</code>）。<code>index_param</code> 为可选项，且<strong>仅接受</strong>下表中的四个键；传入任何其他键（包括单向量 BruteForce 的 <code>precise_*</code>、<code>base_pq_dim</code>、<code>thread_count</code>、<code>store_raw_vector</code>、<code>use_attribute_filter</code> 或 <code>use_residual</code>）均会报 <code>invalid config param</code>。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>base_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Token 存储编码：<code>fp32</code>、<code>fp16</code>、<code>bf16</code>、<code>sq8_uniform</code> 或 <code>int8</code>（其中 <code>fp16</code>、<code>sq8_uniform</code>、<code>int8</code> 需在 <code>Build</code> 或 <code>Train</code> 时校准）。</td></tr>
+<tr><td><code>base_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>Token 存储 IO 后端：<code>block_memory_io</code>、<code>memory_io</code>、<code>buffer_io</code>、<code>async_io</code>、<code>uring_io</code>、<code>mmap_io</code> 或 <code>reader_io</code>。</td></tr>
+<tr><td><code>base_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>磁盘型 <code>base_io_type</code> 的文件路径；不同索引实例请使用互不冲突的独立路径。</td></tr>
+<tr><td><code>resize_increase_count_bit</code></td><td>int</td><td><code>10</code></td><td>容量增长批次的 <code>log2</code> 值（范围 <code>[1, 31]</code>；<code>10</code> 表示每次按 1024 篇文档扩容）。</td></tr>
+</tbody>
+</table>
+</div>
 <ul>
-<li><a href="simq.html">SIMQ</a> — 近似多向量检索，带 MaxSim 精排</li>
-<li><a href="brute_force.html">BruteForce</a> — WARP 所基于的单向量精确基线</li>
-<li><a href="../advanced/filtered_search.html">带过滤的搜索</a> — id 与函数过滤</li>
-<li><a href="../resources/index_parameters.html">索引参数</a> — 跨索引参数总览</li>
+<li><strong>半精度输入（<code>dtype: "float16"</code>）</strong>：将 IEEE 754 FP16 位模式填入 <code>vsag::MultiVector16</code>（<code>uint16_t* vectors_</code>），在 <code>Build</code>、<code>Add</code>、检索及 <code>CalcDistanceById</code> 中统一通过 <code>Dataset::Float16MultiVectors(...)</code> 传入并设置 <code>MultiVectorDim(dim)</code>。</li>
+<li><strong>浮点 token 压缩选型</strong>：对浮点多向量输入做压缩时，优先选择 <code>sq8_uniform</code>、<code>fp16</code> 或 <code>bf16</code>，避免在浮点输入上配置 <code>int8</code>。</li>
+</ul>
+<h2 id="搜索参数"><a class="header" href="#搜索参数">搜索参数</a></h2>
+<p>请直接将检索参数写在 JSON 根层（如 <code>{"parallelism": 4}</code>）或 <code>"brute_force"</code> 子对象内。<strong>不要</strong>嵌套在 <code>{"warp": {...}}</code> 中——解析器不识别 <code>"warp"</code> 子对象名，写在其中的参数会被忽略。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>parallelism</code></td><td>int</td><td><code>1</code></td><td>单次查询内部的并行文档扫描线程数（<code>&lt;= 0</code> 钳制为 <code>1</code>；需通过带线程池 <code>Resource</code> 的 <code>Engine</code> 创建索引）。</td></tr>
+<tr><td><code>threshold</code></td><td>float</td><td>未设置</td><td>根级有限浮点 <code>KnnSearch</code> 距离上限；距离超过该阈值的文档会被剔除。</td></tr>
+<tr><td><code>enable_reorder</code>, <code>factor</code>, <code>timeout_ms</code>, <code>use_extra_info_filter</code></td><td>bool / float / int / bool</td><td><code>true</code> / <code>0.0</code> / 不限 / <code>false</code></td><td>共享解析器保留的兼容字段；WARP 无重排与 extra-info 存储，不会消费它们。</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="工作原理"><a class="header" href="#工作原理">工作原理</a></h2>
+<p>WARP 将变长多向量文档顺序追加到扁平 token 存储中，每条记录依次保存 <code>uint32</code> 类型的 token 数量及对应数量的编码 token 向量。检索时，WARP 解码每篇通过可选 ID 过滤的存活文档并计算精确 MaxSim 距离：对查询中的每个 token $q_i$，在文档全部 token $d_j$ 中找出最小单 token 距离（<code>"ip"</code> 下为 $1 - \langle q_i, d_j \rangle$，<code>"l2"</code> 下为 $|q_i - d_j|^2$），再对所有查询 token 求和。返回距离始终越小越相似（<code>"ip"</code> 下当内积大于 <code>1.0</code> 时距离可为负数）。当索引挂载了 <code>Engine</code> 线程池且 <code>parallelism &gt; 1</code> 时，文档扫描范围会切分至多个线程并行计算并归并到最终的 top-<code>k</code> 堆。</p>
+<h2 id="约束与常见问题"><a class="header" href="#约束与常见问题">约束与常见问题</a></h2>
+<ul>
+<li><strong>检索参数必须放在根层</strong>：写成 <code>{"warp": {"parallelism": 4}}</code> 会导致 <code>parallelism</code> 保持默认值 <code>1</code>，请直接传 <code>{"parallelism": 4}</code>。</li>
+<li><strong>缓冲区所有权与非空校验</strong>：每篇文档与查询都必须满足 <code>len_ &gt;= 1</code>，且 <code>MultiVectorDim(dim)</code> 与顶层 <code>dim</code> 一致。当多个元素的 <code>vectors_</code> 切片指向同一块连续内存时，务必设置 <code>Owner(false)</code>，否则默认的 <code>Owner(true)</code> 会对每个元素的 <code>vectors_</code> 单独执行 <code>delete[]</code>。</li>
+<li><strong>单查询限制与距离量纲</strong>：<code>KnnSearch</code>、<code>RangeSearch</code> 与 <code>CalcDistanceById</code>（<code>DatasetPtr</code> 重载）均要求 <code>query-&gt;GetNumElements() == 1</code>。由于总距离由 $|Q|$ 个查询 token 项累加而成，设定 <code>RangeSearch</code> 的 <code>radius</code> 或 <code>KnnSearch</code> 的 <code>threshold</code> 时须按查询 token 数 $|Q|$ 等比例缩放。</li>
+<li><strong>训练型编码的功能边界</strong>：<code>fp32</code> 与 <code>bf16</code> 支持对空索引直接 <code>Add</code> 以及执行 <code>RangeSearch</code>；而 <code>fp16</code>、<code>sq8_uniform</code> 与 <code>int8</code> 会置位 <code>NEED_TRAIN</code>（须先 <code>Build</code> 或 <code>Train</code>），且不声明 <code>RangeSearch</code>。</li>
+<li><strong>更新、过滤与内存估算</strong>：<code>Remove</code> 仅支持 <code>RemoveMode::MARK_REMOVE</code>（<code>FORCE_REMOVE</code> 与 <code>UpdateVector</code> 会报错；<code>Add</code> 遇到重复 ID 会放入 <code>failed_ids</code> 返回）。WARP 不支持属性过滤与 <code>extra_info</code>，请改用基于 ID 的过滤器（<code>Bitset</code>、回调或 <code>vsag::Filter</code>）；详见<a href="../advanced/filtered_search.html">过滤与混合搜索</a>。<code>EstimateMemory</code> 按每篇文档平均 10 个 <code>fp32</code> token 做粗略估算。</li>
 </ul>
 
                     </main>
@@ -447,7 +673,7 @@ WARP 只构建一份多向量底座存储，没有精排编码，也没有 extra
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../quantization/index.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../indexes/sindi.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -461,7 +687,7 @@ WARP 只构建一份多向量底座存储，没有精排编码，也没有 extra
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../quantization/index.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../indexes/sindi.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

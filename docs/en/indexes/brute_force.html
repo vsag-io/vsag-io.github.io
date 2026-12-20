@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,201 +524,157 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="bruteforce"><a class="header" href="#bruteforce">BruteForce</a></h1>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/indexes/brute_force-overview.svg" alt="BruteForce: vectors live in a flat store; the query is compared against every stored vector, with optional intra-query parallelism splitting the scan across threads, and the smallest distances are kept in a top-k heap"><span class="img-wrapper"><img src="../figures/indexes/brute_force-overview.svg" alt="BruteForce: vectors live in a flat store; the query is compared against every stored vector, with optional intra-query parallelism splitting the scan across threads, and the smallest distances are kept in a top-k heap"></span></label></p>
-<p>BruteForce is VSAG’s <strong>exact, flat</strong> index. At query time it scores the query against every
-vector in the corpus and returns the true top-k — no graph traversal, no inverted lists, no
-approximation. Its main role is to be the <strong>ground-truth baseline</strong> that approximate indexes
-(HGraph, IVF, …) are evaluated against, but it is also a reasonable production choice for small
-corpora or for workloads where 100% recall is mandatory.</p>
+                        <!-- vsag-doc
+tier: 2
+category: index
+status: specialized
+languages: cpp, python
+-->
+<h1 id="bruteforce"><a class="header" href="#bruteforce">BruteForce</a></h1>
+<p>BruteForce is VSAG’s exact flat index for dense single-vector similarity search. It evaluates queries exhaustively against every live vector without graph or bucket routing, serving as the 100%-recall ground-truth baseline and a zero-tuning option for small collections.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Capability</th><th>Value</th></tr>
+</thead>
+<tbody>
+<tr><td>Factory name</td><td><code>"brute_force"</code></td></tr>
+<tr><td>Tier / Status</td><td>Tier 2 — Specialized</td></tr>
+<tr><td>Supported <code>dtype</code></td><td><code>float32</code>, <code>float16</code>, <code>bfloat16</code></td></tr>
+<tr><td>Supported <code>metric_type</code></td><td><code>l2</code>, <code>ip</code>, <code>cosine</code></td></tr>
+<tr><td>Base quantizers</td><td><code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8</code>, <code>sq4</code>, <code>sq8_uniform</code>, <code>sq4_uniform</code>, <code>sq8_local</code>, <code>sq4_local</code>, <code>pq</code>, <code>pqfs</code>, <code>rabitq</code>, <code>saq</code></td></tr>
+<tr><td>Operations</td><td><code>Build</code>, <code>Train</code>, <code>Add</code>, <code>Remove</code> (<code>MARK_REMOVE</code> and <code>FORCE_REMOVE</code>), <code>UpdateVector</code>, <code>UpdateAttribute</code>, <code>UpdateExtraInfo</code>, <code>KnnSearch</code>, <code>RangeSearch</code>, <code>CalcDistanceById</code>, <code>Clone</code></td></tr>
+<tr><td>Persistence</td><td><code>SerializeStreaming</code> / <code>Index::Load</code> and <code>Serialize</code> / <code>Deserialize</code> (<code>pyvsag</code> <code>save</code> / <code>load</code>)</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="when-to-choose"><a class="header" href="#when-to-choose">When to choose</a></h2>
 <ul>
-<li>Source: <code>src/algorithm/bruteforce/bruteforce.{h,cpp}</code></li>
-<li>Example: <a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/105_index_brute_force.cpp"><code>examples/cpp/105_index_brute_force.cpp</code></a></li>
+<li><strong>Choose BruteForce</strong> to compute exact recall ground truth (as used by <a href="../tuning/autotune_and_eval.html#evaluation-tool">Evaluation Tool</a>), to serve small tables (up to tens of thousands of vectors) with zero graph build or parameter tuning, or to isolate quantizer distortion without graph routing effects.</li>
+<li><strong>Choose <a href="lazy_hgraph.html">LazyHGraph</a></strong> when a collection starts small enough for exact flat scans today, but should promote automatically to <a href="hgraph.html">HGraph</a> once it grows past a threshold.</li>
+<li><strong>Choose <a href="hgraph.html">HGraph</a> or <a href="ivf.html">IVF</a></strong> for medium-to-large dense corpora where linear scan latency is too high.</li>
+<li><strong>Choose <a href="warp.html">WARP</a></strong> when each document is a multi-vector token set scored with exact MaxSim rather than a single dense vector.</li>
 </ul>
-<h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
-<ol>
-<li><strong>Build.</strong> Vectors are stored in a single flat data cell encoded by <code>base_quantization_type</code>
-(default <code>fp32</code> — i.e. raw). No graph, no clustering, no training is performed for the
-uncompressed quantizers; PQ/SQ-style quantizers that require training will still run their
-training pass when used.</li>
-<li><strong>Add.</strong> New vectors are appended to the flat store. There is no rebalancing or rebuild cost.</li>
-<li><strong>Search.</strong> For each query the distance is computed against every stored vector under the
-configured <code>metric_type</code> (<code>l2</code>, <code>ip</code>, or <code>cosine</code>), then a top-k heap returns the closest
-ids. Search uses SIMD kernels and supports <strong>intra-query parallelism</strong> — a single query can
-be split across multiple threads via the <code>parallelism</code> search parameter (see
-<code>BruteForce::SearchWithRequest</code> in <code>src/algorithm/bruteforce/bruteforce.cpp</code>).</li>
-</ol>
-<p>Because the index keeps every vector verbatim (modulo the chosen quantizer), the result is
-<strong>exact</strong> when <code>base_quantization_type</code> is <code>fp32</code> and is the standard reference used to compute
-ground truth in the <code>eval_performance</code> tool.</p>
 <h2 id="quick-start"><a class="header" href="#quick-start">Quick start</a></h2>
+<p>For exact search at input precision, pass only the three top-level fields (<code>dtype</code>, <code>metric_type</code>, and <code>dim</code>) and an empty search JSON object <code>"{}"</code>.</p>
+<h3 id="c"><a class="header" href="#c">C++</a></h3>
 <pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
-std::string params = R"({
-    "dtype": "float32",
-    "metric_type": "l2",
-    "dim": 128
-})";
-auto index = vsag::Factory::CreateIndex("brute_force", params).value();
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
 
-// Build.
-auto base = vsag::Dataset::Make();
-base-&gt;NumElements(n)-&gt;Dim(128)-&gt;Ids(ids)-&gt;Float32Vectors(data)-&gt;Owner(false);
-index-&gt;Build(base);
-
-// Search — no index-specific knobs; pass an empty JSON object (or set `parallelism`).
-auto query = vsag::Dataset::Make();
-query-&gt;NumElements(1)-&gt;Dim(128)-&gt;Float32Vectors(q)-&gt;Owner(false);
-auto result = index-&gt;KnnSearch(query, /*topk=*/10, "{}").value();
-</code></pre>
-<p>A full runnable program is at
-<a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/105_index_brute_force.cpp"><code>examples/cpp/105_index_brute_force.cpp</code></a>.</p>
-<h2 id="input-data-type"><a class="header" href="#input-data-type">Input data type</a></h2>
-<p>The public <code>Build</code>, <code>Add</code>, <code>KnnSearch</code>, <code>RangeSearch</code>, and <code>UpdateVector</code> paths accept FP32 vectors only. At runtime, supply vectors via <code>Dataset::Float32Vectors</code>. At index creation, set <code>dtype</code> to <code>"float32"</code>; <code>dtype: "int8"</code> is not supported when creating a BruteForce index.</p>
-<p>The <code>base_quantization_type</code> parameter controls the index’s internal encoding and storage, not the input type. Selecting an internal <code>fp16</code>, <code>bf16</code>, or other quantizer does not enable FP16/BF16 input.</p>
-<h2 id="build-parameters"><a class="header" href="#build-parameters">Build parameters</a></h2>
-<p>The minimal config consists of the three top-level fields (<code>dtype</code>, <code>metric_type</code>, <code>dim</code>).
-For most uses no <code>index_param</code> is needed — that is the form shown in
-<a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/105_index_brute_force.cpp">example 105</a>.
-Advanced users can pass an <code>index_param</code> object to enable quantization or storage tweaks:</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
-</thead>
-<tbody>
-<tr><td><code>base_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td><code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8</code>, <code>sq4</code>, <code>sq8_uniform</code>, <code>sq4_uniform</code>, <code>pq</code>, <code>pqfs</code>, <code>rabitq</code> — see the <a href="../quantization/">Quantization chapter</a> for per-quantizer details</td></tr>
-<tr><td><code>base_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>Storage backend for the encoded vectors. Supports <code>block_memory_io</code>, <code>memory_io</code>, <code>mmap_io</code>, <code>buffer_io</code>, <code>async_io</code>, <code>uring_io</code>, <code>reader_io</code>.</td></tr>
-<tr><td><code>base_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>File path when the base IO type is disk-backed (<code>mmap_io</code>, <code>buffer_io</code>, <code>async_io</code>, <code>uring_io</code>).</td></tr>
-<tr><td><code>base_pq_dim</code></td><td>int</td><td><code>1</code></td><td>Product Quantizer subspace dimension. Effective only when <code>base_quantization_type</code> is <code>pq</code> or <code>pqfs</code>. Must divide <code>dim</code>.</td></tr>
-<tr><td><code>precise_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Quantizer for the precise codes. Always resolved (defaults to <code>fp32</code>); <code>use_residual</code> only toggles the internal <code>use_reorder</code> flag.</td></tr>
-<tr><td><code>precise_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>Storage backend for precise codes. Always resolved; <code>use_residual</code> only toggles <code>use_reorder</code>.</td></tr>
-<tr><td><code>precise_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>File path when the precise IO type is disk-backed.</td></tr>
-<tr><td><code>store_raw_vector</code></td><td>bool</td><td><code>false</code></td><td>When <code>true</code>, sets <code>hold_molds</code> on the <code>fp32</code> and <code>int8</code> base and precise quantizers (other quantizer types ignore the flag). For FP32 cosine, this enables <code>GetRawVectorByIds</code>. Does <strong>not</strong> create a separate raw-vector store.</td></tr>
-<tr><td><code>thread_count</code></td><td>int</td><td><code>1</code></td><td>Sets the internal thread pool size for build operations.</td></tr>
-<tr><td><code>use_attribute_filter</code></td><td>bool</td><td><code>false</code></td><td>Enable attribute-based filtering (see <a href="../advanced/filtered_search.html">Filtering and Hybrid Search</a>)</td></tr>
-<tr><td><code>use_residual</code></td><td>bool</td><td><code>false</code></td><td>Enables precise-code construction (maps to <code>use_reorder</code> internally). Note: BruteForce’s linear scan does <strong>not</strong> perform a reorder step; precise codes have no search-time effect.</td></tr>
-<tr><td><code>resize_increase_count_bit</code></td><td>int</td><td><code>10</code></td><td><code>log2</code> of the slot-growth batch. Valid range is <code>1</code> to <code>31</code>; <code>1</code> grows in 2-slot batches and <code>10</code> in 1,024-slot batches. Smaller values reduce preallocation but can increase reallocations.</td></tr>
-</tbody>
-</table>
-</div>
-<p>Example with <code>sq8</code> quantization for memory savings while keeping linear scan semantics:</p>
-<pre><code class="language-json">{
-    "dtype": "float32",
-    "metric_type": "ip",
-    "dim": 128,
-    "index_param": {
-        "base_quantization_type": "sq8"
+int main() {
+    constexpr int64_t dim = 128;
+    constexpr int64_t num_vectors = 1000;
+    std::vector&lt;int64_t&gt; ids(num_vectors);
+    std::vector&lt;float&gt; vectors(num_vectors * dim, 0.1F);
+    for (int64_t i = 0; i &lt; num_vectors; ++i) {
+        ids[i] = i;
     }
+
+    const std::string build_params = R"({
+        "dtype": "float32",
+        "metric_type": "l2",
+        "dim": 128
+    })";
+    auto index_res = vsag::Factory::CreateIndex("brute_force", build_params);
+    if (!index_res.has_value()) {
+        std::cerr &lt;&lt; index_res.error().message &lt;&lt; "\n";
+        return 1;
+    }
+    auto index = index_res.value();
+
+    auto base = vsag::Dataset::Make();
+    base-&gt;NumElements(num_vectors)-&gt;Dim(dim)-&gt;Ids(ids.data())
+        -&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    if (auto res = index-&gt;Build(base); !res.has_value()) {
+        std::cerr &lt;&lt; res.error().message &lt;&lt; "\n";
+        return 1;
+    }
+
+    auto query = vsag::Dataset::Make();
+    query-&gt;NumElements(1)-&gt;Dim(dim)-&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    auto result = index-&gt;KnnSearch(query, /*topk=*/10, R"({"parallelism": 4})").value();
+    std::cout &lt;&lt; "top-1 id=" &lt;&lt; result-&gt;GetIds()[0]
+              &lt;&lt; " dist=" &lt;&lt; result-&gt;GetDistances()[0] &lt;&lt; "\n";
+    return 0;
 }
 </code></pre>
-<p>When <code>base_quantization_type</code> is set to a quantizer that requires training (<code>sq8</code>,
-<code>sq8_uniform</code>, <code>sq4_uniform</code>, <code>pq</code>, <code>pqfs</code>, <code>rabitq</code>), <code>Build</code> will run the training pass on
-the supplied dataset before adding vectors; the resulting recall is no longer 100%. Only
-<code>fp32</code>, <code>fp16</code>, and <code>bf16</code> skip training and preserve exact distances (modulo numeric
-precision).</p>
-<h2 id="search-parameters"><a class="header" href="#search-parameters">Search parameters</a></h2>
-<p>BruteForce does not expose any index-specific search knobs (no <code>ef</code>, <code>nprobe</code>, etc.). Of
-the <code>IndexSearchParameter</code> fields, only <code>parallelism</code> and <code>use_extra_info_filter</code> are consumed
-by the linear scan; the root-level <code>threshold</code> key is also consumed (read separately).
-The remaining fields are accepted silently:</p>
+<h3 id="python-pyvsag"><a class="header" href="#python-pyvsag">Python (<code>pyvsag</code>)</a></h3>
+<pre><code class="language-python">import json
+import numpy as np
+import pyvsag
+
+dim = 128
+num_elements = 1000
+rng = np.random.default_rng(42)
+vectors = rng.random((num_elements, dim), dtype=np.float32)
+ids = np.arange(num_elements, dtype=np.int64)
+
+index = pyvsag.Index(
+    "brute_force",
+    json.dumps({"dtype": "float32", "metric_type": "l2", "dim": dim}),
+)
+index.build(vectors=vectors, ids=ids, num_elements=num_elements, dim=dim)
+
+hit_ids, hit_dists = index.knn_search(vector=vectors[0], k=10, parameters="{}")
+print(hit_ids, hit_dists)
+</code></pre>
+<h3 id="runnable-examples"><a class="header" href="#runnable-examples">Runnable examples</a></h3>
+<ul>
+<li>Basic C++ and Python exact search: <code>examples/cpp/105_index_brute_force.cpp</code> and <code>examples/python/105_index_brute_force.py</code>.</li>
+<li>Streaming single-file persistence and <code>Index::Load</code>: <code>examples/cpp/403_persistent_streaming_load.cpp</code>.</li>
+</ul>
+<h2 id="build-parameters"><a class="header" href="#build-parameters">Build parameters</a></h2>
+<p><code>index_param</code> is optional; omit it for default <code>fp32</code> in-memory storage. Common fields (<code>dtype</code>, <code>metric_type</code>, <code>dim</code>, and optional <code>extra_info_size</code>) sit at the top level (<code>dtype: "int8"</code> is not supported). For <code>dtype: "float16"</code> or <code>"bfloat16"</code>, pass packed 16-bit buffers via <code>Dataset::Float16Vectors</code> in C++ (<code>numpy.float16</code> or raw <code>numpy.uint16</code> bits in <code>pyvsag</code>).</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>parallelism</code></td><td>int</td><td><code>1</code></td><td>Split the linear scan of a single query across this many threads in the index’s internal thread pool. It applies to both <code>KnnSearch</code> and <code>RangeSearch</code>. Larger values cut single-query latency on large corpora at the cost of using more cores. Values <code>&lt;= 0</code> are clamped to <code>1</code>.</td></tr>
-<tr><td><code>use_extra_info_filter</code></td><td>bool</td><td><code>false</code></td><td>Apply extra-info-based predicates during the scan (see <a href="../advanced/extra_info.html">Extra Info</a>).</td></tr>
-<tr><td><code>threshold</code></td><td>float</td><td>— (unset)</td><td>Root-level key (outside any sub-object). KNN queries return results whose distance ≤ <code>threshold</code>.</td></tr>
-<tr><td><code>enable_reorder</code></td><td>bool</td><td><code>true</code></td><td>Parsed but <strong>not consumed</strong> by the linear scan — BruteForce always scans the base codes directly.</td></tr>
-<tr><td><code>factor</code></td><td>float</td><td><code>0</code></td><td>Parsed but <strong>not consumed</strong> — the linear scan examines all codes.</td></tr>
-<tr><td><code>timeout_ms</code></td><td>int</td><td>no limit</td><td>Parsed but <strong>not consumed</strong> — the linear scan cannot be interrupted mid-query.</td></tr>
+<tr><td><code>base_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Storage quantizer (<code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8</code>, <code>sq4</code>, <code>sq8_uniform</code>, <code>sq4_uniform</code>, <code>sq8_local</code>, <code>sq4_local</code>, <code>pq</code>, <code>pqfs</code>, <code>rabitq</code>, <code>saq</code>); see <a href="../quantization/">Quantization</a>.</td></tr>
+<tr><td><code>base_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>Storage backend: <code>block_memory_io</code>, <code>memory_io</code>, <code>mmap_io</code>, <code>buffer_io</code>, <code>async_io</code>, <code>uring_io</code>, or <code>reader_io</code>.</td></tr>
+<tr><td><code>base_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>Backing file path when <code>base_io_type</code> uses disk storage.</td></tr>
+<tr><td><code>base_pq_dim</code></td><td>int</td><td><code>1</code></td><td>Subspace count for <code>pq</code> or <code>pqfs</code>; must divide <code>dim</code>.</td></tr>
+<tr><td><code>store_raw_vector</code></td><td>bool</td><td><code>false</code></td><td>Retain vector norms on <code>fp32</code> codes so <code>cosine</code> indexes support <code>GetRawVectorByIds</code> (no separate raw-vector store is allocated).</td></tr>
+<tr><td><code>thread_count</code></td><td>int</td><td><code>1</code></td><td>Internal worker count used for build tasks when no external <code>Resource</code> thread pool is attached.</td></tr>
+<tr><td><code>use_attribute_filter</code></td><td>bool</td><td><code>false</code></td><td>Build attribute inverted lists for filter expressions; see <a href="../advanced/filtered_search.html">Filtering and Hybrid Search</a>.</td></tr>
+<tr><td><code>resize_increase_count_bit</code></td><td>int</td><td><code>10</code></td><td><code>log2</code> of slot-growth batch size (<code>[1, 31]</code>; <code>10</code> grows in 1024-slot increments).</td></tr>
+<tr><td><code>use_residual</code></td><td>bool</td><td><code>false</code></td><td>Legacy compatibility flag enabling <code>precise</code> code allocation; BruteForce never performs search-time reranking.</td></tr>
+<tr><td><code>precise_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Legacy precise-store quantizer key; unused by BruteForce linear scan.</td></tr>
+<tr><td><code>precise_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>Legacy precise-store IO backend key; unused by BruteForce linear scan.</td></tr>
+<tr><td><code>precise_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>Legacy precise-store file path key; unused by BruteForce linear scan.</td></tr>
 </tbody>
 </table>
 </div>
-<pre><code class="language-cpp">// Single-threaded scan (default).
-auto r1 = index-&gt;KnnSearch(query, topk, "{}").value();
-
-// Use 8 threads to scan a single query in parallel.
-auto r2 = index-&gt;KnnSearch(query, topk, R"({"parallelism": 8})").value();
-
-// RangeSearch uses the same parallelism parameter.
-auto r3 = index-&gt;RangeSearch(query, radius, R"({"parallelism": 8})").value();
-</code></pre>
-<p>For range search semantics, see <a href="../advanced/range_search.html">Range Search</a>.</p>
-<h2 id="removing-vectors"><a class="header" href="#removing-vectors">Removing vectors</a></h2>
-<p>BruteForce supports both <code>RemoveMode::MARK_REMOVE</code> and <code>RemoveMode::FORCE_REMOVE</code>; neither mode
-needs an HGraph-style <code>support_force_remove</code> setting.</p>
-<p>When <code>use_attribute_filter: true</code> is enabled, neither removal mode is available. Rebuild the index instead if attribute-filtered data must be deleted.</p>
-<ul>
-<li><code>MARK_REMOVE</code> is the default. It records a tombstone, so the id is excluded from later searches
-while its vector storage remains allocated. <code>GetNumElements()</code> excludes marked ids and
-<code>GetNumberRemoved()</code> reports their count.</li>
-<li><code>FORCE_REMOVE</code> physically removes each requested vector. It moves the last internal slot into
-the vacated slot when necessary and keeps the moved vector’s external id intact. Successful
-force removals do not add tombstones; pre-existing marked removals remain reflected by
-<code>GetNumberRemoved()</code>.</li>
-</ul>
-<pre><code class="language-cpp">index-&gt;Remove(std::vector&lt;int64_t&gt;{id1, id2}, vsag::RemoveMode::MARK_REMOVE);
-index-&gt;Remove(std::vector&lt;int64_t&gt;{id3, id4}, vsag::RemoveMode::FORCE_REMOVE);
-</code></pre>
-<p>Physical removal is synchronous and more expensive than marking. It takes the index’s exclusive
-global lock, so it waits for in-flight searches and prevents new searches while the swap-and-remove
-operation runs. Batch ids when possible and avoid force removal on latency-critical paths.</p>
-<p>By default, BruteForce uses <code>block_memory_io</code> for vector storage. After every successful
-force-removal batch, its logical size is reduced to the live entry count and trailing complete blocks
-are released; the final partial block remains allocated. The optional extra-information store follows
-the same block-granular behavior. To avoid repeated full-table copies, the label table reclaims its
-backing allocation when its live entry count falls to at most half of its current capacity.
-<code>GetMemoryUsage()</code> then reflects the compacted index. This is index allocation accounting,
-not a promise that the process allocator
-immediately returns memory to the operating system or that RSS drops.</p>
-<h2 id="capabilities"><a class="header" href="#capabilities">Capabilities</a></h2>
-<p>BruteForce advertises the following capability flags (see <code>BruteForce::InitFeatures</code> in
-<code>src/algorithm/bruteforce/bruteforce.cpp</code>):</p>
+<h2 id="search-parameters"><a class="header" href="#search-parameters">Search parameters</a></h2>
+<p>Pass search options at the JSON root (for example <code>{"parallelism": 8}</code>), or nested under <code>"brute_force"</code> or <code>"hgraph"</code>. Pass <code>"{}"</code> when using defaults. For radius-bounded scans, see <a href="../scenarios/query_modes.html#range-search">Range Search</a>.</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Capability</th><th>Notes</th></tr>
+<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>SUPPORT_BUILD</code> / <code>SUPPORT_ADD_AFTER_BUILD</code> / <code>SUPPORT_ADD_CONCURRENT</code></td><td>Build once, append later, concurrent inserts.</td></tr>
-<tr><td><code>SUPPORT_ADD_FROM_EMPTY</code></td><td>Available with non-training quantizers (<code>fp32</code>, <code>fp16</code>, <code>bf16</code>).</td></tr>
-<tr><td><code>SUPPORT_KNN_SEARCH</code> / <code>SUPPORT_KNN_SEARCH_WITH_ID_FILTER</code> / <code>SUPPORT_SEARCH_CONCURRENT</code></td><td>Standard top-k API and id-list filters, with concurrent search.</td></tr>
-<tr><td><code>SUPPORT_RANGE_SEARCH</code> / <code>SUPPORT_RANGE_SEARCH_WITH_ID_FILTER</code></td><td>Available with non-training quantizers (<code>fp32</code>, <code>fp16</code>, <code>bf16</code>).</td></tr>
-<tr><td><code>SUPPORT_DELETE_BY_ID</code> / <code>SUPPORT_DELETE_CONCURRENT</code></td><td><code>Remove</code> by id is supported. Searches and delete operations are synchronized; <code>FORCE_REMOVE</code> takes an exclusive lock.</td></tr>
-<tr><td><code>SUPPORT_CAL_DISTANCE_BY_ID</code></td><td>Distance lookup against stored vectors (non-training quantizers only).</td></tr>
-<tr><td><code>SUPPORT_UPDATE_VECTOR_CONCURRENT</code></td><td><code>UpdateVector</code> replaces an existing FP32 vector with the same dimension. BruteForce has no graph connectivity check, so <code>force_update</code> does not change its update behavior.</td></tr>
-<tr><td><code>SUPPORT_GET_RAW_VECTOR_BY_IDS</code></td><td>Available only when <code>base_quantization_type</code> is <code>fp32</code> and either the metric is not <code>cosine</code> or the underlying quantizer holds molds (<code>hold_molds</code>). Quantized BruteForce indexes do <strong>not</strong> advertise this flag.</td></tr>
-<tr><td><code>SUPPORT_CHECK_ID_EXIST</code> / <code>SUPPORT_CLONE</code> / <code>SUPPORT_ESTIMATE_MEMORY</code> / <code>SUPPORT_GET_MEMORY_USAGE</code></td><td>Standard introspection and lifecycle.</td></tr>
-<tr><td><code>SUPPORT_SERIALIZE_BINARY_SET</code> / <code>SUPPORT_SERIALIZE_FILE</code> / <code>SUPPORT_SERIALIZE_WRITE_FUNC</code></td><td>Full save surface.</td></tr>
-<tr><td><code>SUPPORT_DESERIALIZE_BINARY_SET</code> / <code>SUPPORT_DESERIALIZE_FILE</code> / <code>SUPPORT_DESERIALIZE_READER_SET</code></td><td>Full load surface. (There is no <code>DESERIALIZE_WRITE_FUNC</code> counterpart — read paths use <code>READER_SET</code> instead.)</td></tr>
-<tr><td><code>NEED_TRAIN</code></td><td>Set when <code>base_quantization_type</code> is one of <code>sq8</code>, <code>sq4</code>, <code>sq8_uniform</code>, <code>sq4_uniform</code>, <code>pq</code>, <code>pqfs</code>, <code>rabitq</code>.</td></tr>
+<tr><td><code>parallelism</code></td><td>int</td><td><code>1</code></td><td>Intra-query scan threads (<code>&lt;= 0</code> clamps to <code>1</code>; requires an <code>Engine</code> thread-pool <code>Resource</code> or <code>thread_count &gt; 1</code>).</td></tr>
+<tr><td><code>use_extra_info_filter</code></td><td>bool</td><td><code>false</code></td><td>Evaluate query filter predicates against stored <code>extra_info</code> bytes (requires top-level <code>extra_info_size</code>); see <a href="../advanced/extra_info.html">Extra Info</a>.</td></tr>
+<tr><td><code>threshold</code></td><td>float</td><td>unset</td><td>Root-level <code>KnnSearch</code> distance ceiling; results with <code>distance &gt; threshold</code> are discarded.</td></tr>
+<tr><td><code>enable_reorder</code>, <code>factor</code>, <code>timeout_ms</code></td><td>bool / float / int</td><td><code>true</code> / <code>0.0</code> / unlimited</td><td>Accepted by the shared search parser for compatibility, but unused by the exhaustive linear scan.</td></tr>
 </tbody>
 </table>
 </div>
-<p>Notably <strong>not</strong> supported by BruteForce: <code>SUPPORT_UPDATE_ID_CONCURRENT</code> and
-<code>SUPPORT_EXPORT_MODEL</code>.</p>
-<h2 id="when-to-use-bruteforce"><a class="header" href="#when-to-use-bruteforce">When to use BruteForce</a></h2>
+<h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/indexes/brute_force-overview.svg" alt="BruteForce overview"><span class="img-wrapper"><img src="../figures/indexes/brute_force-overview.svg" alt="BruteForce overview"></span></label></p>
+<p>BruteForce stores vectors sequentially in a single flat array encoded with <code>base_quantization_type</code>. Uncompressed codecs (<code>fp32</code>, <code>fp16</code>, <code>bf16</code>) skip training and allow <code>Add</code> on an empty index, whereas trained quantizers calibrate once during <code>Build</code> or <code>Train</code> before encoding rows. At query time, SIMD distance kernels score every live vector passing optional ID, extra-info, or attribute filters and maintain a top-<code>k</code> heap (or radius filter for <code>RangeSearch</code>). When <code>parallelism &gt; 1</code> and a thread pool is attached, the flat range is partitioned across worker threads and per-thread heaps are merged before returning exact results for the chosen codec.</p>
+<h2 id="constraints-and-pitfalls"><a class="header" href="#constraints-and-pitfalls">Constraints and pitfalls</a></h2>
 <ul>
-<li><strong>Recall baseline.</strong> Compute the ground truth that approximate indexes are scored against
-(this is what the <code>eval_performance</code> tool does).</li>
-<li><strong>Tiny corpora.</strong> A few hundred to a few hundred thousand vectors, where the cost of a full
-scan is acceptable and you want to skip tuning altogether.</li>
-<li><strong>Strict-recall requirements.</strong> Use cases that cannot tolerate any approximation error.</li>
-<li><strong>Quantization experiments at small scale.</strong> Reuse the same scan pipeline but compare
-different <code>base_quantization_type</code> settings without the confounding effect of a graph or
-inverted-list structure.</li>
-</ul>
-<p>For anything larger, prefer <a href="hgraph.html">HGraph</a> (latency-sensitive, high recall) or
-<a href="ivf.html">IVF</a> (throughput-oriented, memory-friendly).</p>
-<h2 id="see-also"><a class="header" href="#see-also">See also</a></h2>
-<ul>
-<li><a href="../guide/quickstart.html">5-Minute Quickstart</a></li>
-<li><a href="../advanced/range_search.html">Range Search</a></li>
-<li><a href="../advanced/filtered_search.html">Filtering and Hybrid Search</a></li>
-<li><a href="../resources/eval.html">Evaluation Tool</a></li>
+<li><strong>Trained quantizers reduce feature availability and exactness</strong>: selecting a trained quantizer (<code>sq8</code>, <code>sq4</code>, <code>sq8_uniform</code>, <code>sq4_uniform</code>, <code>sq8_local</code>, <code>sq4_local</code>, <code>pq</code>, <code>pqfs</code>, <code>rabitq</code>, <code>saq</code>) introduces quantization error, sets <code>NEED_TRAIN</code> (disabling <code>Add</code> from empty before <code>Train</code> / <code>Build</code>), and disables <code>RangeSearch</code> and <code>CalcDistanceById</code>. Only <code>fp32</code>, <code>fp16</code>, and <code>bf16</code> preserve all three capabilities.</li>
+<li><strong>Deletion modes and attribute-filter exclusion</strong>: BruteForce supports both <code>RemoveMode::MARK_REMOVE</code> (default tombstoning) and <code>RemoveMode::FORCE_REMOVE</code> (exclusive-lock swap-with-last physical compaction that releases trailing full <code>block_memory_io</code> blocks) without extra build flags. However, enabling <code>use_attribute_filter: true</code> disables <code>Remove</code> completely; rebuild to purge deleted attribute rows.</li>
+<li><strong><code>GetRawVectorByIds</code> requirements</strong>: available only when <code>base_quantization_type</code> is <code>"fp32"</code> and either <code>metric_type</code> is not <code>"cosine"</code> or <code>store_raw_vector: true</code> was set at creation time.</li>
+<li><strong>Half-precision distance by ID</strong>: on <code>float16</code> and <code>bfloat16</code> indexes, call <code>CalcDistanceById</code> and <code>CalcDistancesById</code> through the <code>DatasetPtr</code> overload with matching 16-bit buffers rather than <code>const float*</code>.</li>
+<li><strong>Unsupported lifecycle operations</strong>: BruteForce does not implement <code>UpdateId</code>, <code>ExportModel</code>, <code>Merge</code>, or <code>Tune</code>.</li>
 </ul>
 
                     </main>

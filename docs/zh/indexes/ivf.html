@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-74594e1f.js";
+            window.path_to_searchindex_js = "../searchindex-3c07eac1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba16e64.js"></script>
+        <script src="../toc-1a5699f5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,329 +524,310 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="ivf"><a class="header" href="#ivf">IVF</a></h1>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/indexes/ivf-overview.svg" alt="IVF：基于 k-means 中心的 Voronoi 分桶，仅扫描距离 q 最近的 scan_buckets_count 个桶，并支持可选的精排"><span class="img-wrapper"><img src="../figures/indexes/ivf-overview.svg" alt="IVF：基于 k-means 中心的 Voronoi 分桶，仅扫描距离 q 最近的 scan_buckets_count 个桶，并支持可选的精排"></span></label></p>
-<p>IVF（Inverted File，倒排索引）是 VSAG 的 <strong>分桶式</strong> 索引。它在构建时将语料聚类成若干桶，
-查询时只扫描与查询距离最近的若干个桶的中心对应的倒排列表，把 O(N) 的线性扫描降为
-O(N · <code>scan_buckets_count</code> / <code>buckets_count</code>)，并通过这两个参数在召回与延迟之间进行权衡。</p>
-<p>与图索引相比，IVF 在召回上略有损失，但换来了更低的内存开销、更高的批量吞吐以及更简单的
-切片方式——因此在语料非常大（数亿及以上）、内存紧张、或查询可天然并行化的场景中，
-IVF 通常是一个更合适的默认选择。</p>
+                        <!-- vsag-doc
+tier: 1
+category: index
+status: recommended
+languages: cpp, python
+-->
+<h1 id="ivf"><a class="header" href="#ivf">IVF</a></h1>
+<p>IVF（Inverted File，倒排文件索引）是 VSAG 面向大规模稠密向量检索的质心分桶索引。它在训练阶段将向量空间划分为若干倒排桶，检索时仅扫描距离查询最近的 <code>scan_buckets_count</code> 个分桶，以略低于图索引的同预算召回换取更低的内存开销与更高的批量查询吞吐。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>能力项</th><th>取值</th></tr>
+</thead>
+<tbody>
+<tr><td>工厂名称</td><td><code>"ivf"</code></td></tr>
+<tr><td>层级 / 状态</td><td>Tier 1 — 推荐默认索引（分桶稠密检索）</td></tr>
+<tr><td>支持的 <code>dtype</code></td><td><code>float32</code>、<code>float16</code>、<code>bfloat16</code>（<code>kmedoids</code> 训练仅支持 <code>float32</code>；不支持 <code>int8</code>）</td></tr>
+<tr><td>支持的 <code>metric_type</code></td><td><code>l2</code>、<code>ip</code>、<code>cosine</code></td></tr>
+<tr><td>基础量化器</td><td><code>fp32</code>、<code>fp16</code>、<code>bf16</code>、<code>sq8</code>、<code>sq4</code>、<code>sq8_uniform</code>、<code>sq4_uniform</code>、<code>pq</code>、<code>pqfs</code>、<code>rabitq</code>、<code>saq</code></td></tr>
+<tr><td>支持的操作</td><td><code>Build</code>、<code>Train</code>、<code>Add</code>（<code>pqfs</code> 除外）、<code>UpdateId</code>、<code>UpdateAttribute</code>、<code>Remove</code>（<code>MARK_REMOVE</code>）、<code>Merge</code>、<code>KnnSearch</code>、<code>RangeSearch</code>、<code>CalcDistanceById</code>、<code>Clone</code>、<code>ExportModel</code></td></tr>
+<tr><td>持久化接口</td><td><code>SerializeStreaming</code> / <code>Index::Load</code> 与 <code>Serialize</code> / <code>Deserialize</code></td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="适用场景与选型边界"><a class="header" href="#适用场景与选型边界">适用场景与选型边界</a></h2>
 <ul>
-<li>源码：<code>src/algorithm/ivf.{h,cpp}</code>、<code>src/algorithm/ivf_parameter.{h,cpp}</code></li>
-<li>示例：<a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/106_index_ivf.cpp"><code>examples/cpp/106_index_ivf.cpp</code></a></li>
+<li><strong>优先选择 IVF</strong>：亿级以上稠密向量集合、需要省去逐节点图边内存的紧内存部署、天然按桶分片或落盘的架构，以及追求高 QPS 的批量扫描负载。</li>
+<li><strong>改选 <a href="hgraph.html">HGraph</a></strong>：追求更低的单查询延迟与更高召回、输入为 <code>int8</code>，或需要 <code>FORCE_REMOVE</code> 物理删除槽位回收的场景。</li>
+<li><strong>改选 <a href="pyramid.html">Pyramid</a></strong>：每次查询都严格限定在 <code>/</code> 层级路径前缀内（<code>Dataset::Paths</code>）的多租户检索。</li>
+<li><strong>改选 <a href="brute_force.html">BruteForce</a></strong>：生成 <code>100%</code> 精确召回真值，或无需聚类开销的数万条以内小表。</li>
 </ul>
-<h2 id="工作原理"><a class="header" href="#工作原理">工作原理</a></h2>
-<ol>
-<li><strong>聚类。</strong> 在数据集的采样上运行 k-means（或随机采样，<code>ivf_train_type: "random"</code>）
-得到 <code>buckets_count</code> 个中心（centroid）。</li>
-<li><strong>分配。</strong> 每条向量被写入距离最近的中心对应的倒排列表，以配置的粗量化
-（<code>base_quantization_type</code>）存储；可选地再保留一份高精度副本（<code>use_reorder: true</code>）
-用于精排。</li>
-<li><strong>检索。</strong> 查询时先计算查询向量与所有中心的距离，选出最近的 <code>scan_buckets_count</code>
-个桶；然后只在这些桶内对向量打分。启用精排时，<code>factor</code> 控制从粗排阶段多取多少候选
-再送入精排器重打分。</li>
-</ol>
-<p>此外还有一种 <strong>GNO-IMI</strong> 策略（<code>partition_strategy_type: "gno_imi"</code>），它把空间按两组
-正交中心划分（<code>first_order_buckets_count</code> × <code>second_order_buckets_count</code>），在超大规模
-语料上能得到更精细的分区。</p>
-<h2 id="快速开始"><a class="header" href="#快速开始">快速开始</a></h2>
+<h2 id="快速示例"><a class="header" href="#快速示例">快速示例</a></h2>
+<p>以下示例使用 <code>sq8</code> 粗排分桶存储搭配 <code>fp16</code> 精排（<code>use_reorder: true</code>）构建 <code>64</code> 个分桶，并在查询时扫描最近的 <code>8</code> 个分桶。对于规模为 <code>N</code> 的数据集，生产上通常在 <code>sqrt(N)</code> 到 <code>4 * sqrt(N)</code> 之间选取 <code>buckets_count</code>。</p>
+<h3 id="c"><a class="header" href="#c">C++</a></h3>
 <pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
-std::string params = R"({
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+int main() {
+    constexpr int64_t dim = 128;
+    constexpr int64_t num_vectors = 2000;
+    std::vector&lt;int64_t&gt; ids(num_vectors);
+    std::vector&lt;float&gt; vectors(num_vectors * dim, 0.2F);
+    for (int64_t i = 0; i &lt; num_vectors; ++i) {
+        ids[i] = i;
+        vectors[i * dim] = static_cast&lt;float&gt;(i % 64) * 0.05F;
+    }
+
+    const std::string build_params = R"({
+        "dtype": "float32",
+        "metric_type": "l2",
+        "dim": 128,
+        "index_param": {
+            "partition_strategy_type": "ivf",
+            "ivf_train_type": "kmeans",
+            "buckets_count": 64,
+            "base_quantization_type": "sq8",
+            "use_reorder": true,
+            "precise_quantization_type": "fp16"
+        }
+    })";
+    auto index_res = vsag::Factory::CreateIndex("ivf", build_params);
+    if (!index_res.has_value()) {
+        std::cerr &lt;&lt; index_res.error().message &lt;&lt; "\n";
+        return 1;
+    }
+    auto index = index_res.value();
+
+    auto base = vsag::Dataset::Make();
+    base-&gt;NumElements(num_vectors)-&gt;Dim(dim)-&gt;Ids(ids.data())
+        -&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    if (auto built = index-&gt;Build(base); !built.has_value()) {
+        std::cerr &lt;&lt; built.error().message &lt;&lt; "\n";
+        return 1;
+    }
+
+    auto query = vsag::Dataset::Make();
+    query-&gt;NumElements(1)-&gt;Dim(dim)-&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    auto result = index-&gt;KnnSearch(
+        query, /*topk=*/10, R"({"ivf": {"scan_buckets_count": 8, "factor": 2.0}})").value();
+    std::cout &lt;&lt; "top-1 id=" &lt;&lt; result-&gt;GetIds()[0]
+              &lt;&lt; " dist=" &lt;&lt; result-&gt;GetDistances()[0] &lt;&lt; "\n";
+    return 0;
+}
+</code></pre>
+<h3 id="python-pyvsag"><a class="header" href="#python-pyvsag">Python (<code>pyvsag</code>)</a></h3>
+<pre><code class="language-python">import json
+import numpy as np
+import pyvsag
+
+dim = 128
+num_elements = 2000
+rng = np.random.default_rng(42)
+vectors = rng.random((num_elements, dim), dtype=np.float32)
+ids = np.arange(num_elements, dtype=np.int64)
+
+build_params = json.dumps({
     "dtype": "float32",
     "metric_type": "l2",
-    "dim": 128,
+    "dim": dim,
     "index_param": {
-        "buckets_count": 256,
-        "base_quantization_type": "sq8",
         "partition_strategy_type": "ivf",
-        "ivf_train_type": "kmeans"
-    }
-})";
-auto index = vsag::Factory::CreateIndex("ivf", params).value();
+        "ivf_train_type": "kmeans",
+        "buckets_count": 64,
+        "base_quantization_type": "sq8",
+        "use_reorder": True,
+        "precise_quantization_type": "fp16",
+    },
+})
 
-// 构建索引。
-auto base = vsag::Dataset::Make();
-base-&gt;NumElements(n)-&gt;Dim(128)-&gt;Ids(ids)-&gt;Float32Vectors(data)-&gt;Owner(false);
-index-&gt;Build(base);
+index = pyvsag.Index("ivf", build_params)
+index.build(vectors=vectors, ids=ids, num_elements=num_elements, dim=dim)
 
-// 执行检索。
-auto query = vsag::Dataset::Make();
-query-&gt;NumElements(1)-&gt;Dim(128)-&gt;Float32Vectors(q)-&gt;Owner(false);
-auto result = index-&gt;KnnSearch(
-    query, /*topk=*/10,
-    R"({"ivf": {"scan_buckets_count": 16}})").value();
+hit_ids, hit_dists = index.knn_search(
+    vector=vectors[0],
+    k=10,
+    parameters=json.dumps({"ivf": {"scan_buckets_count": 8, "factor": 2.0}}),
+)
+print(hit_ids, hit_dists)
 </code></pre>
-<h2 id="支持的输入数据类型"><a class="header" href="#支持的输入数据类型">支持的输入数据类型</a></h2>
-<p>当前公开的 <code>Build</code>、<code>Add</code> 和检索路径接收通过 <code>Dataset::Float32Vectors</code> 提供的 FP32 向量，<code>dtype</code> 应设为 <code>"float32"</code>。<code>base_quantization_type</code> 选择的是内部编码和存储，不会使 API 接受 FP16/BF16 输入。创建 IVF 索引时不支持 <code>dtype: "int8"</code>。</p>
+<h3 id="可运行示例"><a class="header" href="#可运行示例">可运行示例</a></h3>
+<ul>
+<li>单层 IVF 构建与检索：<code>examples/cpp/106_index_ivf.cpp</code> 与 <code>examples/python/106_index_ivf.py</code>。</li>
+<li>双层 GNO-IMI 正交分桶：<code>examples/cpp/108_index_gno_imi.cpp</code>。</li>
+<li>桶内近邻图加速（<code>graph_build_threshold &gt; 0</code>）：<code>examples/cpp/113_index_ivf_graph_bucket.cpp</code>。</li>
+<li>按桶对齐的精排存储与磁盘块读缓存：<code>examples/cpp/329_feature_ivf_precise_bucket.cpp</code> 与 <code>examples/cpp/407_feature_ivf_read_cache.cpp</code>。</li>
+</ul>
 <h2 id="构建参数"><a class="header" href="#构建参数">构建参数</a></h2>
-<p>构建参数放在 <code>index_param</code> 下。完整列表请见 <a href="../resources/index_parameters.html">索引参数</a>。</p>
+<p>构建参数均位于 <code>index_param</code> 对象内；顶层公共字段（<code>dtype</code>、<code>metric_type</code>、<code>dim</code>）见 <a href="../guide/quickstart.html">5 分钟快速上手</a> 与 <a href="../resources/index_parameters.html">索引参数</a>。在 C++ 中使用 <code>float16</code> 或 <code>bfloat16</code> 输入时，通过 <code>Dataset::Float16Vectors(...)</code> 传入按位打包的 <code>uint16_t</code> 缓冲区。</p>
+<h3 id="分桶策略训练与-gpu-构建"><a class="header" href="#分桶策略训练与-gpu-构建">分桶策略、训练与 GPU 构建</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>partition_strategy_type</code></td><td>string</td><td><code>"ivf"</code></td><td>分桶策略：<code>ivf</code>（单层）或 <code>gno_imi</code>（双层正交）</td></tr>
-<tr><td><code>buckets_count</code></td><td>int</td><td><code>10</code></td><td>倒排列表数量（<code>ivf</code> 策略下生效）</td></tr>
-<tr><td><code>first_order_buckets_count</code></td><td>int</td><td><code>10</code></td><td>第一级桶数（<code>gno_imi</code> 策略下生效）</td></tr>
-<tr><td><code>second_order_buckets_count</code></td><td>int</td><td><code>10</code></td><td>第二级桶数（<code>gno_imi</code> 策略下生效）</td></tr>
-<tr><td><code>ivf_train_type</code></td><td>string</td><td><code>"kmeans"</code></td><td>中心训练方式：<code>kmeans</code>、<code>e_means</code>（mini-batch EMA 聚类，<a href="https://arxiv.org/abs/2611.09501">arXiv:2611.09501</a>，仅 <code>partition_strategy_type: "ivf"</code> 支持）、<code>kmedoids</code>（真实文档作为中心，仅支持 FP32 和 <code>partition_strategy_type: "ivf"</code>）或 <code>random</code></td></tr>
-<tr><td><code>e_means_epochs</code></td><td>int</td><td><code>3</code></td><td>训练采样的遍历轮数（<code>ivf_train_type: "e_means"</code> 时生效）。</td></tr>
-<tr><td><code>kmeans_iter_count</code></td><td>int</td><td><code>25</code>（<code>ivf</code>）、<code>30</code>（<code>gno_imi</code>）</td><td>KMeans 质心训练的迭代次数（<code>ivf_train_type: "kmeans"</code> 时生效）。越大桶划分质量越好，构建越慢。</td></tr>
-<tr><td><code>enable_gpu_build</code></td><td>bool</td><td><code>false</code></td><td>构建时使用 CUDA 后端（<code>ivf</code> 策略下生效），参见 <a href="#gpu-加速构建">GPU 加速构建</a></td></tr>
-<tr><td><code>gpu_device_id</code></td><td>int</td><td><code>0</code></td><td>CUDA 设备序号（<code>ivf</code> 策略下生效）；机器上不存在该序号时构建留在 CPU</td></tr>
-<tr><td><code>gpu_memory_budget</code></td><td>int</td><td><code>0</code></td><td>设备工作集的字节上限（<code>ivf</code> 策略下生效）；<code>0</code> 表示按设备空闲显存推导</td></tr>
-<tr><td><code>gpu_min_work_threshold</code></td><td>int</td><td><code>0</code></td><td>值得下放的最小 <code>count * buckets_count * dim</code>（<code>ivf</code> 策略下生效）；<code>0</code> 表示使用标定的默认值</td></tr>
-<tr><td><code>base_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td><code>fp32</code>、<code>fp16</code>、<code>bf16</code>、<code>sq8</code>、<code>sq4</code>、<code>sq8_uniform</code>、<code>sq4_uniform</code>、<code>pq</code>、<code>pqfs</code>、<code>rabitq</code>、<code>saq</code> —— 各量化器细节见<a href="../quantization/">量化章节</a></td></tr>
-<tr><td><code>base_pq_dim</code></td><td>int</td><td><code>1</code></td><td>PQ 子空间维度。仅在 <code>base_quantization_type</code> 为 <code>pq</code> 或 <code>pqfs</code> 时有效。必须整除 <code>dim</code>。</td></tr>
-<tr><td><code>rabitq_pca_dim</code></td><td>int</td><td><code>0</code></td><td><code>base_quantization_type: "rabitq"</code> 时可选的 PCA 预处理维度</td></tr>
-<tr><td><code>rabitq_bits_per_dim_query</code></td><td>int</td><td><code>32</code></td><td><code>rabitq</code> 查询每维位数；允许值为 <code>4</code> 或 <code>32</code></td></tr>
-<tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td><code>1</code></td><td><code>rabitq</code> 底库存储码每维位数；允许范围为 <code>[1, 8]</code></td></tr>
-<tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>未设置</td><td>启用 RaBitQ split storage 并设置补充码（<code>y</code>）位数；<code>rabitq_bits_per_dim_base</code> 表示过滤码（<code>x</code>）位数，且 <code>x + y &lt;= 8</code></td></tr>
-<tr><td><code>rabitq_version</code></td><td>string</td><td><code>"standard"</code></td><td><code>rabitq</code> 布局：<code>"standard"</code>、<code>"split"</code> 或 <code>"split_1bit_7bit"</code>。<code>"split"</code> 与 <code>"split_1bit_7bit"</code> 互为别名。取值选择 RaBitQ 编码版本：<code>"standard"</code> 为单编解码 RaBitQ，<code>"split"</code> 为分离式 filter+supplement。</td></tr>
-<tr><td><code>rabitq_error_rate</code></td><td>float</td><td><code>1.9</code></td><td><code>rabitq</code> 编码的正数误差预算参数</td></tr>
-<tr><td><code>rabitq_use_fht</code></td><td>bool</td><td><code>false</code></td><td><code>rabitq</code> 二值化前是否启用 FHT 旋转</td></tr>
-<tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td>多 bit <code>rabitq</code> 是否使用 CAQ 快速构建；设为 <code>false</code> 时使用精确编码</td></tr>
-<tr><td><code>fast_encode_rabitq_rounds</code></td><td>int</td><td><code>6</code></td><td>CAQ 微调轮数，允许范围 <code>[1, 32]</code></td></tr>
-<tr><td><code>use_residual</code></td><td>bool</td><td><code>false</code></td><td>是否相对所属 IVF bucket centroid 编码残差 <code>x-c</code>。 普通 RaBitQ 启用残差时必须保留原始维度，请省略 <code>rabitq_pca_dim</code> 或关闭降维。</td></tr>
-<tr><td><code>saq_avg_bits</code></td><td>float</td><td><code>4.0</code></td><td>SAQ 每维平均记录位预算，范围 <code>[1, 8]</code></td></tr>
-<tr><td><code>saq_segment_count</code></td><td>int</td><td><code>0</code></td><td>SAQ 分段数；<code>0</code> 表示动态选择边界</td></tr>
-<tr><td><code>saq_random_rotation</code></td><td>bool</td><td><code>true</code></td><td>在每个 SAQ 分段内使用独立正交旋转</td></tr>
-<tr><td><code>base_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>IO 类型为磁盘后端时的文件路径</td></tr>
-<tr><td><code>base_cache_total_size</code></td><td>int</td><td><code>268435456</code></td><td>base IO 后端的读缓存大小（字节）</td></tr>
-<tr><td><code>precise_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>精排 IO 为磁盘后端时的文件路径</td></tr>
-<tr><td><code>precise_cache_total_size</code></td><td>int</td><td><code>268435456</code></td><td>精排 IO 后端的读缓存大小（字节）</td></tr>
-<tr><td><code>use_route_graph</code></td><td>bool</td><td><code>true</code></td><td>为 <code>ivf</code> 质心扫描启用路由图；<code>gno_imi</code> 忽略</td></tr>
-<tr><td><code>buckets_per_data</code></td><td>int</td><td><code>1</code></td><td>每个向量分配到的桶数。当 <code>precise_codes_layout</code> 为 <code>bucket</code> 或使用 RaBitQ split 存储时必须为 <code>1</code>。</td></tr>
-<tr><td><code>use_attribute_filter</code></td><td>bool</td><td><code>false</code></td><td>启用基于属性的过滤（参见 <a href="../advanced/filtered_search.html">过滤与混合搜索</a>）</td></tr>
-<tr><td><code>thread_count</code></td><td>int</td><td><code>1</code></td><td>构建时的内部线程池大小</td></tr>
-<tr><td><code>train_sample_count</code></td><td>int</td><td><code>max(65536, 64*buckets_count)</code></td><td>训练采样数量。必须 ≥ 512。</td></tr>
-<tr><td><code>graph_build_threshold</code></td><td>int</td><td><code>0</code></td><td>每个桶中向量数超过此值时构建桶内图（度固定为 64）。RaBitQ split 存储要求此值为 <code>0</code>。</td></tr>
-<tr><td><code>base_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>启用 base IO 后端的读缓存</td></tr>
-<tr><td><code>precise_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>启用精排 IO 后端的读缓存</td></tr>
-<tr><td><code>use_reorder</code></td><td>bool</td><td><code>false</code></td><td>是否保留高精度副本用于精排</td></tr>
-<tr><td><code>precise_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>精排量化类型（<code>use_reorder: true</code> 时使用）</td></tr>
-<tr><td><code>precise_codes_layout</code></td><td>string</td><td><code>"flat"</code></td><td>精排 codes 的存储布局：<code>"flat"</code> 保持旧的一向量一码布局；<code>"bucket"</code> 在 basic posting 的相同 bucket 和 offset 保存高精度 code</td></tr>
-<tr><td><code>base_io_type</code></td><td>string</td><td><code>"memory_io"</code></td><td>粗排向量的存储后端；以 liburing 构建时支持 <code>uring_io</code></td></tr>
-<tr><td><code>base_supplement_io_type</code></td><td>string</td><td>未设置</td><td>RaBitQ split 补充码可选的 IO 后端</td></tr>
-<tr><td><code>base_supplement_file_path</code></td><td>string</td><td>自动派生</td><td>磁盘型 RaBitQ 补充码可选的文件路径</td></tr>
-<tr><td><code>precise_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>精排向量的存储后端（<code>memory_io</code>、<code>block_memory_io</code>、<code>mmap_io</code>、<code>buffer_io</code>、<code>async_io</code>、<code>uring_io</code>、<code>reader_io</code>）</td></tr>
+<tr><td><code>partition_strategy_type</code></td><td>string</td><td><code>"ivf"</code></td><td>分桶策略：<code>"ivf"</code>（单层质心）或 <code>"gno_imi"</code>（双层正交乘积质心）。</td></tr>
+<tr><td><code>buckets_count</code></td><td>int</td><td><code>10</code></td><td><code>partition_strategy_type: "ivf"</code> 时的倒排桶数量。</td></tr>
+<tr><td><code>first_order_buckets_count</code></td><td>int</td><td><code>10</code></td><td><code>partition_strategy_type: "gno_imi"</code> 时的一级质心数。</td></tr>
+<tr><td><code>second_order_buckets_count</code></td><td>int</td><td><code>10</code></td><td><code>partition_strategy_type: "gno_imi"</code> 时的二级残差质心数。</td></tr>
+<tr><td><code>buckets_per_data</code></td><td>int</td><td><code>1</code></td><td>每条向量写入的最近分桶数（使用 <code>"bucket"</code> 精排布局或 RaBitQ 拆分时须为 <code>1</code>）。</td></tr>
+<tr><td><code>ivf_train_type</code></td><td>string</td><td><code>"kmeans"</code></td><td>质心训练算法：<code>"kmeans"</code>、<code>"e_means"</code>（仅 <code>"ivf"</code>）、<code>"kmedoids"</code>（仅 <code>"ivf"</code> + <code>float32</code>）或 <code>"random"</code>。</td></tr>
+<tr><td><code>kmeans_iter_count</code></td><td>int</td><td><code>25</code>（<code>ivf</code>）、<code>30</code>（<code>gno_imi</code>）</td><td><code>"kmeans"</code> 质心聚类的正整数迭代轮数。</td></tr>
+<tr><td><code>e_means_epochs</code></td><td>int</td><td><code>3</code></td><td><code>ivf_train_type: "e_means"</code> 时遍历训练样本的正整数轮数。</td></tr>
+<tr><td><code>train_sample_count</code></td><td>int</td><td><code>max(65536, 64 * buckets_count)</code></td><td>质心与量化器训练采样上限（显式设置时须 <code>&gt;= 512</code>）。</td></tr>
+<tr><td><code>use_route_graph</code></td><td>bool</td><td><code>true</code></td><td>在 <code>"ivf"</code> 质心上构建 HGraph 路由图以加速大桶数选桶；<code>"gno_imi"</code> 忽略此项。</td></tr>
+<tr><td><code>graph_build_threshold</code></td><td>int</td><td><code>0</code></td><td>单桶向量数超过该值时构建桶内图（固定出度 <code>64</code>；<code>0</code> 关闭，不支持 RaBitQ 拆分）。</td></tr>
+<tr><td><code>thread_count</code></td><td>int</td><td><code>1</code></td><td>IVF 构建阶段内部创建的工作线程池并发度。</td></tr>
+<tr><td><code>use_residual</code></td><td>bool</td><td><code>false</code></td><td>按相对所属桶质心的残差 <code>x - c</code> 编码；普通 RaBitQ 残差模式要求 <code>rabitq_pca_dim: 0</code>。</td></tr>
+<tr><td><code>use_attribute_filter</code></td><td>bool</td><td><code>false</code></td><td>构建分桶属性倒排索引以支持过滤下推；见<a href="../advanced/filtered_search.html">过滤与混合搜索</a>。</td></tr>
+<tr><td><code>enable_gpu_build</code></td><td>bool</td><td><code>false</code></td><td>以 <code>ENABLE_CUDA=ON</code> 编译时，将 <code>"ivf"</code> 聚类与分桶分配卸载至 CUDA 设备。</td></tr>
+<tr><td><code>gpu_device_id</code></td><td>int</td><td><code>0</code></td><td>CUDA 设备序号（仅 <code>"ivf"</code>）；设备不存在或不可用时静默回退至 CPU。</td></tr>
+<tr><td><code>gpu_memory_budget</code></td><td>uint64</td><td><code>0</code></td><td>GPU 构建工作集显存上限（字节；<code>0</code> 表示按设备当前空闲显存自动推导）。</td></tr>
+<tr><td><code>gpu_min_work_threshold</code></td><td>uint64</td><td><code>0</code></td><td>触发 GPU 卸载的最小 <code>count * buckets_count * dim</code> 规模（<code>0</code> 使用标定默认值）。</td></tr>
 </tbody>
 </table>
 </div>
-<p>设为 <code>ivf_train_type: "kmedoids"</code> 时，单查询 KNN 若提供 <code>distance_batch_func_</code>，会按 <code>distance_batch_size_</code> 分批对所有 medoid 文档 ID 打分，选出分数最低的 <code>scan_buckets_count</code> 个桶（同分按桶号排序），再用同一回调给桶内候选打分。显式指定 <code>bucket_ids_</code> 时跳过回调选桶；无回调或其他训练方式仍按向量距离选桶。查询过滤器不影响选桶时的 medoid 打分。即使使用单独训练或导出的模型，也要保证所有 medoid ID 可打分。删除或重命名 medoid ID 会被拒绝。</p>
-<p><code>precise_codes_layout: "bucket"</code> 要求 <code>use_reorder: true</code>，支持 <code>memory_io</code>、
-<code>block_memory_io</code>、<code>buffer_io</code>、<code>async_io</code> 和 <code>uring_io</code>
-（需要构建环境支持 io_uring）。不支持 <code>mmap_io</code> 和 <code>pqfs</code> 精排量化。bucket 布局当前
-要求 <code>buckets_per_data: 1</code>；一个向量分配到多个 bucket 的配置会被拒绝。</p>
-<p>对于 <code>flat</code> 和 <code>bucket</code> 两种布局，序列化后的精排 codes 都可以通过外部 <code>Reader</code>
-只读加载。向 <code>Index::Load</code> 传入 <code>precise_io_type: "reader_io"</code> 和 <code>precise_reader</code>。
-<code>flat</code> 布局的 reader 必须恰好对应 <code>high_precision_codes</code> block payload，<code>bucket</code> 布局
-则必须对应 <code>ivf_precise_bucket</code> block payload。启用 <code>precise_enable_read_cache</code> 后，
-<code>reader_io</code> 会使用通用读缓存。</p>
-<pre><code class="language-cpp">vsag::LoadParameters load_parameters;
-load_parameters.Set("precise_io_type", "reader_io")
-    .Set("precise_enable_read_cache", true)
-    .Set("precise_cache_total_size", 256ULL * 1024 * 1024)
-    .SetReader("precise_reader", precise_codes_reader);
-auto loaded = vsag::Index::Load(stream, load_parameters).value();
-</code></pre>
-<p><code>reader_io</code> 是加载与查询阶段的只读放置策略。构建时应使用可写的 precise IO，序列化后
-再在查询服务加载索引时绑定外部 reader。</p>
-<p><code>buckets_count</code> 的经验值一般为 <code>sqrt(N)</code> ~ <code>4 * sqrt(N)</code>，其中 <code>N</code> 是语料规模。</p>
-<h3 id="gpu-加速构建"><a class="header" href="#gpu-加速构建">GPU 加速构建</a></h3>
-<p>构建 IVF 索引的开销主要在两处：把训练样本聚类成中心点，以及随后把每条底库
-向量分配到桶。聚类量随 <code>buckets_count</code> 增长，因为样本量也随之增长
-（<code>train_sample_count</code> 默认为 <code>max(65536, 64 * buckets_count)</code>），而
-<code>ivf_train_type: "kmeans"</code> 下仅播种一步就是
-<code>O(buckets_count * train_sample_count * dim)</code> 且为单线程。</p>
-<p>当 VSAG 以 <code>ENABLE_CUDA=ON</code> 构建时，这两处都可以交给 CUDA 设备。设置
-<code>enable_gpu_build</code> 即可开启：</p>
-<pre><code class="language-json">{
-    "buckets_count": 4096,
-    "base_quantization_type": "fp32",
-    "partition_strategy_type": "ivf",
-    "ivf_train_type": "kmeans",
-    "enable_gpu_build": true,
-    "gpu_device_id": 0
-}
-</code></pre>
-<p>有四个环节在设备上执行：聚类内部的 k-means++ 播种、最近中心赋值、中心累加，
-以及之后把底库向量分配到桶。<code>ivf_train_type: "random"</code> 不做聚类，因此只有
-最后一项对它生效。</p>
-<p>这四个设置只作用于 <code>ivf</code> 分区策略。在 <code>partition_strategy_type: "gno_imi"</code> 下
-它们会被接受但忽略，与表中其他按策略生效的参数一致，该构建全程留在主机。</p>
-<p><strong>范围。</strong> 只有构建过程改变。检索不受影响：查询仍走图路由，那正是单条查询合适的
-形状。四个设置会像其他构建参数一样记入索引 footer，因此两次在其他方面相同的构建
-并非逐字节相同；但加载时的兼容性检查会忽略它们：开启后端构建出的索引可以载入任何
-其他配置的读取端，包括没有 GPU 的机器，之后按该读取端自己的配置运行。质心与主机
-构建的结果可能有细微差异：两条路径的随机选择都来自调用方的随机源，但设备用原子加
-对每个簇求和，顺序不固定。</p>
-<p><strong>回退。</strong> 某一环节放弃时由主机接手，过程静默，结果与关闭后端的构建一致。以下情况
-会发生回退：VSAG 未启用 CUDA 编译、机器上没有设备、<code>gpu_device_id</code> 指定了不存在的
-序号、问题规模低于 <code>gpu_min_work_threshold</code>、预算放不下某一环节所需，或任何 CUDA
-调用失败。构建不会因为这个后端而失败。</p>
-<p>有两种情况按设计留在主机。内积度量按点积本身排序，这与设备这一遍所最小化的
-量不同，因此它保持图路由。要求可复现归约的构建也会把中心累加留在主机，因为
-设备用原子加求和，其顺序不固定。</p>
-<p><strong>显存。</strong> 向量按块流式传输，因此语料不必装入显存，只有中心点和一个数据块需要。
-工作集受 <code>gpu_memory_budget</code> 限制，默认按设备报告的空闲显存推导，因此同一份
-构建在小卡上能跑、在大卡上也用得上。播种只是形态不同：它每选一个中心就扫一遍
-整个训练样本，因此样本必须常驻而非分块；预算装不下样本时，播种回到主机，其余
-环节仍在设备上。未指定预算时，分块环节取一个默认上限，因为数据块大到足以喂满
-设备之后再增大只是更费；播种取设备空闲显存，因为在这里设默认上限只会把大样本
-推回主机。</p>
-<p>在 SIFT1M 上实测（100 万条底库向量、128 维），以 48 线程的主机构建为基准：</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th><code>buckets_count</code></th><th>CPU 构建</th><th>GPU 构建</th><th>加速比</th><th>Recall@10 变化</th></tr>
-</thead>
-<tbody>
-<tr><td>1000</td><td>59.45 s</td><td>6.30 s</td><td>9.43x</td><td>+0.058 pt</td></tr>
-<tr><td>4096</td><td>167.66 s</td><td>8.02 s</td><td>20.90x</td><td>+0.075 pt</td></tr>
-<tr><td>16384</td><td>729.04 s</td><td>27.21 s</td><td>26.79x</td><td>+0.079 pt</td></tr>
-</tbody>
-</table>
-</div>
-<p>加速比随 <code>buckets_count</code> 增大，因为聚类在构建中的占比上升。具体倍数取决于机器上
-CPU 与 GPU 的相对性能，<code>gpu_min_work_threshold</code> 也正是为此而设。</p>
-<p>召回率变化的原因是：设备会与每个中心点比较，而主机在两处不是这样。</p>
-<p>一处是把底库向量分配到桶。在默认的 <code>use_route_graph: true</code> 布局下，这一步走
-路由图检索，是近似的。在 20000 条 64 维随机向量上，两条路径在 <code>buckets_count</code>
-为 16 时结果完全一致；为 256 和 1000 时，分别约有 10% 和 12% 的向量落入不同的
-桶，且这些情形中设备每一次给出的都是更近的中心点，到所属中心点的平均距离分别
-改善不到 1% 和约 2%。这些数字在不同次运行间会小幅浮动，因为训练没有固定随机种
-子、每次聚类结果不同；在单位化与未单位化的随机数据上都成立。扫描布局两条路径
-都是精确的，不会变化。</p>
-<p>另一处是聚类，在中心点超过 10000 时，主机为控制训练开销改用在中心点上做图检索。</p>
-<p>所以开启后端不只是更快，赋值质量也略好。但支撑这一点的是上面的距离比较，不是
-召回率那一列：表中每种配置只跑了一次，而两个分别训练的索引之间，召回率的浮动
-大于表里给出的差值。在 50000 条 128 维随机向量上，四次相同设置的构建，召回率
-跨度达到整整一个百分点，而表里的差值只有百分点的百分之几。那一列应读作“没有
-退化“，而不是“测到了增益“。在上述规模以下，两者只在某点到两个中心点的距离于
-浮点舍入意义上相等时才不同。</p>
-<h2 id="rabitq-split-storage"><a class="header" href="#rabitq-split-storage">RaBitQ split storage</a></h2>
-<p>将粗排和精排量化器都设为 <code>rabitq</code>，并把存储精度拆成过滤码
-（<code>x</code>）和补充码（<code>y</code>）：</p>
-<pre><code class="language-json">{
-    "base_quantization_type": "rabitq",
-    "precise_quantization_type": "rabitq",
-    "rabitq_bits_per_dim_query": 32,
-    "rabitq_bits_per_dim_base": 3,
-    "rabitq_bits_per_dim_precise": 5,
-    "use_reorder": true
-}
-</code></pre>
-<p>IVF 将 <code>x</code> bit filter planes 保存为 bucket-local 32-vector packed blocks，并单独
-保存 <code>y</code> bit supplement。默认 <code>candidate_reorder</code> 只扫描 packed x bits，保留
-<code>factor * topk</code> 个候选，同时携带 byte-LUT 量化得到的 x-bit 内积以及候选的
-source bucket、offset 和 version。正常重排直接把保存的 x-bit 内积与 y-bit
-supplement contribution 合并，不重新读取或 unpack x-bit planes，也不从距离 hint
-反推内积。</p>
-<p>对 residual L2 candidate 检索，所有已路由 bucket 共享一份由原始变换 query
-构建的 LUT。每个 lane 的 factors 用于恢复原始 filter-code contribution，并在
-原始 query 下与 supplement 合并；正常重排不再构建 <code>q-c</code> computer。只有保存值
-或 factors 非法、source provenance 过期，或 FastScan lane 未产生有效结果时，
-正确性 fallback 才会 unpack x bits。</p>
-<p>split 配置要求 <code>x &gt;= 1</code>、<code>y &gt;= 1</code>、<code>x + y &lt;= 8</code>、
-<code>rabitq_bits_per_dim_query: 32</code>、<code>use_reorder: true</code> 和
-<code>buckets_per_data: 1</code>。split storage 暂不支持桶内图
-（<code>graph_build_threshold &gt; 0</code>）。同构 IO 支持 <code>memory_io</code>、
-<code>block_memory_io</code>、<code>buffer_io</code>、<code>async_io</code>、<code>mmap_io</code> 和
-<code>reader_io</code>；混合 IO 支持过滤码使用 <code>block_memory_io</code>、补充码使用
-<code>async_io</code>。</p>
-<h2 id="检索参数"><a class="header" href="#检索参数">检索参数</a></h2>
-<p>检索参数放在 <code>ivf</code> 子对象下：</p>
+<h3 id="存储量化与-io"><a class="header" href="#存储量化与-io">存储、量化与 IO</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>scan_buckets_count</code></td><td>int</td><td>—（必填）</td><td>每次查询扫描的桶数。超过实际桶数的值会被截断到桶数上限，除非 <code>disable_bucket_scan</code> 为 <code>true</code>（此时使用请求值原样）。</td></tr>
-<tr><td><code>disable_bucket_scan</code></td><td>bool</td><td><code>false</code></td><td>返回桶 ID 和距离而非重排结果。支持批量查询。</td></tr>
-<tr><td><code>first_order_scan_ratio</code></td><td>float</td><td><code>1.0</code></td><td>扫描的 GNO-IMI 一级桶比例；实际数量为 <code>max(1, floor(first_order_buckets * ratio))</code>。仅在 <code>gno_imi</code> 下有效。</td></tr>
-<tr><td><code>ef_search</code></td><td>int</td><td><code>100</code></td><td>桶内路由图遍历的搜索广度。≤ 0 使用默认值。</td></tr>
-<tr><td><code>factor</code></td><td>float</td><td><code>2.0</code></td><td>启用精排时，粗排阶段会预取 <code>factor * topk</code> 个候选再重打分</td></tr>
-<tr><td><code>enable_reorder</code></td><td>bool</td><td><code>true</code></td><td>即使索引构建时启用了 reorder，也可以在单次请求里设为 <code>false</code> 跳过最终精排</td></tr>
-<tr><td><code>parallelism</code></td><td>int</td><td><code>1</code></td><td>单次查询内扫描桶时使用的线程数。需要线程池，无池时回退到单线程。</td></tr>
-<tr><td><code>timeout_ms</code></td><td>int</td><td>不限</td><td>每桶扫描的毫秒级软截止。设为 <code>0</code> 会立即超时；不传该参数则不限制。</td></tr>
+<tr><td><code>base_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>粗排分桶量化器：<code>fp32</code>、<code>fp16</code>、<code>bf16</code>、<code>sq8</code>、<code>sq4</code>、<code>sq8_uniform</code>、<code>sq4_uniform</code>、<code>pq</code>、<code>pqfs</code>、<code>rabitq</code>、<code>saq</code>；见<a href="../quantization/">量化总览</a>。</td></tr>
+<tr><td><code>use_reorder</code></td><td>bool</td><td><code>false</code></td><td>保存高精度向量副本，在粗排扫描后对候选集重打分精排。</td></tr>
+<tr><td><code>precise_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td><code>use_reorder: true</code> 时精排存储使用的量化器（不支持 <code>pqfs</code>）。</td></tr>
+<tr><td><code>precise_codes_layout</code></td><td>string</td><td><code>"flat"</code></td><td>精排布局：<code>"flat"</code>（按全局槽位平铺）或 <code>"bucket"</code>（与粗排同桶同偏移存放，要求 <code>buckets_per_data: 1</code>）。</td></tr>
+<tr><td><code>base_io_type</code></td><td>string</td><td><code>"memory_io"</code></td><td>粗排桶 IO 后端：<code>memory_io</code>、<code>block_memory_io</code>、<code>mmap_io</code>、<code>buffer_io</code>、<code>async_io</code> 或 <code>uring_io</code>（不支持 <code>reader_io</code>）。</td></tr>
+<tr><td><code>base_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td><code>base_io_type</code> 为磁盘后端时的文件路径；见<a href="../scenarios/disk_search.html">磁盘与低内存检索</a>。</td></tr>
+<tr><td><code>base_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>为磁盘 <code>base_io_type</code> 后端启用内存块读缓存。</td></tr>
+<tr><td><code>base_cache_total_size</code></td><td>uint64</td><td><code>268435456</code></td><td>粗排 IO 块读缓存字节上限（默认 256 MiB）。</td></tr>
+<tr><td><code>precise_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>精排 IO 后端：<code>memory_io</code>、<code>block_memory_io</code>、<code>mmap_io</code>（仅 <code>"flat"</code>）、<code>buffer_io</code>、<code>async_io</code>、<code>uring_io</code> 或 <code>reader_io</code>。</td></tr>
+<tr><td><code>precise_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td><code>precise_io_type</code> 为磁盘后端时的文件路径。</td></tr>
+<tr><td><code>precise_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>为 <code>precise_io_type</code> 后端启用内存块读缓存。</td></tr>
+<tr><td><code>precise_cache_total_size</code></td><td>uint64</td><td><code>268435456</code></td><td>精排 IO 块读缓存字节上限（默认 256 MiB）。</td></tr>
+<tr><td><code>base_supplement_io_type</code></td><td>string</td><td>未设置</td><td>RaBitQ <code>x+y</code> 拆分补充码的 IO 后端；默认与 <code>base_io_type</code> 相同。</td></tr>
+<tr><td><code>base_supplement_file_path</code></td><td>string</td><td>自动派生</td><td>磁盘 RaBitQ 拆分补充码路径；默认为 <code>&lt;base_file_path&gt;_supplement</code>。</td></tr>
 </tbody>
 </table>
 </div>
-<p>根级 <code>threshold</code> 键（与 <code>ivf</code> 平级，不属于它）同样生效：取有限数值时，距离超过该值的 KNN
-候选会被丢弃。它在解析 <code>ivf</code> 对象之前读取。</p>
-<pre><code class="language-cpp">auto result = index-&gt;KnnSearch(
-    query, topk,
-    R"({"ivf": {"scan_buckets_count": 32, "factor": 2.0, "parallelism": 4}})").value();
-</code></pre>
-<pre><code class="language-cpp">auto fast_result = index-&gt;KnnSearch(
-    query, topk,
-    R"({"ivf": {"scan_buckets_count": 32, "factor": 2.0, "enable_reorder": false}})").value();
-</code></pre>
-<h2 id="何时选择-ivf"><a class="header" href="#何时选择-ivf">何时选择 IVF</a></h2>
-<ul>
-<li>超大规模语料（数亿及以上），工作集无法完全放入内存。</li>
-<li>对每秒查询数（QPS）敏感、对单次延迟相对宽松的批量或高吞吐场景。</li>
-<li>内存紧张的部署，可使用激进的量化方案（<code>sq8</code>、<code>sq4_uniform</code>、<code>pq</code>、<code>pqfs</code>）配合
-<code>use_reorder</code> 恢复召回。</li>
-<li>对切片友好的部署：桶天然映射到分片或磁盘块。</li>
-</ul>
-<p>对于延迟敏感、要求高召回的稠密 embedding 场景，请优先比较 <a href="hgraph.html">HGraph</a>。</p>
-<h2 id="相关文档"><a class="header" href="#相关文档">相关文档</a></h2>
-<ul>
-<li><a href="../guide/quickstart.html">5 分钟快速上手</a></li>
-<li><a href="../resources/index_parameters.html">索引参数</a></li>
-<li><a href="../advanced/serialization.html">序列化格式</a></li>
-</ul>
-<h3 id="可选-worker-诊断c"><a class="header" href="#可选-worker-诊断c">可选 worker 诊断（C++）</a></h3>
-<p>当 IVF 单 query KNN 同时使用自定义距离回调、已启用的属性索引及属性过滤、已启用的非空外部过滤器时，未配置超时的请求先对属性匹配候选打分，再按全局分数排序，以有界并行排名窗口执行外部过滤。这可以减少昂贵过滤器的调用次数，但需要 O(N) 临时候选缓存，通过局部建堆和按需归并完成排序，最坏时间复杂度为 O(N log N)，其中 N 是去重前通过属性过滤并完成评分的条目数。排名窗口限制的是额外的并行过滤调用，而非候选缓存；外部过滤拒绝较多时，为保证精确 TopK，可能需要访问全部排名。配置超时的请求保留流式执行，以保持部分结果语义。其他搜索路径不变。</p>
-<p>对于带外部 <code>distance_batch_func_</code> 的 IVF 单 query KNN，可附加 <code>SearchProfile</code>，
-定位请求并行度已开启但 CPU 利用不足的问题。<strong>默认关闭</strong>；不改变检索结果及
-attribute、距离回调、通用 Filter 的执行顺序。</p>
-<pre><code class="language-cpp">request.profile_ = std::make_shared&lt;vsag::SearchProfile&gt;();
-auto result = index-&gt;SearchWithRequest(request);
-std::cout &lt;&lt; request.profile_-&gt;ToString(query_id) &lt;&lt; '\n';
-request.profile_ = nullptr;  // 关闭采集，而不只是停止打印。
-</code></pre>
-<p>仅在查询返回后读取或格式化。每个同时在途请求应有独立 profile；同一对象并发复用会拒绝，
-顺序复用会重置。库不在 worker 中打印。不支持的 IVF 路径（内置距离、范围查询、批量 query、
-迭代器、仅路由）会拒绝诊断；其他索引类型不采集此 profile。</p>
-<p><code>ToString(query_id)</code> 返回一行 <code>[IVF_PROFILE]</code> 汇总和每个逻辑 worker 一行 <code>[IVF_WORKER]</code>：</p>
+<h3 id="量化器专项参数"><a class="header" href="#量化器专项参数">量化器专项参数</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>字段</th><th>含义</th></tr>
+<tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>total_wall_ms</code>、<code>scan_wall_ms</code></td><td>IVF 请求及并行扫描 elapsed 时间，扫描包含提交任务和等待；不含格式化和打印。</td></tr>
-<tr><td><code>score_wall_ms</code>、<code>filter_wall_ms</code></td><td>仅全局排序路径：并行属性扫描、评分及局部建堆耗时；各批并行过滤（含排名窗口等待和按序提交）的累计耗时。两者均包含任务提交和等待结束，不累加各线程耗时。</td></tr>
-<tr><td><code>merge_wall_ms</code>、<code>sort_wall_ms</code></td><td>以各局部堆顶初始化归并队列的耗时；各批按需选取及去重的累计耗时。这两段与上述两段互不重叠，均计入 <code>scan_wall_ms</code>，后者还包括准备和清理开销。</td></tr>
-<tr><td><code>dedup_wall_ms</code>、<code>sort_candidates</code></td><td>兼容计时字段恒为 0：去重已计入 <code>sort_wall_ms</code>，不再单独计时。候选数统计阈值过滤后、去重前的全部条目，即使只选取了前缀。</td></tr>
-<tr><td><code>worker_cpu_ms</code>、<code>scan_avg_cores</code></td><td>worker 线程 CPU 增量总和及其除以扫描 wall 时间的平均核数；不含回调派生线程的 CPU。</td></tr>
-<tr><td><code>start_ms</code>、<code>end_ms</code>、<code>wall_ms</code>、<code>cpu_ms</code></td><td>相对扫描起点的执行区间、区间长度和线程 CPU。wall/CPU 差距本身不能区分阻塞、抢占或配额。</td></tr>
-<tr><td><code>buckets</code>、<code>candidates</code>、<code>batches</code></td><td>处理的有效桶数、提交距离回调的条目数、回调批次数；副本可能重复标签，抛异常的批次也计已提交条目。</td></tr>
-<tr><td><code>attr_ms</code>、<code>dist_ms</code></td><td>桶属性 executor <code>Clear/Run</code>、距离回调 elapsed，包含内部等待；不单独计时逐候选属性检查及通用 Filter。</td></tr>
+<tr><td><code>base_pq_dim</code></td><td>int</td><td><code>1</code></td><td><code>pq</code> 与 <code>pqfs</code> 的子空间数量；使用时须显式设为可整除 <code>dim</code> 的正整数。</td></tr>
+<tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td><code>1</code></td><td>RaBitQ 每维基础位宽（<code>[1, 8]</code>），或 <a href="../quantization/rabitq_split.html">RaBitQ x+y 拆分</a> 中的过滤位宽 <code>x</code>。</td></tr>
+<tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>未设置</td><td>RaBitQ 拆分补充位宽 <code>y</code>（<code>[1, 8]</code>，<code>x + y &lt;= 8</code>；须开启 <code>use_reorder: true</code> 且精排设为 <code>"rabitq"</code>）。</td></tr>
+<tr><td><code>rabitq_bits_per_dim_query</code></td><td>int</td><td><code>32</code></td><td>RaBitQ 查询每维位宽（<code>4</code> 或 <code>32</code>；拆分存储要求 <code>32</code>）。</td></tr>
+<tr><td><code>rabitq_version</code></td><td>string</td><td><code>"standard"</code></td><td>RaBitQ 编码模式：<code>"standard"</code> 或 <code>"split"</code>（<code>"split_1bit_7bit"</code> 为 <code>"split"</code> 的兼容别名）。</td></tr>
+<tr><td><code>rabitq_pca_dim</code></td><td>int</td><td><code>0</code></td><td>RaBitQ 编码前可选的 PCA 降维维度（<code>0</code> 表示不降维）。</td></tr>
+<tr><td><code>rabitq_use_fht</code></td><td>bool</td><td><code>false</code></td><td>在 RaBitQ 量化前启用快速 Hadamard 变换（FHT）旋转。</td></tr>
+<tr><td><code>rabitq_error_rate</code></td><td>float</td><td><code>1.9</code></td><td>写入 RaBitQ 编码的正数误差界倍率。</td></tr>
+<tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td>多比特 RaBitQ 使用 CAQ 快速坐标微调编码（设为 <code>false</code> 改用精确编码）。</td></tr>
+<tr><td><code>fast_encode_rabitq_rounds</code></td><td>int</td><td><code>6</code></td><td><code>fast_encode_rabitq</code> 的坐标微调轮数，范围 <code>[1, 32]</code>。</td></tr>
+<tr><td><code>saq_avg_bits</code></td><td>float</td><td><code>4.0</code></td><td><code>saq</code> 每维平均位预算，范围 <code>[1.0, 8.0]</code>。</td></tr>
+<tr><td><code>saq_segment_count</code></td><td>int</td><td><code>0</code></td><td><code>saq</code> 分段数量（<code>0</code> 表示自动确定分段边界）。</td></tr>
+<tr><td><code>saq_random_rotation</code></td><td>bool</td><td><code>true</code></td><td>在每个 <code>saq</code> 分段内应用独立正交随机旋转。</td></tr>
 </tbody>
 </table>
 </div>
-<p>线程 CPU 使用 Linux <code>CLOCK_THREAD_CPUTIME_ID</code>；不可用输出 <code>NA</code>，不是零核。
-<code>complete=true</code> 表示正常返回，包含超时部分返回，不保证完整扫描。
-只在 worker 首尾、桶和批次边界采集，不逐候选埋点。诊断仍可能扰动性能，应按需开启；
-不表示开启零开销，也不保证关闭后与原版绝对无退化。</p>
+<h3 id="通过外部-reader_io-只读挂载精排编码"><a class="header" href="#通过外部-reader_io-只读挂载精排编码">通过外部 <code>reader_io</code> 只读挂载精排编码</a></h3>
+<p>构建阶段请使用可写的 <code>precise_io_type</code> 并通过 <code>SerializeStreaming</code> 导出；在线服务调用 <code>Index::Load</code> 时，可将精排数据重绑定到暴露 <code>high_precision_codes</code>（<code>"flat"</code> 布局）或 <code>ivf_precise_bucket</code>（<code>"bucket"</code> 布局）块载荷的只读 <code>vsag::Reader</code>：</p>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+#include &lt;cstdint&gt;
+#include &lt;istream&gt;
+#include &lt;memory&gt;
+
+vsag::IndexPtr LoadIvfWithExternalPreciseReader(
+    std::istream&amp; stream, const std::shared_ptr&lt;vsag::Reader&gt;&amp; precise_codes_reader) {
+    vsag::LoadParameters load_parameters;
+    load_parameters.Set("precise_io_type", "reader_io")
+        .Set("precise_enable_read_cache", true)
+        .Set("precise_cache_total_size", uint64_t{256} * 1024 * 1024)
+        .SetReader("precise_reader", precise_codes_reader);
+    return vsag::Index::Load(stream, load_parameters).value();
+}
+</code></pre>
+<h3 id="rabitq-xy-拆分存储"><a class="header" href="#rabitq-xy-拆分存储">RaBitQ <code>x+y</code> 拆分存储</a></h3>
+<p>将 <code>base_quantization_type</code> 与 <code>precise_quantization_type</code> 同时设为 <code>"rabitq"</code>，并配置 <code>use_reorder: true</code>、<code>rabitq_bits_per_dim_query: 32</code>、<code>rabitq_bits_per_dim_base</code>（<code>x</code>）与 <code>rabitq_bits_per_dim_precise</code>（<code>y</code>，满足 <code>x + y &lt;= 8</code>）后，IVF 会将 <code>x</code> 位过滤平面按桶内 32 向量块紧凑打包，并将 <code>y</code> 位补充码独立存放。粗排仅扫描 <code>x</code> 位并保存量化内积，精排直接叠加 <code>y</code> 位补充贡献，无需二次读取或解包 <code>x</code> 位。该模式要求 <code>buckets_per_data: 1</code> 且 <code>graph_build_threshold: 0</code>，支持同构 <code>memory_io</code>、<code>block_memory_io</code>、<code>buffer_io</code>、<code>async_io</code>、<code>mmap_io</code>、<code>reader_io</code>，以及 <code>block_memory_io</code> 过滤码加 <code>async_io</code> 补充码的混合布局；详见 <a href="../quantization/rabitq_split.html">RaBitQ x+y 拆分</a>。</p>
+<h3 id="cuda-加速构建与-kmedoids-自定义距离选桶"><a class="header" href="#cuda-加速构建与-kmedoids-自定义距离选桶">CUDA 加速构建与 <code>kmedoids</code> 自定义距离选桶</a></h3>
+<ul>
+<li><strong>CUDA 构建（<code>enable_gpu_build: true</code>）</strong>：当编译开启 <code>ENABLE_CUDA=ON</code> 且 <code>partition_strategy_type: "ivf"</code> 时，k-means++ 播种、质心分配与累加以及底库向量分桶会在 <code>gpu_memory_budget</code> 显存预算内按块流式卸载到 GPU（<code>ip</code> 度量选桶与可复现归约仍留在 CPU）。若未编译 CUDA、设备不可用或规模低于阈值，构建会自动静默回退到 CPU；GPU 构建产出的快照可在无 GPU 机器上直接加载检索。</li>
+<li><strong><code>kmedoids</code> 与 <code>distance_batch_func_</code></strong>：设置 <code>ivf_train_type: "kmedoids"</code>（仅限 <code>"ivf"</code> 与 <code>float32</code>）会选取真实文档作为桶中心（medoid）。携带 <code>SearchRequest::distance_batch_func_</code> 的单查询 KNN 请求会先批量给所有 medoid 文档 ID 打分（除非显式指定了 <code>SearchRequest::bucket_ids_</code>）以选出 <code>scan_buckets_count</code> 个分桶，再用同一回调为桶内候选打分。使用期间须保证所有 medoid ID 均可打分，删除或重命名 medoid ID 会被直接拒绝。</li>
+</ul>
+<h2 id="搜索参数"><a class="header" href="#搜索参数">搜索参数</a></h2>
+<p>检索参数位于 <code>"ivf"</code> 子对象内；与 <code>"ivf"</code> 平级的可选顶层浮点键 <code>"threshold"</code> 用于丢弃 <code>KnnSearch</code> 中最终距离超过该上限的结果。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>scan_buckets_count</code></td><td>int64</td><td>必填</td><td>单次查询探测的最近分桶数（默认截断至总桶数，<code>disable_bucket_scan: true</code> 时保留原值）。</td></tr>
+<tr><td><code>disable_bucket_scan</code></td><td>bool</td><td><code>false</code></td><td>仅路由并返回 <code>scan_buckets_count</code> 个桶 ID 及中心距离，不扫描桶内向量。</td></tr>
+<tr><td><code>first_order_scan_ratio</code></td><td>float</td><td><code>1.0</code></td><td>仅 <code>"gno_imi"</code>：扫描的一级质心比例，实际探测 <code>max(1, floor(first_order_buckets_count * ratio))</code> 个。</td></tr>
+<tr><td><code>ef_search</code></td><td>int64</td><td><code>100</code></td><td>质心路由图与桶内近邻图（<code>graph_build_threshold &gt; 0</code>）的搜索队列宽度（<code>&gt; 0</code>）。</td></tr>
+<tr><td><code>enable_reorder</code></td><td>bool</td><td><code>true</code></td><td>在 <code>use_reorder: true</code> 的索引上执行高精度重排；设为 <code>false</code> 可按请求跳过精排。</td></tr>
+<tr><td><code>factor</code></td><td>float</td><td><code>2.0</code></td><td>精排前保留的粗排候选倍率（<code>factor * topk</code>；带 <code>limited_size</code> 的精排 <code>RangeSearch</code> 要求 <code>&gt; 0</code>）。</td></tr>
+<tr><td><code>parallelism</code></td><td>int64</td><td><code>1</code></td><td>单次查询内部并行扫桶的工作线程数（需配置线程池 <code>Resource</code> 或 <code>thread_count &gt; 1</code>）。</td></tr>
+<tr><td><code>timeout_ms</code></td><td>int64</td><td>不限</td><td>按桶检查的毫秒级软超时预算；省略表示不限时，设为 <code>0</code> 会立即超时。</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="worker-并行扫描诊断searchprofilec"><a class="header" href="#worker-并行扫描诊断searchprofilec">Worker 并行扫描诊断（<code>SearchProfile</code>，C++）</a></h3>
+<p>针对携带外部 <code>SearchRequest::distance_batch_func_</code> 的单查询 IVF KNN 请求，可为每个在途请求绑定独立的 <code>vsag::SearchProfile</code> 排查多线程 CPU 利用率（内置度量、<code>RangeSearch</code>、批量查询、迭代器与 <code>disable_bucket_scan</code> 不支持采集）：</p>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;memory&gt;
+
+void RunProfiledIvfSearch(const vsag::IndexPtr&amp; index, vsag::SearchRequest&amp; request, uint64_t qid) {
+    request.profile_ = std::make_shared&lt;vsag::SearchProfile&gt;();
+    auto result = index-&gt;SearchWithRequest(request);
+    if (result.has_value()) {
+        std::cout &lt;&lt; request.profile_-&gt;ToString(qid);
+    }
+    request.profile_ = nullptr;  // 置空以关闭后续请求的埋点采集。
+}
+</code></pre>
+<p>当自定义距离 KNN 同时启用 <code>use_attribute_filter: true</code> 与非空外部 <code>Filter</code> 且未设置 <code>timeout_ms</code> 时，IVF 会先为满足属性条件的条目打分并按全局分数归并，再在有界并行排名窗口内调用外部 <code>Filter</code>（对应 <code>[IVF_PROFILE]</code> 中的阶段耗时）：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>诊断字段</th><th>含义</th></tr>
+</thead>
+<tbody>
+<tr><td><code>total_wall_ms</code>、<code>scan_wall_ms</code></td><td>IVF 请求总墙钟耗时与并行扫桶墙钟耗时（含任务派发与回收等待）。</td></tr>
+<tr><td><code>worker_cpu_ms</code>、<code>scan_avg_cores</code></td><td>各 worker 线程 CPU 耗时总和与平均活跃核数（系统线程 CPU 时钟不可用时输出 <code>NA</code>）。</td></tr>
+<tr><td><code>score_wall_ms</code>、<code>merge_wall_ms</code>、<code>sort_wall_ms</code>、<code>filter_wall_ms</code></td><td>仅全局排序过滤路径：互不重叠的打分建堆、堆顶初始化、按需选优去重及并行过滤耗时（<code>dedup_wall_ms</code> 恒为 <code>0</code>，<code>sort_candidates</code> 为去重前候选数）。</td></tr>
+<tr><td><code>start_ms</code>、<code>end_ms</code>、<code>wall_ms</code>、<code>cpu_ms</code></td><td>单 worker（<code>[IVF_WORKER]</code>）相对扫描起点的起止时刻、执行时长与线程 CPU 耗时。</td></tr>
+<tr><td><code>buckets</code>、<code>candidates</code>、<code>batches</code>、<code>attr_ms</code>、<code>dist_ms</code></td><td>单 worker 扫描桶数、提交距离回调的候选数与批次数、属性过滤耗时及距离回调耗时。</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="工作原理"><a class="header" href="#工作原理">工作原理</a></h2>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/indexes/ivf-overview.svg" alt="IVF overview"><span class="img-wrapper"><img src="../figures/indexes/ivf-overview.svg" alt="IVF overview"></span></label></p>
+<p>构建阶段，IVF 从训练样本聚类生成 <code>buckets_count</code> 个 Voronoi 质心（或 <code>"gno_imi"</code> 下的 <code>first_order_buckets_count</code> x <code>second_order_buckets_count</code> 双层正交质心），并将每条向量按 <code>base_quantization_type</code>（可选 <code>x - c</code> 残差编码）写入最近的 <code>buckets_per_data</code> 条倒排链。在 <code>"ivf"</code> 策略下，默认开启的质心路由图（<code>use_route_graph: true</code>）可避免大桶数下的线性中心比对。查询到达时，IVF 先定位最近的 <code>scan_buckets_count</code> 个分桶并仅扫描这些桶内的编码，将搜索复杂度由 <code>O(N)</code> 降至约 <code>O(N * scan_buckets_count / buckets_count)</code>。若开启了 <code>use_reorder: true</code>，粗排会保留 <code>factor * topk</code> 个候选，再读取 <code>precise_quantization_type</code> 重打分并返回最终 <code>topk</code> 结果。</p>
+<h2 id="约束与常见问题"><a class="header" href="#约束与常见问题">约束与常见问题</a></h2>
+<ul>
+<li><strong><code>scan_buckets_count</code> 必填</strong>：<code>"ivf"</code> 搜索对象内省略 <code>scan_buckets_count</code> 会直接报错；调优时通常在总桶数的 <code>1%</code>–<code>5%</code> 区间内扫描以平衡召回与吞吐。</li>
+<li><strong>训练采样下限</strong>：显式指定 <code>train_sample_count</code> 时必须 <code>&gt;= 512</code>。若向空索引流式 <code>Add</code> 需训练的量化编码，请先使用代表性样本调用 <code>Train(sample)</code>。</li>
+<li><strong>布局与量化器互斥约束</strong>：<code>pqfs</code> 构建后不支持增量 <code>Add</code>，也不能用作 <code>precise_quantization_type</code>；<code>precise_codes_layout: "bucket"</code> 要求开启 <code>use_reorder: true</code>、<code>buckets_per_data: 1</code>，且精排 IO 不能为 <code>mmap_io</code>。</li>
+<li><strong>有损量化下的 <code>RangeSearch</code></strong>：<code>CheckFeature(SUPPORT_RANGE_SEARCH)</code> 仅在 <code>fp32</code>、<code>fp16</code>、<code>bf16</code> 基础量化下返回 <code>true</code>，因为有损粗排编码会偏移绝对距离半径；压缩分桶如需执行范围查询，建议开启 <code>use_reorder: true</code>。</li>
+<li><strong>磁盘文件路径隔离</strong>：<code>base_file_path</code> 与 <code>precise_file_path</code> 默认均为 <code>"./default_file_path"</code>；同时落盘或并发存在多个索引时务必配置独立路径。</li>
+</ul>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../indexes/lazy_hgraph.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../indexes/hgraph.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../indexes/sindi.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../indexes/sindi_v2.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -636,11 +837,11 @@ request.profile_ = nullptr;  // 关闭采集，而不只是停止打印。
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../indexes/lazy_hgraph.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../indexes/hgraph.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../indexes/sindi.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../indexes/sindi_v2.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

@@ -28,13 +28,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -49,14 +51,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -89,16 +118,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -134,14 +334,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -156,6 +376,6 @@
         <!-- Custom theme stylesheets -->
     </head>
     <body class="sidebar-iframe-inner">
-        <ol class="chapter"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="index.html" target="_parent">Introduction</a></span></li><li class="chapter-item expanded "><li class="part-title">User Guide</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/installation.html" target="_parent"><strong aria-hidden="true">1.</strong> Installation</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/quickstart.html" target="_parent"><strong aria-hidden="true">2.</strong> 5-Minute Quickstart</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/search_statistics.html" target="_parent"><strong aria-hidden="true">3.</strong> Search Statistics</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/c_api.html" target="_parent"><strong aria-hidden="true">4.</strong> C API</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/pyvsag.html" target="_parent"><strong aria-hidden="true">5.</strong> pyvsag</a></span></li><li class="chapter-item expanded "><li class="part-title">Indexes</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/index.html" target="_parent"><strong aria-hidden="true">6.</strong> Overview</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/index_parameters.html" target="_parent"><strong aria-hidden="true">7.</strong> Index Parameters</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/hgraph.html" target="_parent"><strong aria-hidden="true">8.</strong> HGraph</a></span><ol class="section"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/adaptive_pruning.html" target="_parent"><strong aria-hidden="true">8.1.</strong> Adaptive neighbor pruning</a></span></li></ol><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/lazy_hgraph.html" target="_parent"><strong aria-hidden="true">9.</strong> LazyHGraph</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/ivf.html" target="_parent"><strong aria-hidden="true">10.</strong> IVF</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/sindi.html" target="_parent"><strong aria-hidden="true">11.</strong> SINDI</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/sindi_v2.html" target="_parent"><strong aria-hidden="true">12.</strong> SINDI_V2</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/simq.html" target="_parent"><strong aria-hidden="true">13.</strong> SIMQ</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/pyramid.html" target="_parent"><strong aria-hidden="true">14.</strong> Pyramid</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/brute_force.html" target="_parent"><strong aria-hidden="true">15.</strong> BruteForce</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/warp.html" target="_parent"><strong aria-hidden="true">16.</strong> WARP</a></span></li><li class="chapter-item expanded "><li class="part-title">Quantization</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/index.html" target="_parent"><strong aria-hidden="true">17.</strong> Overview</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/fp32.html" target="_parent"><strong aria-hidden="true">18.</strong> FP32 (Baseline)</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/fp16_bf16.html" target="_parent"><strong aria-hidden="true">19.</strong> Half-Precision (FP16 / BF16)</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/sq.html" target="_parent"><strong aria-hidden="true">20.</strong> Scalar Quantization (SQ4 / SQ8)</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/sq_uniform.html" target="_parent"><strong aria-hidden="true">21.</strong> Scalar Uniform (SQ4 / SQ8 Uniform)</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/pq.html" target="_parent"><strong aria-hidden="true">22.</strong> Product Quantization (PQ)</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/pqfs.html" target="_parent"><strong aria-hidden="true">23.</strong> PQ FastScan</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/rabitq.html" target="_parent"><strong aria-hidden="true">24.</strong> RaBitQ</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/saq.html" target="_parent"><strong aria-hidden="true">25.</strong> SAQ</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/rabitq_split.html" target="_parent"><strong aria-hidden="true">26.</strong> RaBitQ x+y Split</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/quantization_transform.html" target="_parent"><strong aria-hidden="true">27.</strong> Transform Quantizer (TQ)</a></span></li><li class="chapter-item expanded "><li class="part-title">Developer Guide</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/code_structure.html" target="_parent"><strong aria-hidden="true">28.</strong> Code Structure</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/lite_first.html" target="_parent"><strong aria-hidden="true">29.</strong> VSAG Lite</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/lite_rabitq_design.html" target="_parent"><strong aria-hidden="true">30.</strong> Lite RaBitQ Design</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/coding_style.html" target="_parent"><strong aria-hidden="true">31.</strong> C++ Coding Guide</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/new_index_checklist.html" target="_parent"><strong aria-hidden="true">32.</strong> New Index Integration Checklist</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/building.html" target="_parent"><strong aria-hidden="true">33.</strong> Building</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/offline_build.html" target="_parent"><strong aria-hidden="true">34.</strong> Offline / Air-gapped Builds</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/testing.html" target="_parent"><strong aria-hidden="true">35.</strong> Running Tests</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/contributing.html" target="_parent"><strong aria-hidden="true">36.</strong> Contributing</a></span></li><li class="chapter-item expanded "><li class="part-title">Advanced Features</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/search_reasoning.html" target="_parent"><strong aria-hidden="true">37.</strong> Search Reasoning</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/build_and_train.html" target="_parent"><strong aria-hidden="true">38.</strong> Build and Train</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/build_cache.html" target="_parent"><strong aria-hidden="true">39.</strong> HGraph Build Cache</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/range_search.html" target="_parent"><strong aria-hidden="true">40.</strong> Range Search</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/calc_distance_by_id.html" target="_parent"><strong aria-hidden="true">41.</strong> Calculate Distance by ID</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/filtered_search.html" target="_parent"><strong aria-hidden="true">42.</strong> Filtering and Hybrid Search</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/iterator_search.html" target="_parent"><strong aria-hidden="true">43.</strong> Iterator Search</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/serialization.html" target="_parent"><strong aria-hidden="true">44.</strong> Serialization</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/new_serialization.html" target="_parent"><strong aria-hidden="true">45.</strong> New Serialization</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/chunked_serialization.html" target="_parent"><strong aria-hidden="true">46.</strong> Chunked Serialization</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/parallel_deserialization.html" target="_parent"><strong aria-hidden="true">47.</strong> Parallel Deserialization</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/memory.html" target="_parent"><strong aria-hidden="true">48.</strong> Memory Management</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/search_allocator.html" target="_parent"><strong aria-hidden="true">49.</strong> Per-Search Allocator</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/introspection.html" target="_parent"><strong aria-hidden="true">50.</strong> Index Introspection</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/extensibility.html" target="_parent"><strong aria-hidden="true">51.</strong> Extensibility</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/user_defined_io.html" target="_parent"><strong aria-hidden="true">52.</strong> User-Defined IO</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/enhance_graph.html" target="_parent"><strong aria-hidden="true">53.</strong> Graph Enhancement</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/extra_info.html" target="_parent"><strong aria-hidden="true">54.</strong> Extra Info</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/index_lifecycle.html" target="_parent"><strong aria-hidden="true">55.</strong> Index Lifecycle Management</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/hgraph_mci_companion.html" target="_parent"><strong aria-hidden="true">56.</strong> HGraph MCI Companion</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/rpt_partition.html" target="_parent"><strong aria-hidden="true">57.</strong> Random Projection Tree Partitioning</a></span></li><li class="chapter-item expanded "><li class="part-title">API Reference</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/index.html" target="_parent"><strong aria-hidden="true">58.</strong> Overview</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/factory_engine.html" target="_parent"><strong aria-hidden="true">59.</strong> Factory &amp; Engine</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/index_class.html" target="_parent"><strong aria-hidden="true">60.</strong> Index</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/dataset.html" target="_parent"><strong aria-hidden="true">61.</strong> Dataset</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/search.html" target="_parent"><strong aria-hidden="true">62.</strong> Search Request &amp; Filters</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/serialization.html" target="_parent"><strong aria-hidden="true">63.</strong> Serialization Types</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/resource.html" target="_parent"><strong aria-hidden="true">64.</strong> Resource Management</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/types.html" target="_parent"><strong aria-hidden="true">65.</strong> Auxiliary Types</a></span></li><li class="chapter-item expanded "><li class="part-title">Performance and Tuning</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/best_practices.html" target="_parent"><strong aria-hidden="true">66.</strong> Best Practices</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/disk_index.html" target="_parent"><strong aria-hidden="true">67.</strong> Disk-Based Index Best Practices</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/metric_semantics.html" target="_parent"><strong aria-hidden="true">68.</strong> Metric Semantics</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/optimizer.html" target="_parent"><strong aria-hidden="true">69.</strong> Optimizer (Tune)</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/performance.html" target="_parent"><strong aria-hidden="true">70.</strong> Benchmarks</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/eval.html" target="_parent"><strong aria-hidden="true">71.</strong> Evaluation Tool</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/autotune.html" target="_parent"><strong aria-hidden="true">72.</strong> AutoTune Tool</a></span><ol class="section"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/autotune_api_v1.html" target="_parent"><strong aria-hidden="true">72.1.</strong> AutoTune V1 CLI JSON Contract</a></span></li></ol><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/dataset_format.html" target="_parent"><strong aria-hidden="true">73.</strong> HDF5 Dataset Format</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/analyze_index.html" target="_parent"><strong aria-hidden="true">74.</strong> Index Analysis</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/check_compatibility.html" target="_parent"><strong aria-hidden="true">75.</strong> Compatibility Check Tool</a></span></li><li class="chapter-item expanded "><li class="part-title">Resources</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/faq.html" target="_parent"><strong aria-hidden="true">76.</strong> FAQ</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/release_notes.html" target="_parent"><strong aria-hidden="true">77.</strong> Release Notes</a></span><ol class="section"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/release_notes/v1.0.html" target="_parent"><strong aria-hidden="true">77.1.</strong> VSAG 1.0</a></span></li></ol><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/roadmap_2025.html" target="_parent"><strong aria-hidden="true">78.</strong> VSAG 1.0 Historical Roadmap</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/community.html" target="_parent"><strong aria-hidden="true">79.</strong> Community</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/filing_issues_with_agent.html" target="_parent"><strong aria-hidden="true">80.</strong> Filing Issues with an AI Agent</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/related_projects.html" target="_parent"><strong aria-hidden="true">81.</strong> Related Projects</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/research_papers.html" target="_parent"><strong aria-hidden="true">82.</strong> Research Papers</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="misc/contributors.html" target="_parent"><strong aria-hidden="true">83.</strong> Contributors</a></span></li></ol>
+        <ol class="chapter"><li class="chapter-item expanded "><li class="part-title">Start Here</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="index.html" target="_parent"><strong aria-hidden="true">1.</strong> Overview</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/installation.html" target="_parent"><strong aria-hidden="true">2.</strong> Installation</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/quickstart.html" target="_parent"><strong aria-hidden="true">3.</strong> 5-Minute Quickstart</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/core_concepts.html" target="_parent"><strong aria-hidden="true">4.</strong> Core Concepts</a></span></li><li class="chapter-item expanded "><li class="part-title">Scenario Guides</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="scenarios/dense_search.html" target="_parent"><strong aria-hidden="true">5.</strong> Dense Vector Search</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="scenarios/sparse_search.html" target="_parent"><strong aria-hidden="true">6.</strong> Sparse Vector Search</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="scenarios/multi_vector_search.html" target="_parent"><strong aria-hidden="true">7.</strong> Multi-Vector Search</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/filtered_search.html" target="_parent"><strong aria-hidden="true">8.</strong> Filtering and Hybrid Search</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="advanced/extra_info.html" target="_parent"><strong aria-hidden="true">9.</strong> Extra Info</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="scenarios/query_modes.html" target="_parent"><strong aria-hidden="true">10.</strong> Query Modes: Range, Iterator, and ID Distance</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="scenarios/multi_tenant_search.html" target="_parent"><strong aria-hidden="true">11.</strong> Multi-Tenant and Partitioned Search</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="scenarios/disk_search.html" target="_parent"><strong aria-hidden="true">12.</strong> Disk-Backed and Low-Memory Search</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="scenarios/persistence.html" target="_parent"><strong aria-hidden="true">13.</strong> Persistence and Loading</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="scenarios/index_lifecycle.html" target="_parent"><strong aria-hidden="true">14.</strong> Index Lifecycle and Updates</a></span></li><li class="chapter-item expanded "><li class="part-title">Selection, Tuning, and Production</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="tuning/selection_guide.html" target="_parent"><strong aria-hidden="true">15.</strong> Index and Quantizer Selection Guide</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="tuning/autotune_and_eval.html" target="_parent"><strong aria-hidden="true">16.</strong> Automated Tuning and Evaluation</a></span><ol class="section"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/autotune_api_v1.html" target="_parent"><strong aria-hidden="true">16.1.</strong> AutoTune V1 CLI JSON Contract</a></span></li></ol><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="tuning/diagnostics.html" target="_parent"><strong aria-hidden="true">17.</strong> Online Optimization and Diagnostics</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="tuning/runtime_integration.html" target="_parent"><strong aria-hidden="true">18.</strong> Production Runtime Integration</a></span></li><li class="chapter-item expanded "><li class="part-title">Reference Manual</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/index.html" target="_parent"><strong aria-hidden="true">19.</strong> Indexes</a></span><ol class="section"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/hgraph.html" target="_parent"><strong aria-hidden="true">19.1.</strong> HGraph</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/ivf.html" target="_parent"><strong aria-hidden="true">19.2.</strong> IVF</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/sindi_v2.html" target="_parent"><strong aria-hidden="true">19.3.</strong> SINDI_V2</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/simq.html" target="_parent"><strong aria-hidden="true">19.4.</strong> SIMQ</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/lazy_hgraph.html" target="_parent"><strong aria-hidden="true">19.5.</strong> LazyHGraph</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/pyramid.html" target="_parent"><strong aria-hidden="true">19.6.</strong> Pyramid</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/brute_force.html" target="_parent"><strong aria-hidden="true">19.7.</strong> BruteForce</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/warp.html" target="_parent"><strong aria-hidden="true">19.8.</strong> WARP</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/sindi.html" target="_parent"><strong aria-hidden="true">19.9.</strong> SINDI (Legacy)</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/adaptive_pruning.html" target="_parent"><strong aria-hidden="true">19.10.</strong> Adaptive Neighbor Pruning (Experimental)</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/hgraph_mci_companion.html" target="_parent"><strong aria-hidden="true">19.11.</strong> HGraph MCI Companion (Experimental)</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/enhance_graph.html" target="_parent"><strong aria-hidden="true">19.12.</strong> Graph Enhancement (Experimental)</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="indexes/rpt_partition.html" target="_parent"><strong aria-hidden="true">19.13.</strong> Random Projection Tree Partitioning (Experimental)</a></span></li></ol><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/index.html" target="_parent"><strong aria-hidden="true">20.</strong> Quantization</a></span><ol class="section"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/fp32.html" target="_parent"><strong aria-hidden="true">20.1.</strong> FP32 (Baseline)</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/fp16_bf16.html" target="_parent"><strong aria-hidden="true">20.2.</strong> Half-Precision (FP16 / BF16)</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/sq.html" target="_parent"><strong aria-hidden="true">20.3.</strong> Scalar Quantization (SQ4 / SQ8)</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/sq_uniform.html" target="_parent"><strong aria-hidden="true">20.4.</strong> Scalar Uniform (SQ4 / SQ8 Uniform)</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/rabitq.html" target="_parent"><strong aria-hidden="true">20.5.</strong> RaBitQ</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/rabitq_split.html" target="_parent"><strong aria-hidden="true">20.6.</strong> RaBitQ x+y Split</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/pq.html" target="_parent"><strong aria-hidden="true">20.7.</strong> Product Quantization (PQ)</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/pqfs.html" target="_parent"><strong aria-hidden="true">20.8.</strong> PQ FastScan</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/saq.html" target="_parent"><strong aria-hidden="true">20.9.</strong> SAQ</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="quantization/quantization_transform.html" target="_parent"><strong aria-hidden="true">20.10.</strong> Transform Quantizer (TQ)</a></span></li></ol><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/index_parameters.html" target="_parent"><strong aria-hidden="true">21.</strong> Index Parameters</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/index.html" target="_parent"><strong aria-hidden="true">22.</strong> C++ API Reference</a></span><ol class="section"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/factory_engine.html" target="_parent"><strong aria-hidden="true">22.1.</strong> Factory &amp; Engine</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/index_class.html" target="_parent"><strong aria-hidden="true">22.2.</strong> Index</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/dataset.html" target="_parent"><strong aria-hidden="true">22.3.</strong> Dataset</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/search.html" target="_parent"><strong aria-hidden="true">22.4.</strong> Search Request &amp; Filters</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/serialization.html" target="_parent"><strong aria-hidden="true">22.5.</strong> Serialization Types</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/resource.html" target="_parent"><strong aria-hidden="true">22.6.</strong> Resource Management</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/types.html" target="_parent"><strong aria-hidden="true">22.7.</strong> Auxiliary Types</a></span></li></ol><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/pyvsag.html" target="_parent"><strong aria-hidden="true">23.</strong> Python (pyvsag)</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="guide/c_api.html" target="_parent"><strong aria-hidden="true">24.</strong> C API</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="api/typescript.html" target="_parent"><strong aria-hidden="true">25.</strong> Node.js / TypeScript (vsag)</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/lite_first.html" target="_parent"><strong aria-hidden="true">26.</strong> VSAG Lite (Experimental)</a></span></li><li class="chapter-item expanded "><li class="part-title">Contributing and Project</li></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/building.html" target="_parent"><strong aria-hidden="true">27.</strong> Building</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/offline_build.html" target="_parent"><strong aria-hidden="true">28.</strong> Offline / Air-gapped Builds</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/code_structure.html" target="_parent"><strong aria-hidden="true">29.</strong> Code Structure</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/coding_style.html" target="_parent"><strong aria-hidden="true">30.</strong> C++ Coding Guide</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/new_index_checklist.html" target="_parent"><strong aria-hidden="true">31.</strong> New Index Integration Checklist</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/testing.html" target="_parent"><strong aria-hidden="true">32.</strong> Running Tests</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="development/contributing.html" target="_parent"><strong aria-hidden="true">33.</strong> Contributing</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/filing_issues_with_agent.html" target="_parent"><strong aria-hidden="true">34.</strong> Filing Issues with an AI Agent</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/faq.html" target="_parent"><strong aria-hidden="true">35.</strong> FAQ</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/release_notes.html" target="_parent"><strong aria-hidden="true">36.</strong> Release Notes</a></span><ol class="section"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/release_notes/v1.1.html" target="_parent"><strong aria-hidden="true">36.1.</strong> VSAG 1.1</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/release_notes/v1.0.html" target="_parent"><strong aria-hidden="true">36.2.</strong> VSAG 1.0</a></span></li></ol><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/research_papers.html" target="_parent"><strong aria-hidden="true">37.</strong> Research Papers</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/related_projects.html" target="_parent"><strong aria-hidden="true">38.</strong> Related Projects</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="resources/community.html" target="_parent"><strong aria-hidden="true">39.</strong> Community</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="misc/contributors.html" target="_parent"><strong aria-hidden="true">40.</strong> Contributors</a></span></li></ol>
     </body>
 </html>

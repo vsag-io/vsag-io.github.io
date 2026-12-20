@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,18 +524,15 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="offline--air-gapped-builds"><a class="header" href="#offline--air-gapped-builds">Offline / Air-gapped Builds</a></h1>
-<p>VSAG downloads a set of third-party libraries at CMake <strong>configure / build time</strong>
-(via <code>ExternalProject_Add</code> and <code>FetchContent</code>). On a machine without internet
-access, or behind a slow / restricted network, those downloads can fail or time
-out. This page explains how to point each dependency at a <strong>local path</strong> or an
-<strong>internal mirror</strong> (internal HTTP server, object storage, Artifactory, etc.) so the
-build can complete fully offline.</p>
+                        <!-- vsag-doc
+tier: 3
+category: project
+status: specialized
+-->
+<h1 id="offline--air-gapped-builds"><a class="header" href="#offline--air-gapped-builds">Offline / Air-gapped Builds</a></h1>
+<p>VSAG downloads third-party libraries at CMake configure and build time via <code>ExternalProject_Add</code> and <code>FetchContent</code>. On an air-gapped machine or restricted network, point each required dependency at a local archive or internal mirror (<code>http(s)://</code> server, object storage, or Artifactory) so the build runs offline.</p>
 <h2 id="how-third-party-downloads-are-resolved"><a class="header" href="#how-third-party-downloads-are-resolved">How third-party downloads are resolved</a></h2>
-<p>For every downloaded dependency, VSAG builds a <em>list</em> of candidate URLs and lets
-CMake try them <strong>in order</strong>, stopping at the first one that succeeds. Using
-<code>antlr4</code> as the representative example
-(<a href="https://github.com/antgroup/vsag/blob/main/extern/antlr4/antlr4.cmake"><code>extern/antlr4/antlr4.cmake</code></a>):</p>
+<p>For each downloaded dependency, VSAG builds an ordered candidate URL list and stops at the first source that succeeds. Using <code>antlr4</code> (<a href="https://github.com/antgroup/vsag/blob/main/extern/antlr4/antlr4.cmake"><code>extern/antlr4/antlr4.cmake</code></a>) as an example:</p>
 <pre><code class="language-cmake">set (antlr4_urls
     https://github.com/antlr/antlr4/archive/refs/tags/4.13.2.tar.gz
 )
@@ -326,59 +543,29 @@ ExternalProject_Add (antlr4
     URL_HASH MD5=3b75610fc8a827119258cba09a068be5
     ...)
 </code></pre>
-<p>The resolution order is therefore:</p>
+<p>CMake tries sources in this order:</p>
 <ol>
-<li>The <strong>pinned variable</strong>, <code>VSAG_THIRDPARTY_&lt;LIB&gt;_&lt;PIN_SUFFIX&gt;</code>, for the exact
-dependency identifier used by the current branch.</li>
-<li>The unversioned <code>VSAG_THIRDPARTY_&lt;LIB&gt;</code> variable, as a deprecated compatibility
-fallback. If both variables are set, the pinned variable wins.</li>
-<li>The authoritative <strong>upstream</strong> URL or URLs (GitHub / project release page).</li>
+<li><strong>Pinned variable</strong> <code>VSAG_THIRDPARTY_&lt;LIB&gt;_&lt;PIN_SUFFIX&gt;</code> matching the branch’s exact dependency pin.</li>
+<li><strong>Legacy unversioned variable</strong> <code>VSAG_THIRDPARTY_&lt;LIB&gt;</code> (deprecated fallback; ignored when the pinned variable is set).</li>
+<li><strong>Upstream URLs</strong> declared in <code>extern/&lt;lib&gt;/&lt;lib&gt;.cmake</code>.</li>
 </ol>
-<p>VSAG does not provide a project-controlled archive mirror. For a local or internal
-mirror, set the pinned variable (preferred) or the deprecated legacy variable.</p>
-<p>Only the pinned variable for the branch’s exact pin is read. Pinned variables for
-other versions can remain exported and are ignored. This lets one CI image or shell
-profile safely support several VSAG branches at once.</p>
+<p>VSAG does not host a project mirror. Because CMake reads only the pinned variable for the active branch’s exact pin, you can keep pins for multiple VSAG branches exported in one CI image or shell profile.</p>
 <h2 id="pinned-variable-names"><a class="header" href="#pinned-variable-names">Pinned-variable names</a></h2>
-<p>The suffix is derived from the exact pinned identifier:</p>
+<p>The <code>&lt;PIN_SUFFIX&gt;</code> comes from the pinned identifier:</p>
 <ul>
-<li>Numeric releases strip one leading <code>v</code>/<code>V</code> and a dependency-name decoration
-immediately before the number. ASCII letters are uppercased and runs of other
-characters become one underscore. Thus <code>10.2.1</code> and <code>v10.2.1</code> become <code>10_2_1</code>,
-<code>hdf5_1.14.4</code> becomes <code>1_14_4</code>, and <code>yaml-cpp-0.9.0</code> becomes <code>0_9_0</code>.</li>
-<li>A full commit hash becomes <code>COMMIT_&lt;12_HEX&gt;</code>, for example
-<code>VSAG_THIRDPARTY_CPUINFO_COMMIT_CA678952A9A8</code>.</li>
-<li>Other tags and refs become <code>TAG_&lt;NORMALIZED&gt;_H&lt;12_HEX&gt;</code>. The hexadecimal part is
-the uppercase prefix of SHA-256 over the exact, case-sensitive identifier, so
-spellings that normalize alike remain distinguishable.</li>
-<li>If two pins for one dependency collide at 12 hexadecimal characters, both names
-extend deterministically one character at a time. Configuration fails instead of
-accepting an ambiguous name if the full hash or digest cannot distinguish them.</li>
+<li><strong>Numeric releases</strong> strip one leading <code>v</code>/<code>V</code> and any dependency-name prefix before the version, uppercase ASCII letters, and collapse non-alphanumeric runs to <code>_</code>. Thus <code>10.2.1</code> and <code>v10.2.1</code> become <code>10_2_1</code>, <code>hdf5_1.14.4</code> becomes <code>1_14_4</code>, and <code>yaml-cpp-0.9.0</code> becomes <code>0_9_0</code>.</li>
+<li><strong>Commit hashes</strong> become <code>COMMIT_&lt;12_HEX&gt;</code>, such as <code>VSAG_THIRDPARTY_CPUINFO_COMMIT_CA678952A9A8</code>.</li>
+<li><strong>Other tags or refs</strong> become <code>TAG_&lt;NORMALIZED&gt;_H&lt;12_HEX&gt;</code>, where <code>&lt;12_HEX&gt;</code> is the uppercase SHA-256 prefix of the exact case-sensitive identifier.</li>
+<li>If two pins of one dependency collide at 12 hex characters, both names extend one hex character at a time; configuration fails if the full digest still cannot separate them.</li>
 </ul>
 <h2 id="key-facts-before-you-start"><a class="header" href="#key-facts-before-you-start">Key facts before you start</a></h2>
 <ul>
-<li><strong>The value may be a local path or a URL.</strong> Accepted forms include an
-absolute filesystem path (<code>/data/deps/fmt-10.2.1.tar.gz</code>), a <code>file://</code> URL, or
-any <code>http(s)://</code> URL — including an internal HTTP server or object storage.</li>
-<li><strong>The archive hash is still verified.</strong> Each dependency declares a
-<code>URL_HASH</code> (MD5 or SHA256). Your mirrored / local archive must be <strong>byte
-identical to the upstream archive</strong>, otherwise CMake aborts with a hash
-mismatch. The simplest safe approach is to download the exact upstream file
-once and re-host it unchanged.</li>
-<li><strong>Overrides are read at configure time.</strong> If you change a variable after a
-previous configure, re-run CMake configure or run <code>make clean</code> first so the
-new value takes effect.</li>
-<li><strong>Use a non-empty value, or leave it unset.</strong> CMake treats a variable that is
-exported but empty as <em>defined</em>, so <code>export VSAG_THIRDPARTY_FMT_10_2_1=</code> would prepend
-an empty entry to the URL list and break the download. To disable an override,
-<code>unset</code> it instead of setting it to an empty string.</li>
-<li><strong>Each dependency is independent.</strong> There is no single global mirror variable;
-set one pinned variable per dependency you need. You only need to set
-variables for the dependencies your build actually pulls in (see
-<a href="#which-dependencies-do-i-need">Which dependencies do I need?</a>).</li>
-<li><strong>Confirmation in the log.</strong> CMake reports the dependency, pin, selected source
-category and variable, plus fallback/deprecation behavior. It intentionally does
-not print the value because URLs can contain credentials.</li>
+<li><strong>Local path or URL:</strong> pass an absolute file path (<code>/data/deps/fmt-10.2.1.tar.gz</code>), a <code>file://</code> URL, or an <code>http(s)://</code> URL.</li>
+<li><strong>Byte-identical archive required:</strong> CMake still verifies <code>URL_HASH</code> (MD5 or SHA-256). Download the upstream archive once and host or copy it unchanged.</li>
+<li><strong>Evaluated at configure time:</strong> after changing an override variable, re-run CMake configure or run <code>make clean</code>.</li>
+<li><strong>Never export an empty string:</strong> CMake treats <code>export VSAG_THIRDPARTY_FMT_10_2_1=</code> as defined and prepends an empty URL. Use <code>unset</code> to remove an override.</li>
+<li><strong>Per-dependency configuration:</strong> there is no single global mirror variable. Mirror only what your build options pull in (see <a href="#which-dependencies-do-i-need">Which dependencies do I need?</a>).</li>
+<li><strong>Safe logging:</strong> CMake logs the dependency, pin, and selected variable name, without printing the URL value (which may hold credentials).</li>
 </ul>
 <h2 id="environment-variables"><a class="header" href="#environment-variables">Environment variables</a></h2>
 <div class="table-wrapper">
@@ -387,51 +574,33 @@ not print the value because URLs can contain credentials.</li>
 <tr><th>Pinned variable on <code>main</code></th><th>Library</th><th>Upstream archive to mirror</th><th>Pulled in when</th></tr>
 </thead>
 <tbody>
-<tr><td><code>VSAG_THIRDPARTY_JSON_3_11_3</code></td><td>nlohmann/json 3.11.3</td><td><code>github.com/nlohmann/json/.../v3.11.3.tar.gz</code></td><td>always</td></tr>
-<tr><td><code>VSAG_THIRDPARTY_ANTLR4_4_13_2</code></td><td>ANTLR4 runtime 4.13.2</td><td><code>github.com/antlr/antlr4/.../4.13.2.tar.gz</code></td><td>always</td></tr>
-<tr><td><code>VSAG_THIRDPARTY_OPENBLAS_0_3_34</code></td><td>OpenBLAS 0.3.34</td><td><code>github.com/OpenMathLib/OpenBLAS/.../OpenBLAS-0.3.34.tar.gz</code></td><td>default BLAS backend (when not using system / MKL)</td></tr>
-<tr><td><code>VSAG_THIRDPARTY_CPUINFO_COMMIT_CA678952A9A8</code></td><td>pytorch/cpuinfo</td><td><code>github.com/pytorch/cpuinfo/archive/ca678952...tar.gz</code></td><td>always</td></tr>
-<tr><td><code>VSAG_THIRDPARTY_FMT_10_2_1</code></td><td>fmt 10.2.1</td><td><code>github.com/fmtlib/fmt/.../10.2.1.tar.gz</code></td><td>always (unless system fmt)</td></tr>
-<tr><td><code>VSAG_THIRDPARTY_THREAD_POOL_COMMIT_3507796E172D</code></td><td>log4cplus/ThreadPool</td><td><code>github.com/log4cplus/ThreadPool/archive/3507796e...tar.gz</code></td><td>always</td></tr>
-<tr><td><code>VSAG_THIRDPARTY_TSL_1_4_0</code></td><td>Tessil/robin-map 1.4.0</td><td><code>github.com/Tessil/robin-map/.../v1.4.0.tar.gz</code></td><td>always</td></tr>
-<tr><td><code>VSAG_THIRDPARTY_ROARINGBITMAP_3_0_1</code></td><td>CRoaring 3.0.1</td><td><code>github.com/RoaringBitmap/CRoaring/.../v3.0.1.tar.gz</code></td><td>always</td></tr>
+<tr><td><code>VSAG_THIRDPARTY_JSON_3_11_3</code></td><td>nlohmann/json 3.11.3</td><td><code>github.com/nlohmann/json/.../v3.11.3.tar.gz</code></td><td>Always</td></tr>
+<tr><td><code>VSAG_THIRDPARTY_ANTLR4_4_13_2</code></td><td>ANTLR4 runtime 4.13.2</td><td><code>github.com/antlr/antlr4/.../4.13.2.tar.gz</code></td><td>Always</td></tr>
+<tr><td><code>VSAG_THIRDPARTY_OPENBLAS_0_3_34</code></td><td>OpenBLAS 0.3.34</td><td><code>github.com/OpenMathLib/OpenBLAS/.../OpenBLAS-0.3.34.tar.gz</code></td><td>Default BLAS (unless system OpenBLAS or MKL)</td></tr>
+<tr><td><code>VSAG_THIRDPARTY_CPUINFO_COMMIT_CA678952A9A8</code></td><td>pytorch/cpuinfo</td><td><code>github.com/pytorch/cpuinfo/archive/ca678952...tar.gz</code></td><td>Always</td></tr>
+<tr><td><code>VSAG_THIRDPARTY_FMT_10_2_1</code></td><td>fmt 10.2.1</td><td><code>github.com/fmtlib/fmt/.../10.2.1.tar.gz</code></td><td>Always (unless system <code>fmt</code>)</td></tr>
+<tr><td><code>VSAG_THIRDPARTY_THREAD_POOL_COMMIT_3507796E172D</code></td><td>log4cplus/ThreadPool</td><td><code>github.com/log4cplus/ThreadPool/archive/3507796e...tar.gz</code></td><td>Always</td></tr>
+<tr><td><code>VSAG_THIRDPARTY_TSL_1_4_0</code></td><td>Tessil/robin-map 1.4.0</td><td><code>github.com/Tessil/robin-map/.../v1.4.0.tar.gz</code></td><td>Always</td></tr>
+<tr><td><code>VSAG_THIRDPARTY_ROARINGBITMAP_3_0_1</code></td><td>CRoaring 3.0.1</td><td><code>github.com/RoaringBitmap/CRoaring/.../v3.0.1.tar.gz</code></td><td>Always</td></tr>
 <tr><td><code>VSAG_THIRDPARTY_CATCH2_3_7_1</code></td><td>Catch2 3.7.1</td><td><code>github.com/catchorg/Catch2/.../v3.7.1.tar.gz</code></td><td><code>ENABLE_TESTS=ON</code></td></tr>
-<tr><td><code>VSAG_THIRDPARTY_HDF5_1_14_4</code></td><td>HDF5 1.14.4</td><td><code>github.com/HDFGroup/hdf5/.../hdf5_1.14.4.tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code> (+ C++11 ABI)</td></tr>
-<tr><td><code>VSAG_THIRDPARTY_ARGPARSE_3_1</code></td><td>p-ranav/argparse 3.1</td><td><code>github.com/p-ranav/argparse/.../v3.1.tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code> (+ C++11 ABI)</td></tr>
-<tr><td><code>VSAG_THIRDPARTY_YAML_CPP_0_9_0</code></td><td>yaml-cpp 0.9.0</td><td><code>github.com/jbeder/yaml-cpp/.../yaml-cpp-0.9.0.tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code> (+ C++11 ABI)</td></tr>
-<tr><td><code>VSAG_THIRDPARTY_TABULATE_COMMIT_3A58301067BB</code></td><td>p-ranav/tabulate</td><td><code>github.com/p-ranav/tabulate/archive/3a583010...tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code> (+ C++11 ABI)</td></tr>
-<tr><td><code>VSAG_THIRDPARTY_HTTPLIB_0_35_0</code></td><td>cpp-httplib 0.35.0</td><td><code>github.com/yhirose/cpp-httplib/.../v0.35.0.tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code> (+ C++11 ABI)</td></tr>
+<tr><td><code>VSAG_THIRDPARTY_HDF5_1_14_4</code></td><td>HDF5 1.14.4</td><td><code>github.com/HDFGroup/hdf5/.../hdf5_1.14.4.tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code> and <code>ENABLE_CXX11_ABI=ON</code></td></tr>
+<tr><td><code>VSAG_THIRDPARTY_ARGPARSE_3_1</code></td><td>p-ranav/argparse 3.1</td><td><code>github.com/p-ranav/argparse/.../v3.1.tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code> and <code>ENABLE_CXX11_ABI=ON</code></td></tr>
+<tr><td><code>VSAG_THIRDPARTY_YAML_CPP_0_9_0</code></td><td>yaml-cpp 0.9.0</td><td><code>github.com/jbeder/yaml-cpp/.../yaml-cpp-0.9.0.tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code> and <code>ENABLE_CXX11_ABI=ON</code></td></tr>
+<tr><td><code>VSAG_THIRDPARTY_TABULATE_COMMIT_3A58301067BB</code></td><td>p-ranav/tabulate</td><td><code>github.com/p-ranav/tabulate/archive/3a583010...tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code> and <code>ENABLE_CXX11_ABI=ON</code></td></tr>
+<tr><td><code>VSAG_THIRDPARTY_HTTPLIB_0_35_0</code></td><td>cpp-httplib 0.35.0</td><td><code>github.com/yhirose/cpp-httplib/.../v0.35.0.tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code> and <code>ENABLE_CXX11_ABI=ON</code></td></tr>
 </tbody>
 </table>
 </div>
-<blockquote>
-<p>The exact upstream URL <strong>and</strong> the expected <code>URL_HASH</code> for each dependency are
-the single source of truth in the corresponding
-<a href="https://github.com/antgroup/vsag/tree/main/extern"><code>extern/&lt;lib&gt;/&lt;lib&gt;.cmake</code></a>
-file. Check that file when mirroring, especially after a version bump.</p>
-</blockquote>
-<p>Not listed here (no download, so no override needed): <strong>Intel MKL</strong>, which is located on the host
-with <code>find_path</code>.</p>
+<p>Each <a href="https://github.com/antgroup/vsag/tree/main/extern"><code>extern/&lt;lib&gt;/&lt;lib&gt;.cmake</code></a> file is the authoritative source for the exact upstream URL and <code>URL_HASH</code>. Intel MKL is not downloaded; CMake locates it on the host with <code>find_path</code>.</p>
 <h2 id="which-dependencies-do-i-need"><a class="header" href="#which-dependencies-do-i-need">Which dependencies do I need?</a></h2>
-<p>You only have to mirror what your specific build actually downloads:</p>
 <ul>
-<li><strong>Core library</strong> (<code>make debug</code> / <code>make release</code>): <code>JSON</code>, <code>ANTLR4</code>,
-<code>OPENBLAS</code>, <code>CPUINFO</code>, <code>FMT</code>, <code>THREAD_POOL</code>, <code>TSL</code>, <code>ROARINGBITMAP</code>.
-Two of these are conditional: <code>OPENBLAS</code> is <strong>not</strong> downloaded when BLAS comes
-from Intel MKL (x86_64 with <code>ENABLE_INTEL_MKL=ON</code>) or from a system OpenBLAS,
-and <code>FMT</code> is skipped when a system <code>fmt</code> is found.</li>
-<li><strong>+ Tests</strong> (<code>make test</code>, <code>ENABLE_TESTS=ON</code>): also <code>CATCH2</code>.</li>
-<li><strong>+ Tools</strong> (<code>ENABLE_TOOLS=ON</code> <strong>and</strong> <code>ENABLE_CXX11_ABI=ON</code>): also <code>HDF5</code>,
-<code>ARGPARSE</code>, <code>YAML_CPP</code>, <code>TABULATE</code>, <code>HTTPLIB</code> — downloaded only when <em>both</em>
-options are enabled (see
-<a href="https://github.com/antgroup/vsag/blob/main/cmake/VSAGThirdParty.cmake"><code>cmake/VSAGThirdParty.cmake</code></a>).</li>
+<li><strong>Core library</strong> (<code>make debug</code> / <code>make release</code>): <code>JSON</code>, <code>ANTLR4</code>, <code>OPENBLAS</code>, <code>CPUINFO</code>, <code>FMT</code>, <code>THREAD_POOL</code>, <code>TSL</code>, <code>ROARINGBITMAP</code>. <code>OPENBLAS</code> is skipped when using Intel MKL (<code>ENABLE_INTEL_MKL=ON</code> on x86_64) or system OpenBLAS; <code>FMT</code> is skipped when system <code>fmt</code> is used.</li>
+<li><strong>Tests</strong> (<code>make test</code> or <code>ENABLE_TESTS=ON</code>): add <code>CATCH2</code>.</li>
+<li><strong>Tools</strong> (<code>ENABLE_TOOLS=ON</code> <strong>and</strong> <code>ENABLE_CXX11_ABI=ON</code>): add <code>HDF5</code>, <code>ARGPARSE</code>, <code>YAML_CPP</code>, <code>TABULATE</code>, and <code>HTTPLIB</code> (see <a href="https://github.com/antgroup/vsag/blob/main/cmake/VSAGThirdParty.cmake"><code>cmake/VSAGThirdParty.cmake</code></a>).</li>
 </ul>
 <h2 id="examples"><a class="header" href="#examples">Examples</a></h2>
 <h3 id="a-internal-http-server-or-object-storage-recommended"><a class="header" href="#a-internal-http-server-or-object-storage-recommended">A. Internal HTTP server or object storage (recommended)</a></h3>
-<p>Re-host the upstream archives unchanged on an internal endpoint, then point each
-variable at it. A base-URL shell variable keeps this compact:</p>
-<pre><code class="language-bash"># Internal mirror that serves the upstream archives byte-for-byte
-export VSAG_MIRROR=https://mirror.corp.example.com/vsag-thirdparty
+<pre><code class="language-bash">export VSAG_MIRROR=https://mirror.corp.example.com/vsag-thirdparty
 
 export VSAG_THIRDPARTY_JSON_3_11_3=$VSAG_MIRROR/v3.11.3.tar.gz
 export VSAG_THIRDPARTY_ANTLR4_4_13_2=$VSAG_MIRROR/antlr4-4.13.2.tar.gz
@@ -444,10 +613,8 @@ export VSAG_THIRDPARTY_ROARINGBITMAP_3_0_1=$VSAG_MIRROR/CRoaring-3.0.1.tar.gz
 
 make release
 </code></pre>
-<p>An object-storage endpoint works identically: use its network-reachable object URL.</p>
 <h3 id="b-pre-downloaded-local-files-fully-air-gapped"><a class="header" href="#b-pre-downloaded-local-files-fully-air-gapped">B. Pre-downloaded local files (fully air-gapped)</a></h3>
-<p>On a machine that has <em>no</em> network at all, copy the archives onto the box first
-(e.g. to <code>/data/vsag-deps</code>) and point the variables at the local files:</p>
+<p>Copy the upstream archives onto the machine (for example <code>/data/vsag-deps</code>) and point variables at absolute paths or <code>file://</code> URLs:</p>
 <pre><code class="language-bash">export VSAG_THIRDPARTY_JSON_3_11_3=/data/vsag-deps/v3.11.3.tar.gz
 export VSAG_THIRDPARTY_ANTLR4_4_13_2=/data/vsag-deps/antlr4-4.13.2.tar.gz
 export VSAG_THIRDPARTY_OPENBLAS_0_3_34=/data/vsag-deps/OpenBLAS-0.3.34.tar.gz
@@ -459,17 +626,12 @@ export VSAG_THIRDPARTY_ROARINGBITMAP_3_0_1=/data/vsag-deps/CRoaring-3.0.1.tar.gz
 
 make release
 </code></pre>
-<p>A <code>file://</code> URL (<code>export VSAG_THIRDPARTY_FMT_10_2_1=file:///data/vsag-deps/fmt-10.2.1.tar.gz</code>)
-is equally valid.</p>
 <h3 id="c-override-a-single-dependency"><a class="header" href="#c-override-a-single-dependency">C. Override a single dependency</a></h3>
-<p>If only one download is unreliable, override just that one and let the rest use
-the defaults:</p>
 <pre><code class="language-bash">export VSAG_THIRDPARTY_OPENBLAS_0_3_34=https://mirror.example.com/OpenBLAS-0.3.34.tar.gz
 make release
 </code></pre>
 <h3 id="d-keep-several-branch-pins-exported"><a class="header" href="#d-keep-several-branch-pins-exported">D. Keep several branch pins exported</a></h3>
-<p>These variables can coexist. After later backports land, switching branches will
-select only that branch’s pin without editing the environment:</p>
+<p>Variables for different release lines can coexist; each branch reads only its own pin:</p>
 <pre><code class="language-bash">export VSAG_THIRDPARTY_OPENBLAS_0_3_23=/data/vsag-deps/OpenBLAS-0.3.23.tar.gz
 export VSAG_THIRDPARTY_OPENBLAS_0_3_34=/data/vsag-deps/OpenBLAS-0.3.34.tar.gz
 export VSAG_THIRDPARTY_YAML_CPP_0_8_0=/data/vsag-deps/yaml-cpp-0.8.0.tar.gz
@@ -479,33 +641,15 @@ git switch main   # selects OpenBLAS 0.3.34 and yaml-cpp 0.9.0
 make release
 </code></pre>
 <h2 id="alternative-reuse-system-libraries"><a class="header" href="#alternative-reuse-system-libraries">Alternative: reuse system libraries</a></h2>
-<p>For dependencies that are already installed on the host, you can skip the
-download entirely instead of mirroring it. Set <code>VSAG_USE_SYSTEM_DEPS=ON</code> (or the
-per-dependency <code>VSAG_USE_SYSTEM_&lt;DEP&gt;=ON</code>). See
-<a href="https://github.com/antgroup/vsag/blob/main/DEVELOPMENT.md#system-third-party-dependencies"><code>DEVELOPMENT.md</code></a>
-for the list of dependencies that currently support system reuse.</p>
+<p>To reuse libraries installed on the host instead of downloading archives, set <code>VSAG_USE_SYSTEM_DEPS=ON</code> or per-dependency <code>VSAG_USE_SYSTEM_&lt;DEP&gt;=ON</code>. See <a href="https://github.com/antgroup/vsag/blob/main/DEVELOPMENT.md#system-third-party-dependencies"><code>DEVELOPMENT.md</code></a> for supported libraries.</p>
 <h2 id="troubleshooting"><a class="header" href="#troubleshooting">Troubleshooting</a></h2>
 <ul>
-<li><strong>Hash mismatch / “HASH mismatch” error</strong> — your mirrored or local archive is
-not byte-identical to the upstream file. Re-download the exact upstream
-archive and re-host it unchanged, or confirm the expected <code>URL_HASH</code> in
-<code>extern/&lt;lib&gt;/&lt;lib&gt;.cmake</code>.</li>
-<li><strong>Override seems ignored</strong> — make sure the variable was <code>export</code>ed in the same
-shell that runs <code>make</code> / <code>cmake</code>, then re-run configure (or <code>make clean</code>),
-because the value is read at CMake configure time. Confirm that the
-<code>Third-party override</code> diagnostic names the expected pin and variable.</li>
-<li><strong>Still hitting the network</strong> — you probably missed a dependency that your
-build pulls in. Cross-check the list in
-<a href="#which-dependencies-do-i-need">Which dependencies do I need?</a> against your
-enabled options (<code>ENABLE_TESTS</code>, <code>ENABLE_TOOLS</code>, Python bindings).</li>
+<li><strong><code>HASH mismatch</code> error:</strong> the local or mirrored file differs from upstream. Re-download the exact archive and verify <code>URL_HASH</code> in <code>extern/&lt;lib&gt;/&lt;lib&gt;.cmake</code>.</li>
+<li><strong>Override appears ignored:</strong> export the variable in the shell running <code>make</code> or <code>cmake</code>, then re-run configure or <code>make clean</code>. Check the <code>Third-party override</code> log line for the selected variable name.</li>
+<li><strong>Build still accesses the network:</strong> check enabled options (<code>ENABLE_TESTS</code>, <code>ENABLE_TOOLS</code>, Python bindings) against <a href="#which-dependencies-do-i-need">Which dependencies do I need?</a>.</li>
 </ul>
 <h2 id="version-availability"><a class="header" href="#version-availability">Version availability</a></h2>
-<p>Pinned variables are currently implemented on <code>main</code>; backports to <code>1.0</code>, <code>0.18</code>,
-<code>0.17</code>, and <code>0.16</code> are independent changes because each branch owns its pins. The
-deprecated unversioned overrides remain compatible. They were introduced on <code>main</code>
-by <a href="https://github.com/antgroup/vsag/pull/1606">#1606</a> and backported to release
-lines through <a href="https://github.com/antgroup/vsag/issues/2308">#2308</a>. Built-in URL
-fallbacks and <a href="#alternative-reuse-system-libraries">system-library reuse</a> are unchanged.</p>
+<p>Pinned variables are available on <code>main</code>; release branches own separate pins. Deprecated unversioned <code>VSAG_THIRDPARTY_&lt;LIB&gt;</code> overrides (introduced in PR #1606 and backported via <a href="https://github.com/antgroup/vsag/issues/2308">#2308</a>), upstream URL fallbacks, and <a href="#alternative-reuse-system-libraries">system-library reuse</a> remain compatible.</p>
 
                     </main>
 
@@ -515,7 +659,7 @@ fallbacks and <a href="#alternative-reuse-system-libraries">system-library reuse
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../development/testing.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../development/code_structure.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -529,7 +673,7 @@ fallbacks and <a href="#alternative-reuse-system-libraries">system-library reuse
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../development/testing.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../development/code_structure.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,58 +524,42 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="half-precision-fp16--bf16"><a class="header" href="#half-precision-fp16--bf16">Half-Precision (FP16 / BF16)</a></h1>
-<p><code>fp16</code> and <code>bf16</code> store each coordinate in 16 bits instead of 32, cutting
-code memory in half with <strong>near-lossless</strong> accuracy. They have no
-quantizer-specific JSON parameters; the only difference is the bit layout
-of the float format itself.</p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/quantization/fp-bitlayout.svg" alt="FP32 vs FP16 vs BF16 bit layout: sign / exponent / mantissa widths"><span class="img-wrapper"><img src="../figures/quantization/fp-bitlayout.svg" alt="FP32 vs FP16 vs BF16 bit layout: sign / exponent / mantissa widths"></span></label></p>
-<blockquote>
-<p>Implementation: <code>src/quantization/scalar_quantization/half_precision_quantizer.cpp</code>
-with the type traits at <code>half_precision_traits.h</code>.
-Runnable example: <code>examples/cpp/321_index_fp16_hgraph.cpp</code>.</p>
-</blockquote>
-<h2 id="fp16-vs-bf16-at-a-glance"><a class="header" href="#fp16-vs-bf16-at-a-glance">FP16 vs BF16 at a glance</a></h2>
+                        <!-- vsag-doc
+tier: 1
+category: quantizer
+status: recommended
+languages: cpp, python
+-->
+<h1 id="half-precision-fp16--bf16"><a class="header" href="#half-precision-fp16--bf16">Half-Precision (FP16 / BF16)</a></h1>
+<p><code>fp16</code> (Tier 1 recommended) and <code>bf16</code> (Tier 2 specialized) encode each vector coordinate in 16 bits instead of 32, halving vector code memory relative to <a href="fp32.html"><code>fp32</code></a> with no training step. <code>fp16</code> retains 10 mantissa bits for higher fractional precision on normalized embeddings, whereas <code>bf16</code> keeps the 8-bit <code>fp32</code> exponent for wide-range unnormalized features.</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Format</th><th>Sign</th><th>Exponent</th><th>Mantissa</th><th>Effective range</th><th>Precision</th></tr>
+<tr><th>Capability</th><th>Value</th></tr>
 </thead>
 <tbody>
-<tr><td><code>fp16</code></td><td>1</td><td>5</td><td>10</td><td>~±6.55e4</td><td>~3 decimal digits</td></tr>
-<tr><td><code>bf16</code></td><td>1</td><td>8</td><td>7</td><td>same as <code>fp32</code> (~±3.4e38)</td><td>~2 decimal digits</td></tr>
+<tr><td><code>base_quantization_type</code></td><td><code>"fp16"</code>, <code>"bf16"</code> (also valid as <code>precise_quantization_type</code>)</td></tr>
+<tr><td>Tier / Status</td><td><code>fp16</code>: Tier 1 — Recommended default; <code>bf16</code>: Tier 2 — Specialized (wide dynamic range)</td></tr>
+<tr><td>Bits per dim</td><td><code>16</code> (<code>2 * dim</code> bytes per vector)</td></tr>
+<tr><td>Needs training</td><td>No (<code>NEED_TRAIN</code> is <code>false</code>)</td></tr>
+<tr><td>Supported metrics</td><td><code>l2</code>, <code>ip</code>, <code>cosine</code></td></tr>
+<tr><td>Supported indexes</td><td><code>hgraph</code>, <code>ivf</code>, <code>lazy_hgraph</code>, <code>pyramid</code>, <code>brute_force</code>, <code>simq</code>, <code>warp</code></td></tr>
+<tr><td>Recommended reorder pairing</td><td>Standalone (<code>use_reorder: false</code>), or used as <code>precise_quantization_type: "fp16"</code> / <code>"bf16"</code> above 4-bit or 8-bit base quantizers</td></tr>
 </tbody>
 </table>
 </div>
-<p>Practical implications:</p>
+<h2 id="when-to-choose"><a class="header" href="#when-to-choose">When to choose</a></h2>
 <ul>
-<li><strong><code>fp16</code></strong> keeps more mantissa bits — better precision for normalized
-embeddings whose values lie roughly in <code>[-1, 1]</code>. Standard choice for
-cosine-normalized vectors.</li>
-<li><strong><code>bf16</code></strong> keeps the full <code>fp32</code> exponent range — safer for raw,
-un-normalized features (e.g. weighted sums, accumulator-like
-embeddings). Loses some precision compared to <code>fp16</code> on values close to
-zero.</li>
+<li><strong>Choose <code>fp16</code> (Tier 1)</strong> as a drop-in 2x memory cut over <code>fp32</code> for normalized or bounded embeddings (coordinates within <code>[-65504, 65504]</code>), or as a compact precise reranking store (<code>precise_quantization_type: "fp16"</code>).</li>
+<li><strong>Choose <code>bf16</code> (Tier 2)</strong> when unnormalized embeddings, weighted sums, or accumulator features span magnitudes above <code>6.55e4</code> where <code>fp16</code> overflows.</li>
+<li><strong>Choose <a href="sq.html">SQ8</a> or <a href="sq_uniform.html">SQ8 Uniform</a></strong> when memory budgets require 4x compression (<code>1</code> byte per dimension).</li>
+<li><strong>Choose <a href="fp32.html">FP32</a></strong> when exact 32-bit distances or lossless raw-vector retrieval are required.</li>
 </ul>
-<p>If you do not know which one to pick, start with <code>fp16</code> for normalized
-embeddings and <code>bf16</code> for unnormalized or wide-range data.</p>
-<h2 id="when-to-use-it"><a class="header" href="#when-to-use-it">When to use it</a></h2>
-<ul>
-<li>Default “drop-in” memory saving on top of an <code>fp32</code> baseline. Recall
-loss is typically below 1% on standard benchmarks (SIFT, GIST,
-Glove, sentence embeddings).</li>
-<li>As a <strong>precise reorder store</strong> that is half the size of fp32:
-<code>precise_quantization_type: "fp16"</code> or <code>"bf16"</code> with
-<code>use_reorder: true</code>.</li>
-<li>High-dim float vectors where 32-bit storage is the bottleneck.</li>
-</ul>
-<h2 id="memory-cost"><a class="header" href="#memory-cost">Memory cost</a></h2>
-<p><code>2 × dim</code> bytes per vector for the codes alone.</p>
-<h2 id="parameters"><a class="header" href="#parameters">Parameters</a></h2>
-<p>Neither <code>fp16</code> nor <code>bf16</code> has quantizer-specific JSON parameters.</p>
+<h2 id="canonical-json-example"><a class="header" href="#canonical-json-example">Canonical JSON example</a></h2>
+<p>Configure <code>fp16</code> directly on <code>float32</code> input vectors (VSAG converts coordinates on the fly):</p>
 <pre><code class="language-json">{
     "dtype": "float32",
-    "metric_type": "l2",
+    "metric_type": "cosine",
     "dim": 768,
     "index_param": {
         "base_quantization_type": "fp16",
@@ -364,24 +568,76 @@ Glove, sentence embeddings).</li>
     }
 }
 </code></pre>
-<p>Swap <code>"fp16"</code> for <code>"bf16"</code> to switch formats. The input <code>dtype</code> stays
-<code>"float32"</code>: the quantizer converts on the fly.</p>
-<h2 id="training"><a class="header" href="#training">Training</a></h2>
-<p>Not required. Neither <code>fp16</code> nor <code>bf16</code> sets <code>NEED_TRAIN</code>.</p>
-<h2 id="metric-compatibility"><a class="header" href="#metric-compatibility">Metric compatibility</a></h2>
-<p><code>l2</code>, <code>ip</code>, <code>cosine</code> — all supported. <code>cosine</code> is implemented by
-normalizing inputs before storing them at 16-bit precision.</p>
-<h2 id="when-not-to-use-it"><a class="header" href="#when-not-to-use-it">When <strong>not</strong> to use it</a></h2>
+<p>Replace <code>"fp16"</code> with <code>"bf16"</code> for bfloat16 storage. You can also pass half-precision input buffers directly by setting <code>"dtype": "float16"</code> (<code>Dataset::Float16Vectors</code>) or <code>"dtype": "bfloat16"</code> (<code>Dataset::BFloat16Vectors</code>).</p>
+<h3 id="c17-snippet"><a class="header" href="#c17-snippet">C++17 snippet</a></h3>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+int main() {
+    constexpr int64_t dim = 128;
+    constexpr int64_t num_vectors = 256;
+    std::vector&lt;int64_t&gt; ids(num_vectors);
+    std::vector&lt;float&gt; vectors(num_vectors * dim, 0.5F);
+    for (int64_t i = 0; i &lt; num_vectors; ++i) {
+        ids[i] = i;
+    }
+
+    const std::string params = R"({
+        "dtype": "float32",
+        "metric_type": "cosine",
+        "dim": 128,
+        "index_param": {
+            "base_quantization_type": "fp16",
+            "max_degree": 32,
+            "ef_construction": 200
+        }
+    })";
+    auto index = vsag::Factory::CreateIndex("hgraph", params).value();
+
+    auto base = vsag::Dataset::Make();
+    base-&gt;NumElements(num_vectors)-&gt;Dim(dim)-&gt;Ids(ids.data())
+        -&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    index-&gt;Build(base);
+
+    auto query = vsag::Dataset::Make();
+    query-&gt;NumElements(1)-&gt;Dim(dim)-&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    auto res = index-&gt;KnnSearch(query, 5, R"({"hgraph": {"ef_search": 64}})").value();
+    std::cout &lt;&lt; "top-1 id=" &lt;&lt; res-&gt;GetIds()[0] &lt;&lt; "\n";
+    return 0;
+}
+</code></pre>
+<p>See <code>examples/python/104_index_hgraph_fp16_bf16.py</code> and <code>examples/cpp/321_index_fp16_hgraph.cpp</code> for runnable half-precision input examples.</p>
+<h2 id="parameters"><a class="header" href="#parameters">Parameters</a></h2>
+<p>Neither <code>fp16</code> nor <code>bf16</code> accepts quantizer-specific JSON parameters. Select the format via <code>base_quantization_type</code> or <code>precise_quantization_type</code>:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Format</th><th>Tier</th><th>Sign / Exponent / Mantissa</th><th>Finite range</th><th>Approximate precision</th></tr>
+</thead>
+<tbody>
+<tr><td><code>"fp16"</code></td><td>Tier 1 (<code>recommended</code>)</td><td><code>1 / 5 / 10</code> bits</td><td><code>±6.55e4</code></td><td>~3.3 decimal digits</td></tr>
+<tr><td><code>"bf16"</code></td><td>Tier 2 (<code>specialized</code>)</td><td><code>1 / 8 / 7</code> bits</td><td><code>±3.40e38</code> (same as <code>fp32</code>)</td><td>~2.4 decimal digits</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/quantization/fp-bitlayout.svg" alt="FP32 vs FP16 vs BF16 bit layout: sign / exponent / mantissa widths"><span class="img-wrapper"><img src="../figures/quantization/fp-bitlayout.svg" alt="FP32 vs FP16 vs BF16 bit layout: sign / exponent / mantissa widths"></span></label></p>
+<p>At ingestion, each coordinate (normalized first when <code>metric_type</code> is <code>"cosine"</code>) is rounded to 16-bit IEEE-754 binary16 (<code>fp16</code>) or brain float (<code>bf16</code>) and packed into a <code>2 * dim</code>-byte record. Because the mapping is stateless, neither format requires a <code>Train</code> step before <code>Add</code>. During search, hardware SIMD kernels (<code>AVX-512</code>, <code>AVX2</code> + <code>F16C</code>, <code>ARM NEON</code>) widen or natively accumulate 16-bit lanes to compute <code>l2</code> and <code>ip</code> distances. Cutting code size in half reduces memory bandwidth pressure during random graph hops, typically keeping recall within 1% of <code>fp32</code>.</p>
+<h2 id="constraints-and-pitfalls"><a class="header" href="#constraints-and-pitfalls">Constraints and pitfalls</a></h2>
 <ul>
-<li>When you also need a memory-aggressive <em>base</em> quantizer such as <code>sq8</code> or
-<code>pq</code> — those already pull the storage well below 2 bytes/dim.</li>
-<li>When you need exact distances (use <code>fp32</code>).</li>
+<li><strong><code>fp16</code> overflow ceiling:</strong> coordinates with absolute value above <code>65,504</code> overflow in <code>fp16</code> under <code>l2</code> and <code>ip</code>. Switch to <code>"bf16"</code> or <code>"cosine"</code> when unnormalized feature magnitudes can exceed that bound.</li>
+<li><strong><code>dtype</code> vs. quantizer type:</strong> top-level <code>"dtype"</code> declares the caller buffer layout passed to <code>Dataset</code> (<code>"float32"</code>, <code>"float16"</code>, or <code>"bfloat16"</code>), whereas <code>"base_quantization_type"</code> controls internal storage independently. You can feed <code>"dtype": "float32"</code> inputs into <code>"base_quantization_type": "fp16"</code> without pre-converting buffers in application code.</li>
 </ul>
 <h2 id="related-pages"><a class="header" href="#related-pages">Related pages</a></h2>
 <ul>
 <li><a href="./">Quantization overview</a></li>
-<li><a href="../indexes/hgraph.html">HGraph index</a> — <code>precise_quantization_type</code> table</li>
-<li><a href="../advanced/memory.html">Memory Management</a></li>
+<li><a href="fp32.html">FP32</a></li>
+<li><a href="sq.html">Scalar Quantization (SQ8)</a></li>
+<li><a href="../scenarios/disk_search.html">Disk-Backed and Low-Memory Search</a></li>
 </ul>
 
                     </main>

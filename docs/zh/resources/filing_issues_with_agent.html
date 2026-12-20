@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-74594e1f.js";
+            window.path_to_searchindex_js = "../searchindex-3c07eac1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba16e64.js"></script>
+        <script src="../toc-1a5699f5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,41 +524,36 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="使用-ai-agent-创建-issue"><a class="header" href="#使用-ai-agent-创建-issue">使用 AI Agent 创建 Issue</a></h1>
-<p>你可以借助 AI 编码 Agent（Claude Code、OpenCode 或 Codex）与 VSAG 仓库内置的
-<code>/create-issue</code> 斜杠命令一起，为 VSAG 起草并提交一份高质量的 GitHub Issue。
-Agent 会把你的需求映射到项目的 Issue 模板，自动填好必填字段，并通过 GitHub
-CLI 提交。</p>
-<p>本页面介绍端到端的使用步骤。Agent 内部遵循的规范工作流位于
-<a href="https://github.com/antgroup/vsag/blob/main/.github/agent-prompts/create-issue.md"><code>.github/agent-prompts/create-issue.md</code></a>，
-本页只关注用户侧的操作。</p>
+                        <!-- vsag-doc
+tier: 3
+category: project
+status: specialized
+-->
+<h1 id="使用-ai-agent-创建-issue"><a class="header" href="#使用-ai-agent-创建-issue">使用 AI Agent 创建 Issue</a></h1>
+<p>你可以配合 AI 编码 Agent（Claude Code、OpenCode 或 Codex）运行 VSAG 仓库内置的 <code>/create-issue</code> 斜杠命令，起草并提交 GitHub Issue。Agent 会匹配对应的 Issue 模板、补齐必填字段，并在你确认草稿后通过 GitHub CLI（<code>gh</code>）完成提交。</p>
+<p>本页介绍用户侧的操作步骤。Agent 实际执行的标准工作流定义见 <a href="https://github.com/antgroup/vsag/blob/main/.github/agent-prompts/create-issue.md"><code>.github/agent-prompts/create-issue.md</code></a>。</p>
 <h2 id="前置条件"><a class="header" href="#前置条件">前置条件</a></h2>
 <ul>
 <li>一个 GitHub 账号。</li>
-<li>本地已安装并配置好以下任意一个受支持的 AI 编码 Agent：
-<a href="https://docs.claude.com/en/docs/claude-code/overview">Claude Code</a>、
-<a href="https://opencode.ai/">OpenCode</a> 或 Codex。</li>
-<li>本机可用的 <code>git</code>。</li>
+<li>本地已安装以下任一受支持的 AI 编码 Agent：<a href="https://docs.claude.com/en/docs/claude-code/overview">Claude Code</a>、<a href="https://opencode.ai/">OpenCode</a> 或 Codex。</li>
+<li>本机已安装 <code>git</code>。</li>
 </ul>
 <h2 id="1-安装并登录-github-cligh"><a class="header" href="#1-安装并登录-github-cligh">1. 安装并登录 GitHub CLI（<code>gh</code>）</a></h2>
-<p>先按官方快速入门在你的平台上安装 <code>gh</code>：</p>
-<p><a href="https://docs.github.com/en/github-cli/github-cli/quickstart">https://docs.github.com/en/github-cli/github-cli/quickstart</a></p>
-<p>然后在终端登录：</p>
+<p>按 <a href="https://docs.github.com/en/github-cli/github-cli/quickstart">GitHub CLI 快速入门</a>安装 <code>gh</code>，随后在终端执行登录：</p>
 <pre><code class="language-bash">gh auth login
 </code></pre>
-<p>选择 <strong>GitHub.com</strong>，挑选认证协议（HTTPS 即可），并按浏览器提示完成登录。</p>
+<p>选择 <strong>GitHub.com</strong> 与认证协议（如 HTTPS），并按浏览器提示完成授权。</p>
 <h2 id="2-验证-gh-登录状态"><a class="header" href="#2-验证-gh-登录状态">2. 验证 <code>gh</code> 登录状态</a></h2>
 <pre><code class="language-bash">gh auth status
 </code></pre>
-<p>确认 GitHub.com 已成功认证后再继续。</p>
+<p>确认 GitHub.com 处于已登录状态后再继续。</p>
 <h2 id="3-克隆-vsag-仓库"><a class="header" href="#3-克隆-vsag-仓库">3. 克隆 VSAG 仓库</a></h2>
 <pre><code class="language-bash">git clone https://github.com/antgroup/vsag.git
 cd vsag
 </code></pre>
-<p><code>/create-issue</code> 命令及其 Prompt 文件都在仓库内，因此 Agent 必须在 <code>vsag/</code>
-目录下启动，才能识别该命令。</p>
+<p><code>/create-issue</code> 命令与配套提示词存放在仓库内，因此必须在 <code>vsag/</code> 工作目录下启动 Agent 才能加载该命令。</p>
 <h2 id="4-在仓库目录中启动-agent"><a class="header" href="#4-在仓库目录中启动-agent">4. 在仓库目录中启动 Agent</a></h2>
-<p>在 <code>vsag/</code> 目录下启动其中一个受支持的 Agent：</p>
+<p>在 <code>vsag/</code> 目录下启动任一 Agent：</p>
 <pre><code class="language-bash"># Claude Code
 claude
 
@@ -349,28 +564,24 @@ opencode
 codex
 </code></pre>
 <h2 id="5-运行-create-issue"><a class="header" href="#5-运行-create-issue">5. 运行 <code>/create-issue</code></a></h2>
-<p>在 Agent 对话中调用斜杠命令，并用自然语言描述你的需求。例如：</p>
-<pre><code>/create-issue HGraph 在 dim=0 时构建会崩溃；希望返回一个明确的错误。
+<p>在对话中输入 <code>/create-issue</code> 并直接描述缺陷或需求：</p>
+<pre><code class="language-text">/create-issue HGraph 在 dim=0 时构建崩溃，希望返回明确的错误。
 </code></pre>
-<p>Agent 将会：</p>
+<p>Agent 会按以下步骤执行：</p>
 <ol>
-<li>在
-<a href="https://github.com/antgroup/vsag/tree/main/.github/ISSUE_TEMPLATE"><code>.github/ISSUE_TEMPLATE/</code></a>
-中选择最合适的模板；</li>
-<li>在必填字段缺失时主动追问；</li>
-<li>以 <code>path:line</code> 形式引用代码或文档，撰写 Issue 正文；</li>
-<li>把最终草稿展示给你确认；</li>
-<li>你确认后，通过 <code>gh issue create</code> 提交 Issue。</li>
+<li>从 <a href="https://github.com/antgroup/vsag/tree/main/.github/ISSUE_TEMPLATE"><code>.github/ISSUE_TEMPLATE/</code></a> 中选择最匹配的模板。</li>
+<li>当必填信息缺失时向你追问补充。</li>
+<li>以 <code>path:line</code> 形式附上代码或文档位置，起草 Issue 正文。</li>
+<li>展示完整草稿供你审阅。</li>
+<li>在你确认后调用 <code>gh issue create</code> 提交 Issue。</li>
 </ol>
-<p>整个过程中你可以反复与 Agent 沟通——让它调整措辞、补充复现步骤、切换模板、
-附加日志，再决定是否提交。</p>
-<h2 id="小贴士"><a class="header" href="#小贴士">小贴士</a></h2>
+<p>提交前你可以随时让 Agent 修改措辞、补充复现步骤、切换模板或附加日志。</p>
+<h2 id="注意事项"><a class="header" href="#注意事项">注意事项</a></h2>
 <ul>
-<li>描述要具体：报 Bug 时附上索引类型、参数、数据集形状、报错信息以及运行平台。</li>
-<li>提需求时，描述使用场景以及期望的 API 或行为，Agent 会据此填好模板字段。</li>
-<li>Issue <strong>不需要</strong> <code>Signed-off-by:</code>——DCO 仅适用于 commit。</li>
-<li>如果不想通过交互式 Agent 驱动整个流程，可参考仓库提供的 Shell 包装脚本
-<a href="https://github.com/antgroup/vsag/blob/main/tools/issue-helper/new-issue.sh"><code>tools/issue-helper/new-issue.sh</code></a>。</li>
+<li>报告缺陷时，请写明索引类型、JSON 参数、数据集规模与维度、错误信息以及运行平台。</li>
+<li>提交功能需求时，请说明业务场景以及期望的接口或行为。</li>
+<li>Issue <strong>不需要</strong>添加 <code>Signed-off-by:</code>；DCO 签名仅适用于 Git 提交。</li>
+<li>若希望直接在终端通过脚本交互而不用 AI Agent，可使用 <a href="https://github.com/antgroup/vsag/blob/main/tools/issue-helper/new-issue.sh"><code>tools/issue-helper/new-issue.sh</code></a>。</li>
 </ul>
 <h2 id="参见"><a class="header" href="#参见">参见</a></h2>
 <ul>
@@ -382,11 +593,11 @@ codex
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../resources/community.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../development/contributing.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../resources/related_projects.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../resources/faq.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -396,11 +607,11 @@ codex
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../resources/community.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../development/contributing.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../resources/related_projects.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../resources/faq.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

@@ -3,7 +3,7 @@
     <head>
         <!-- Book generated using mdBook -->
         <meta charset="UTF-8">
-        <title>VSAG Lite - VSAG Documentation</title>
+        <title>VSAG Lite (Experimental) - VSAG Documentation</title>
 
 
         <!-- Custom HTML head -->
@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,141 +524,120 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="standalone-vsag-lite"><a class="header" href="#standalone-vsag-lite">Standalone VSAG Lite</a></h1>
-<p>This is the current supported contract for PR #2904, updated 2026-10-12.
-Historical experiment descriptions do not override this contract.</p>
-<h2 id="build-configuration-and-installation"><a class="header" href="#build-configuration-and-installation">Build, configuration and installation</a></h2>
-<pre><code class="language-bash">cmake -S lite -B build-lite -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_TESTS=ON
-cmake --build build-lite -j2
-ctest --test-dir build-lite --output-on-failure
+                        <!-- vsag-doc
+tier: 3
+category: api
+status: experimental
+languages: cpp
+-->
+<h1 id="vsag-lite-experimental"><a class="header" href="#vsag-lite-experimental">VSAG Lite (Experimental)</a></h1>
+<blockquote>
+<p><strong>[Experimental]</strong> <code>libvsag-lite</code> (<code>vsag::lite::Index</code>) is a standalone, single-threaded C++17 dense L2 vector library with minimal dependencies and its own binary snapshot formats (<code>VSAGLT01</code> / <code>VSAGLQ01</code>). It does not link <code>libvsag</code> and is <strong>not</strong> ABI-compatible or snapshot-compatible with full <a href="../api/"><code>vsag::Index</code></a>.</p>
+</blockquote>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Item</th><th>Details</th></tr>
+</thead>
+<tbody>
+<tr><td>Tier / Status</td><td>Tier 3 — <code>[Experimental]</code> standalone C++17 subset</td></tr>
+<tr><td>Public headers</td><td><code>include/vsag/lite/index.h</code> (optional <code>include/vsag/lite/persistent_index.h</code>)</td></tr>
+<tr><td>CMake package / target</td><td><code>find_package(vsag-lite CONFIG REQUIRED)</code> -&gt; <code>vsag::lite</code> (<code>libvsag-lite</code>)</td></tr>
+<tr><td>Input &amp; distances</td><td><code>float32</code> input vectors + <code>int64_t</code> IDs; exact/FP16 squared L2 or <code>RABITQ8</code> quantized L2 estimate</td></tr>
+<tr><td>Storage backends</td><td><code>BackendKind::BRUTE_FORCE</code> (<code>FP32</code> default) and <code>BackendKind::GRAPH</code> (<code>FP32</code>, <code>FP16</code>, opt-in <code>RABITQ8</code>)</td></tr>
+<tr><td>Snapshot formats</td><td>Little-endian <code>VSAGLT01</code> (<code>FP32</code> flat v1, <code>FP32</code> graph v2, <code>FP16</code> graph v3) and <code>VSAGLQ01</code> v1 (<code>RABITQ8</code>)</td></tr>
+<tr><td>Concurrency</td><td>Single-threaded per instance; callers must externally serialize all reads and writes</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="build-and-cmake-integration"><a class="header" href="#build-and-cmake-integration">Build and CMake integration</a></h2>
+<p>Configure and install <code>libvsag-lite</code> (both shared and static libraries) from the <code>lite/</code> subdirectory. Set <code>-DENABLE_RABITQ_LITE_BACKEND=ON</code> to compile the optional 8-bit RaBitQ graph backend (<code>VectorStorage::RABITQ8</code>):</p>
+<pre><code class="language-bash">cmake -S lite -B build-lite -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DENABLE_RABITQ_LITE_BACKEND=ON
+cmake --build build-lite -j
 cmake --install build-lite --prefix "$PWD/install-lite"
 </code></pre>
-<p>The default is FP32 BruteForce. <code>ENABLE_RABITQ_LITE_BACKEND</code> defaults OFF;
-explicitly add <code>-DENABLE_RABITQ_LITE_BACKEND=ON</code> to compile RaBitQ8 support.
-<code>ENABLE_COVERAGE=ON</code> instruments library and test translation units.
-Shared and static <code>libvsag-lite</code> libraries are built; installed CMake consumers
-use <code>find_package(vsag-lite CONFIG REQUIRED)</code> and <code>vsag::lite</code>.
-See <code>lite/example</code> for installed shared/static consumers and <code>rabitq_example.cpp</code>
-for the optional backend lifecycle. No Full <code>libvsag.so</code> is linked.</p>
-<h2 id="functions-mapped-to-implementation-and-tests"><a class="header" href="#functions-mapped-to-implementation-and-tests">Functions mapped to implementation and tests</a></h2>
+<p>Downstream C++17 projects consume the installed package via <code>vsag::lite</code> (<code>lite/example/CMakeLists.txt</code>, <code>lite/example/main.cpp</code>, and <code>lite/example/rabitq_example.cpp</code>):</p>
+<pre><code class="language-cmake">cmake_minimum_required(VERSION 3.18)
+project(lite_consumer LANGUAGES CXX)
+find_package(vsag-lite CONFIG REQUIRED)
+add_executable(lite_app main.cpp)
+target_link_libraries(lite_app PRIVATE vsag::lite)
+</code></pre>
+<h2 id="public-vsagliteindex-lifecycle"><a class="header" href="#public-vsagliteindex-lifecycle">Public <code>vsag::lite::Index</code> lifecycle</a></h2>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Supported function</th><th>Public entry / implementation</th><th>Regression evidence</th></tr>
+<tr><th>Method</th><th>Signature / return</th><th>Behavior</th></tr>
 </thead>
 <tbody>
-<tr><td>Empty index, owned FP32 vectors and external int64 IDs</td><td><code>Index::Create</code>, <code>Add</code>; <code>src/lite/index.cpp</code>, <code>bruteforce_backend.cpp</code></td><td><code>index_test.cpp</code>: validation, duplicate IDs, exact search, scale</td></tr>
-<tr><td>Explicit graph conversion</td><td><code>BuildGraph(storage, degree, ef)</code>; <code>graph_backend.cpp</code>, <code>rabitq_backend.cpp</code></td><td>Floating graph and RaBitQ API suites; failure retains prior backend</td></tr>
-<tr><td>Single-vector insert/update/physical delete</td><td><code>Add</code>, <code>Update</code>, <code>Remove</code></td><td>All three storage modes; moved-slot references, incoming-edge invariants and mutable persistence</td></tr>
-<tr><td>L2 search, external-ID callback filter, per-call budget</td><td><code>Search</code>, <code>SearchWithOptions</code>; graph search helpers</td><td>Ties/nonmonotonic IDs, empty/filter/large-boundary/reference comparisons</td></tr>
-<tr><td>Save/Load, corruption and stream error handling</td><td><code>index.cpp</code>, <code>rabitq_snapshot.h</code></td><td>Truncation, duplicate IDs, invalid topology/metadata, short writes and round trips</td></tr>
-<tr><td>Allocation-failure rollback</td><td>Floating graph and RaBitQ transaction journals</td><td><code>graph_allocation_test.cpp</code>, <code>rabitq_backend_test.cpp</code>; logical state restored</td></tr>
-<tr><td>Native SIMD reuse with generic fallback</td><td><code>fp32_distance*</code>, <code>fp16_distance*</code>, <code>rabitq_filter_ip*</code></td><td>ISA/scalar differential tests, short dimensions and tails</td></tr>
-<tr><td>Bounded query workspace and snapshot staging</td><td><code>query_heap.h</code>, <code>query_visited.h</code>, block/stream I/O</td><td>Heap reference, bitmap boundary, endian/block/byte-equivalence fixtures</td></tr>
+<tr><td><code>Index::Create</code></td><td><code>Create(uint64_t dim)</code> -&gt; <code>tl::expected&lt;std::unique_ptr&lt;Index&gt;, Error&gt;</code></td><td>Creates an empty <code>FP32</code> <code>BRUTE_FORCE</code> index (<code>dim &gt; 0</code>).</td></tr>
+<tr><td><code>Add</code> / <code>Update</code></td><td><code>(int64_t id, const float* vector, uint64_t dim)</code> -&gt; <code>tl::expected&lt;void, Error&gt;</code></td><td><code>Add</code> rejects duplicate IDs; <code>Update</code> requires an existing ID and finite values.</td></tr>
+<tr><td><code>Remove</code></td><td><code>Remove(int64_t id)</code> -&gt; <code>bool</code></td><td>Physically deletes <code>id</code> (compacting slots); returns <code>false</code> if missing or on allocation failure.</td></tr>
+<tr><td><code>BuildGraph</code></td><td><code>BuildGraph([VectorStorage,] max_degree = 16, ef_search = 128)</code> -&gt; <code>tl::expected&lt;void, Error&gt;</code></td><td>Explicitly converts to a single-layer graph (<code>2 &lt;= max_degree &lt;= 64</code>, <code>ef_search &gt;= max_degree</code>).</td></tr>
+<tr><td><code>Search</code> / <code>SearchWithOptions</code></td><td><code>(query, dim, k, [options,] [filter])</code> -&gt; <code>tl::expected&lt;std::vector&lt;Neighbor&gt;, Error&gt;</code></td><td>Returns up to <code>k</code> <code>{id, distance}</code> pairs passing <code>IdFilter</code>; <code>options.ef_search = 0</code> uses default.</td></tr>
+<tr><td><code>Save</code> / <code>Load</code></td><td><code>Save(std::ostream&amp;)</code> / <code>Index::Load(std::istream&amp;)</code></td><td>Streams or restores a complete snapshot (seekable <code>istream</code> with zero trailing bytes).</td></tr>
+<tr><td>Introspection</td><td><code>Size()</code>, <code>Dim()</code>, <code>ActiveBackend()</code>, <code>ActiveVectorStorage()</code></td><td>Inspects live vector count, dimension, and active backend/storage mode.</td></tr>
 </tbody>
 </table>
 </div>
-<p>BuildGraph uses degree 2–64 and configured ef at least degree. SearchOptions zero
-uses the stored budget; per-call overrides do not change build/CRUD/persistence
-configuration. Graph search is approximate; a filter may produce fewer than k
-results. Rejected IDs can still be traversed for connectivity. RaBitQ returned
-distances are quantized L2 estimates, not exact FP32 distances.</p>
-<h2 id="architecture-retained-and-removed-components"><a class="header" href="#architecture-retained-and-removed-components">Architecture, retained and removed components</a></h2>
-<p>Public <code>vsag::lite::Index</code> owns a private backend. The default dense BruteForce
-supports exact squared-L2 search. An explicit BuildGraph constructs a replacement
-single-layer graph before publication; it is not native HGraph/LazyHGraph and does
-not automatically transition at a size threshold. The FP32-input API can select
-FP16 graph storage or opt-in RaBitQ8. No SQ8, mmap, sparse, bindings, general Full
-factory or automatic backend selection is provided.</p>
-<p>Floating storage uses contiguous vector/ID arrays, an external-ID-to-slot map,
-outgoing and incoming adjacency. Delete compacts the last slot into the hole and
-repairs references. Capacity may remain after deletion; no guarantee of returning
-all freed bytes to the OS is made. Graph journals back up changed rows/records;
-successful growth can retain extra capacity after a failed operation.
-FP16 uses borrowed stored half rows for direct Save rather than decode/re-encode.</p>
-<p>RaBitQ stores a fixed trained centroid/rotation model, 3-bit filter and 5-bit
-supplement codes plus per-record metadata, IDs and graph adjacency. It does not
-retain an exact FP32 vector matrix. Current public construction/loading enables
-32-bit incoming adjacency and <code>CACHED</code> protection with safe link pruning;
-the additional Add/Remove/displaced-target guard flags remain false.
-Update protection is enabled by CACHED. This preserves an existing target’s last
-incoming edge when another edge can be safely removed; the farthest fallback
-remains if none can. It is not a global connectivity or recall guarantee.
-See <a href="lite_rabitq_design.html">RaBitQ design</a> for the actual configuration and model limits.</p>
-<h2 id="compatibility-persistence-and-failure-boundaries"><a class="header" href="#compatibility-persistence-and-failure-boundaries">Compatibility, persistence and failure boundaries</a></h2>
-<p>This is a separate Lite API, not an ABI-compatible replacement for Full Index.
-One instance supports externally serialized calls only, not concurrent reads or
-read/write mixing. Inputs are borrowed during calls; results and stored state are owned.</p>
-<p>FP32 BruteForce uses <code>VSAGLT01</code> v1, FP32 graph v2, FP16 graph v3. Optional RaBitQ
-uses independent <code>VSAGLQ01</code> v1; existing floating formats are unchanged. All are
-little-endian and not compatible with native Full snapshots. RaBitQ Load restores
-model/codes/topology without training or reconstructing exact input vectors.
-Load requires a seekable stream and validates remaining lengths and content.
-Save has no checksum, fsync or atomic-file replacement guarantee. A failed Save
-may leave a partial output; callers must arrange temporary-file replacement.</p>
-<p>Add/Update/Search/Save/Load use the existing <code>tl::expected</code>/Error contract.
-For all backends, filter callback allocation/capacity exceptions return
-<code>NO_ENOUGH_MEMORY</code>; other thrown values return <code>INTERNAL_ERROR</code>, not an FP16
-query-range error. Search does not modify index contents on callback failure.
-Save translates allocation/capacity failures to <code>NO_ENOUGH_MEMORY</code>; stream failures
-remain <code>READ_ERROR</code>. This does not make failed output complete or atomic.
-Remove returns bool: false means missing ID or failed graph allocation, so the
-cause cannot be distinguished. Failed graph transactions preserve logical state,
-not allocator capacity. Complete identical stored representations preserve graph
-topology on Update; equal RaBitQ codes do not mean raw inputs are identical.</p>
+<pre><code class="language-cpp">#include &lt;vsag/lite/index.h&gt;
+
+#include &lt;cstdio&gt;
+#include &lt;fstream&gt;
+#include &lt;iostream&gt;
+
+int main() {
+    auto created = vsag::lite::Index::Create(3);
+    if (!created) return 1;
+    auto&amp; index = **created;
+
+    const float v1[]{1.0F, 2.0F, 3.0F};
+    const float v2[]{2.0F, 3.0F, 4.0F};
+    if (!index.Add(10, v1, 3) || !index.Add(20, v2, 3)) return 1;
+    if (!index.BuildGraph(vsag::lite::VectorStorage::FP16, 4, 32)) return 1;
+    if (!index.Update(10, v2, 3) || !index.Add(30, v1, 3) || !index.Remove(20)) return 1;
+
+    auto hits = index.SearchWithOptions(
+        v1, 3, 2, vsag::lite::SearchOptions{64}, [](int64_t id) { return id != 10; });
+    if (!hits || hits-&gt;empty()) return 1;
+    std::cout &lt;&lt; "top id=" &lt;&lt; hits-&gt;front().id &lt;&lt; " l2=" &lt;&lt; hits-&gt;front().distance &lt;&lt; "\n";
+
+    const char* tmp_path = "/tmp/lite_snapshot.vsag.tmp";
+    const char* final_path = "/tmp/lite_snapshot.vsag";
+    {
+        std::ofstream out(tmp_path, std::ios::binary);
+        if (!out || !index.Save(out)) return 1;
+        out.close();
+        if (!out) return 1;
+    }
+    if (std::rename(tmp_path, final_path) != 0) return 1;
+
+    std::ifstream in(final_path, std::ios::binary);
+    auto loaded = vsag::lite::Index::Load(in);
+    return (loaded &amp;&amp; (*loaded)-&gt;Size() == 2) ? 0 : 1;
+}
+</code></pre>
 <h2 id="optional-persistent-add"><a class="header" href="#optional-persistent-add">Optional persistent Add</a></h2>
-<p>Build with <code>-DENABLE_LITE_PERSISTENT_ADD=ON</code> and include
-<code>vsag/lite/persistent_index.h</code> on a local POSIX filesystem. Pass an empty
-BruteForce index, a built FP32/FP16 graph, or a trained RaBitQ8 graph to
-<code>PersistentIndex::Create(new_directory, std::move(seed))</code>. To import a plain
-snapshot, use <code>Index::Load</code> before <code>Create</code>.</p>
-<p>The directory contains <code>checkpoint.vsag</code> and <code>add.log</code>. Successful <code>Add</code>
-synchronizes one record containing the external ID, FP32 input and checksum.
-<code>PersistentIndex::Open</code> loads the checkpoint and replays records in order.
-It discards an incomplete final record and reports checksum failures in
-complete records. If the writer exits before returning, a complete record
-may be recovered. Use the external ID to determine whether to retry.
-An append or sync error invalidates the handle and releases its lock.
-Reopen to recover the index and check the ID before retrying.</p>
-<p>Use one handle per directory and serialize its calls. This interface covers
-Add, Search, Size and export through Save. Include earlier Update/Remove
-changes in the seed checkpoint before creating the directory. The log grows
-by <code>12 + 4 * dimension</code> bytes per Add, including for compressed backends, and
-recovery replays every record. The loader reserves vector space for complete log entries
-before reading the checkpoint. Save exports an ordinary Lite snapshot that
-can seed a fresh directory. Process exit recovery is the supported scope.</p>
-<h2 id="project-output-acceptance"><a class="header" href="#project-output-acceptance">Project output acceptance</a></h2>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Required output</th><th>Present evidence</th><th>Remaining acceptance</th></tr>
-</thead>
-<tbody>
-<tr><td>Reviewable standalone implementation with CRUD/persistence/config/tests</td><td>PR #2904, sources and examples above; ON/OFF regression suites</td><td>Community CI and maintainer review, not automatic merge</td></tr>
-<tr><td>Architecture: modules/layout/memory/API boundaries</td><td>This guide and bilingual RaBitQ design</td><td>Keep synchronized when behavior changes</td></tr>
-<tr><td>Reproducible multi-dataset benchmarks and raw results</td><td>Delivered separately in benchmark PR #2926</td><td>One unified latest-source CPU/peak/CRUD/quality matrix, cold I/O and hours-long interleaved changed-vector stability</td></tr>
-<tr><td>At least one improvement against actual Full with stable retrieval</td><td>Historical warm load/RSS/ELF-closure results with explicit Full provenance</td><td>Quality-matched native Full comparison, complete deployment package; GIST maintenance quality remains incomplete</td></tr>
-</tbody>
-</table>
-</div>
-<p><code>.github/workflows/manual-checks.yml</code> defines default-OFF, RaBitQ-ON, ASan/UBSan and
-coverage jobs, all-source formatting, configured-TU/header tidy, installation
-and consumer checks. Coverage collector gates the production Lite line union at
-90%, not Full or branch coverage. Local passes do not imply online CI has passed.</p>
-<p>Old experiments and negative candidates are retained in benchmark PR #2926.
-Reported best values from different measured versions must not be combined into
-a fictitious latest-version matrix. Functional support is not complete quality,
-performance or long-term stability acceptance. The project is not declared finished.</p>
+<p>On POSIX filesystems, building with <code>-DENABLE_LITE_PERSISTENT_ADD=ON</code> installs <code>include/vsag/lite/persistent_index.h</code> (<code>vsag::lite::PersistentIndex</code>). Call <code>PersistentIndex::Create(new_directory, std::move(seed_index))</code> to initialize a directory holding <code>checkpoint.vsag</code> and an append-only <code>add.log</code> (<code>12 + 4 * dim</code> bytes per synced <code>Add</code>), or <code>PersistentIndex::Open(directory)</code> after process exit to replay complete checksummed records and discard any torn trailing record. Each directory is owned exclusively by one externally serialized handle supporting <code>Add</code>, <code>Search</code>, <code>Size</code>, and <code>Save</code> (which exports a standard Lite snapshot). Any append or sync failure invalidates the handle; reopen the directory and check whether the external ID was recovered before retrying.</p>
+<h2 id="operational-constraints"><a class="header" href="#operational-constraints">Operational constraints</a></h2>
+<ul>
+<li><strong>No Full <code>libvsag</code> compatibility</strong>: <code>libvsag-lite</code> omits JSON <code>Factory</code> configs, multi-threaded execution, <code>sq8</code>, <code>mmap</code>, sparse or multi-vector indexes, and Python/C/TypeScript bindings. Snapshots (<code>VSAGLT01</code> and <code>VSAGLQ01</code>) cannot be loaded by <code>vsag::Index</code>; see the <a href="../api/">C++ API Reference</a> for full deployments.</li>
+<li><strong>External call serialization</strong>: One <code>vsag::lite::Index</code> instance does not permit concurrent calls, including concurrent <code>Search</code> readers. Borrowed <code>const float*</code> buffers need only stay valid until the call returns.</li>
+<li><strong>Explicit graph conversion and distances</strong>: Indexes never auto-convert by row count. Failed <code>BuildGraph</code> or graph allocation transactions roll back logical contents (retaining any grown allocator capacity). <code>VectorStorage::RABITQ8</code> requires non-empty data at <code>BuildGraph</code>, does not retain raw <code>float32</code> vectors, and returns quantized L2 estimates rather than exact squared L2.</li>
+<li><strong>Atomic snapshot replacement &amp; error mapping</strong>: <code>Save</code> performs raw stream writes without <code>fsync</code>, checksums, or atomic replacement; always write to a temporary file, verify <code>ostream</code> close success, and rename atomically. Exceptions thrown inside <code>IdFilter</code> map <code>std::bad_alloc</code> / <code>std::length_error</code> to <code>NO_ENOUGH_MEMORY</code> and all other exceptions to <code>INTERNAL_ERROR</code> without mutating index state.</li>
+</ul>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../development/code_structure.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../api/typescript.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../development/lite_rabitq_design.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../development/building.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -448,11 +647,11 @@ performance or long-term stability acceptance. The project is not declared finis
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../development/code_structure.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../api/typescript.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../development/lite_rabitq_design.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../development/building.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

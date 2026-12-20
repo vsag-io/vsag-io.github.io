@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-74594e1f.js";
+            window.path_to_searchindex_js = "../searchindex-3c07eac1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba16e64.js"></script>
+        <script src="../toc-1a5699f5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,270 +524,350 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="c-api"><a class="header" href="#c-api">C API</a></h1>
-<p>VSAG 在 <code>include/vsag/vsag_c_api.h</code> 中导出 C ABI。它封装了与 C++ API 相同的索引实现，是各语言
-绑定（<code>pyvsag</code> 即基于它构建）的基础，也适合需要不透明句柄和纯 C 函数的应用。该头文件可同时被 C
-和 C++ 包含。</p>
-<p><code>libvsag_c</code>（共享库，需 <code>ENABLE_PYBINDS=ON</code> 构建）只导出 <code>vsag_*</code> 符号。C API 通过
-<code>VSAG_C_API_VERSION</code> 标识版本，当前为 <code>3</code>；绑定在加载库时应将其与 <code>vsag_c_api_version()</code>
-比较。版本 2 新增了下文描述的索引检查、分析与文件加载函数；版本 1 中没有这些函数。版本 3 新增了
-带回失败 ID 的构建/写入入口、用于上报序列化/反序列化文件 I/O 失败的 <code>VSAG_FILE_IO_PREFIX</code>
-消息前缀，并明确了 <code>vsag_index_knn_search</code> 的 k/空索引契约。</p>
-<p>面向 Linux x86_64 的独立 C 产物包（<code>vsag-c-&lt;version&gt;-linux-x86_64.tar.gz</code>）包含 C 头文件、
-<code>libvsag_c.so</code> 及其运行时依赖说明，纯 C 程序无需 C++ 工具链即可使用 VSAG。参见
-<a href="../development/building.html#独立-c-产物包">独立 C 产物包</a>。</p>
-<h2 id="约定"><a class="header" href="#约定">约定</a></h2>
-<ul>
-<li><strong>不透明句柄：</strong> <code>vsag_index_t</code>、<code>vsag_dataset_t</code>、<code>vsag_filter_t</code>、<code>vsag_search_result_t</code> 和
-<code>vsag_error_t</code> 都是不透明类型，每种恰有一个 <code>_destroy</code> 函数，销毁 <code>NULL</code> 不做任何事。</li>
-<li><strong>错误：</strong> 所有可能失败的函数返回 <code>vsag_error_t*</code>：成功为 <code>NULL</code>，否则返回错误对象，调用方用
-<code>vsag_error_code</code> 和 <code>vsag_error_message</code> 读取，并用 <code>vsag_error_destroy</code> 释放。异常不会越过
-边界，也不保存线程局部的错误状态。</li>
-<li><strong>借用缓冲区：</strong> 向量、id 和过滤器数据不会被库复制或释放。传给某次调用的缓冲区只需在该调用期间
-有效；挂到 dataset 或 bitmap 过滤器上的缓冲区需在该句柄使用期间保持有效。</li>
-<li><strong>返回的指针：</strong> 从句柄读取的指针在该句柄销毁前有效。</li>
-<li><strong>返回的字符串：</strong> 写入 <code>char**</code> 输出参数的字符串由调用方持有，用 <code>vsag_string_destroy</code>
-释放；调用失败时为 <code>NULL</code>。</li>
-<li><strong>类型：</strong> 签名中只使用定宽整数；标志位为 <code>int32_t</code>（0 表示假）。</li>
-<li><strong>参数：</strong> 索引参数和搜索参数与 C++ API 一样是 JSON 字符串。</li>
-<li><strong>线程：</strong> 索引可被并发搜索。dataset、过滤器和搜索结果可并发读取，但在其他线程使用时不得修改
-或销毁。</li>
-</ul>
-<h2 id="生命周期"><a class="header" href="#生命周期">生命周期</a></h2>
-<pre><code class="language-c">#include &lt;vsag/vsag_c_api.h&gt;
-
-const char* params =
-    "{\"dtype\":\"float32\",\"metric_type\":\"l2\",\"dim\":128,"
-    "\"index_param\":{\"base_quantization_type\":\"fp32\","
-    "\"max_degree\":32,\"ef_construction\":200}}";
-
-vsag_index_t* index = NULL;
-vsag_error_t* error = vsag_index_create("hgraph", params, &amp;index);
-if (error != NULL) {
-    /* vsag_error_code(error)、vsag_error_message(error) */
-    vsag_error_destroy(error);
-    return;
-}
-
-vsag_dataset_t* base = NULL;
-vsag_dataset_create(&amp;base);
-vsag_dataset_set_num_elements(base, count);
-vsag_dataset_set_dim(base, 128);
-vsag_dataset_set_ids(base, ids);
-vsag_dataset_set_float32_vectors(base, vectors);
-error = vsag_index_build(index, base);
-vsag_dataset_destroy(base);
-
-vsag_index_destroy(index);
-</code></pre>
-<h2 id="dataset"><a class="header" href="#dataset">Dataset</a></h2>
-<p>dataset 是对调用方内存的视图，既可描述底库数据，也可描述查询。先设置元素个数，再用下列形式之一
-设置向量：</p>
-<ul>
-<li><code>vsag_dataset_set_float32_vectors</code>、<code>vsag_dataset_set_float16_vectors</code>（bfloat16 也使用它，
-传入原始 <code>uint16</code> 位）和 <code>vsag_dataset_set_int8_vectors</code>，并配合 <code>vsag_dataset_set_dim</code>。</li>
-<li><code>vsag_dataset_set_sparse_vectors</code>：CSR 行，第 <code>i</code> 行拥有
-<code>indices[index_pointers[i] .. index_pointers[i + 1])</code> 及对应的值。</li>
-</ul>
-<p>构建和添加需要 <code>vsag_dataset_set_ids</code>。稠密与稀疏数据使用相同的 <code>vsag_index_build</code>、
-<code>vsag_index_add</code> 和 <code>vsag_index_knn_search</code>。</p>
-<h2 id="搜索"><a class="header" href="#搜索">搜索</a></h2>
-<p><code>vsag_index_knn_search</code> 和 <code>vsag_index_range_search</code> 接收只含一条查询的 dataset，返回
-<code>vsag_search_result_t</code>。用 <code>vsag_search_result_count</code>、<code>vsag_search_result_ids</code>、
-<code>vsag_search_result_distances</code> 和 <code>vsag_search_result_statistics</code>（JSON 字符串）读取，再用
-<code>vsag_search_result_destroy</code> 释放，指针可零拷贝包装。<code>vsag_index_range_search</code> 的 <code>limit</code> 限制
-结果数量，<code>-1</code> 表示不限。</p>
-<p>对于稠密 float32 查询，<code>vsag_index_knn_search_float32</code> 是低开销路径：一次调用、无需句柄，输出
-缓冲区 <code>out_ids</code>/<code>out_distances</code> 由调用方分配，大小为 <code>num_queries * k</code>。</p>
-<h2 id="过滤器"><a class="header" href="#过滤器">过滤器</a></h2>
-<p>过滤器是纯数据，因此每个候选点都不会跨越语言边界：</p>
-<ul>
-<li><code>vsag_filter_create_id_list</code>：保留（<code>VSAG_FILTER_ALLOW</code>）或排除（<code>VSAG_FILTER_DENY</code>）一组 id。</li>
-<li><code>vsag_filter_create_bitmap</code>：当调用方持有的 bitmap 第 <code>i</code> 位为 1 时保留 id <code>i</code>。</li>
-<li><code>vsag_filter_create_id_range</code>：保留闭区间内的 id。</li>
-</ul>
-<p>将过滤器（或 <code>NULL</code>）传给搜索函数。面向宿主的逐候选点回调另有提供（见“回调过滤器”），但 <code>pyvsag</code> 不暴露它：
-每个候选点都会产生一次 GIL 获取。</p>
-<h2 id="日志"><a class="header" href="#日志">日志</a></h2>
-<p><code>vsag_set_log_level</code> 设置最低日志级别（<code>VSAG_LOG_*</code>）。宿主可通过
-<code>vsag_set_logger(log_fn, user_data)</code> 将库的日志转发到自己的日志系统，传入 <code>NULL</code> 则恢复内置
-日志器。回调可能在任意线程并发调用（包括库创建的线程），因此必须线程安全，不得抛出异常或展开
-到库内，返回后不得保留消息指针。<code>user_data</code> 需在日志器被替换前保持有效。第一次传入非 <code>NULL</code> 回调时会安装转发日志器，应在其他线程
-开始打日志之前完成；之后的调用只替换回调，在其他线程打日志时也是安全的。</p>
-<h2 id="api-分组"><a class="header" href="#api-分组">API 分组</a></h2>
-<ul>
-<li><strong>创建与销毁：</strong> <code>vsag_index_create</code>、<code>vsag_index_destroy</code>。</li>
-<li><strong>写入：</strong> <code>vsag_index_build</code>、<code>vsag_index_train</code>、<code>vsag_index_add</code>。</li>
-<li><strong>修改：</strong> <code>vsag_index_remove</code>、<code>vsag_index_update_ids</code>、<code>vsag_index_update_vector</code>。</li>
-<li><strong>搜索：</strong> <code>vsag_index_knn_search</code>、<code>vsag_index_range_search</code>、<code>vsag_index_knn_search_float32</code>。</li>
-<li><strong>读取：</strong> <code>vsag_index_calc_distances_by_ids</code>、<code>vsag_index_get_vectors_by_ids</code>、
-<code>vsag_index_get_num_elements</code>、<code>vsag_index_get_memory_usage</code>、<code>vsag_index_check_id_exist</code> 和
-<code>vsag_index_get_min_max_id</code>。</li>
-<li><strong>复制与复用：</strong> <code>vsag_index_clone</code>、<code>vsag_index_export_model</code>。</li>
-<li><strong>持久化：</strong> <code>vsag_index_serialize_file</code>、<code>vsag_index_deserialize_file</code>；对于把索引字节放在自有
-存储中的宿主，还有 <code>vsag_index_serialize_writer</code> 和 <code>vsag_index_deserialize_reader</code>。</li>
-<li><strong>检查与分析：</strong> <code>vsag_index_get_stats</code>、<code>vsag_index_analyze_by_search</code>、
-<code>vsag_index_check_feature</code>、<code>vsag_inspect_index_file</code>、<code>vsag_index_load_file</code>。</li>
-</ul>
-<p>是否支持仍取决于所选索引，不支持的操作返回 <code>VSAG_UNSUPPORTED_INDEX_OPERATION</code>。请检查返回的
-错误码是否为 <code>VSAG_READ_ERROR</code>、<code>VSAG_MISSING_FILE</code> 等非成功值，不要假定文件操作一定完成。</p>
-<h2 id="检查分析与加载"><a class="header" href="#检查分析与加载">检查、分析与加载</a></h2>
-<p>这些函数无需 C++ API 即可描述并重新打开索引。</p>
-<p><code>vsag_index_get_stats(index, &amp;json)</code> 渲染与 <code>Index::GetStats()</code> 相同的文档：一个 JSON 对象，
-描述已加载到内存中的索引的运行时统计信息。不支持静态分析的索引返回
-<code>VSAG_UNSUPPORTED_INDEX_OPERATION</code>。</p>
-<p><code>vsag_index_analyze_by_search(index, query, k, parameters, filter, &amp;json)</code> 用一组查询（可含
-多条）搜索索引，每条查询最多保留 <code>k</code> 个近邻，并返回描述搜索行为的 JSON 报告：平均距离、有
-ground truth 时的召回率、耗时，以及 <code>_analysis</code> 元数据块。<code>parameters</code> 是搜索参数，<code>k</code> 须在
-1 到 4294967295 之间。<code>filter</code> 为保留参数，必须传 <code>NULL</code>：分析目前不应用过滤条件，传入非
-<code>NULL</code> 的 filter 返回 <code>VSAG_UNSUPPORTED_INDEX_OPERATION</code>。<code>query</code> 为 <code>NULL</code> 或 <code>k</code> 不在
-[1, 4294967295] 范围内时返回 <code>VSAG_INVALID_ARGUMENT</code>。</p>
-<p><code>vsag_inspect_index_file(file_path, &amp;json)</code> 读取序列化索引文件的 footer，返回 JSON 描述——
-<code>index_name</code>、<code>build_params</code>、<code>dim</code>、<code>data_type</code>、<code>metric_type</code>、<code>extra_info_size</code>、
-<code>has_footer</code>、<code>metadata_complete</code> 等——而无需重建索引。文件不存在返回 <code>VSAG_MISSING_FILE</code>，
-没有可用 footer 的文件返回 <code>VSAG_INVALID_BINARY</code>。返回的 <code>build_params</code> 用于描述文件，可能是
-内部的 <code>index_param</code> 形式，因此不能作为 <code>vsag_index_create</code> 或 <code>vsag_index_load_file</code> 的构建参数；
-重新打开这类文件时传 <code>NULL</code> 构建参数即可。</p>
-<p><code>vsag_index_load_file(file_path, build_parameter, &amp;index)</code> 加载文件中存储的 HGraph 索引，返回的
-句柄与 <code>vsag_index_create</code> 创建的句柄用法完全相同。索引类型不是 HGraph 的文件返回
-<code>VSAG_UNSUPPORTED_INDEX_OPERATION</code>，错误信息中会指明文件中记录的索引类型。<code>build_parameter</code>
-可为 <code>NULL</code>：此时索引按文件 footer 中记录的参数重建。传入 <code>build_parameter</code> 时优先生效。对于带 footer 的文件，索引类型来自
-footer，因此传入与 <code>vsag_index_create</code> 相同的参数即可；对于没有 footer 的文件，参数必须自行
-指明索引类型（例如带 <code>"type"</code> 字段）。对于未记录足够元数据、无法自行重建的文件（例如 footer
-尚未保存构建参数时写出的旧文件），必须传入构建参数。与 <code>vsag_index_create</code> 一样，加载出的索引使用进程默认的分配器和线程池。出错时
-<code>*out_index</code> 为 <code>NULL</code>。</p>
-<p>三个 JSON 结果都是由库 <code>malloc</code> 分配、由调用方持有的字符串。用 <code>vsag_string_destroy</code> 释放
-（它也接受 <code>NULL</code>），并按需一直保留；它们不依赖索引或文件。</p>
-<pre><code class="language-c">char* info = NULL;
-vsag_error_t* error = vsag_inspect_index_file("my.index", &amp;info);
-if (error != NULL) {
-    vsag_error_destroy(error);   /* info 为 NULL */
-} else {
-    /* 使用 info */
-    vsag_string_destroy(info);
-}
-</code></pre>
-<h3 id="特性名称"><a class="header" href="#特性名称">特性名称</a></h3>
-<p><code>vsag_index_check_feature(index, name, &amp;supported)</code> 报告索引是否支持某个特性：
-<code>*out_supported</code> 为 <code>1</code> 或 <code>0</code>。名称是稳定的字符串——即 <code>include/vsag/index_features.h</code>
-中的 C++ 枚举去掉 <code>SUPPORT_</code> 前缀并转为小写——因此绑定不依赖数值枚举值。未知名称返回
-<code>VSAG_INVALID_ARGUMENT</code>。</p>
+                        <!-- vsag-doc
+tier: 2
+category: api
+status: specialized
+languages: c
+-->
+<h1 id="c-api"><a class="header" href="#c-api">C API</a></h1>
+<p>VSAG 在 <code>include/vsag/vsag_c_api.h</code> 中导出版本化的纯 C ABI，由共享库 <code>libvsag_c</code> 提供运行时符号。该接口封装了与 <a href="../api/">C++ API</a> 相同的底层索引实现，既可供纯 C 应用程序直接调用，也作为多语言 FFI 绑定（如 <a href="pyvsag.html">Python（<code>pyvsag</code>）</a>、Go、Rust、Java）的基础层。</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>名称</th><th>特性</th></tr>
+<tr><th>项目</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>need_train</code></td><td>使用前需要训练</td></tr>
-<tr><td><code>build</code></td><td>从数据集构建</td></tr>
-<tr><td><code>add_after_build</code></td><td>构建后继续添加向量</td></tr>
-<tr><td><code>add_from_empty</code></td><td>向空索引添加向量</td></tr>
-<tr><td><code>knn_search</code></td><td>k 近邻搜索</td></tr>
-<tr><td><code>knn_search_with_id_filter</code></td><td>带 id 过滤的 knn 搜索</td></tr>
-<tr><td><code>range_search</code></td><td>范围搜索</td></tr>
-<tr><td><code>range_search_with_id_filter</code></td><td>带 id 过滤的范围搜索</td></tr>
-<tr><td><code>knn_iterator_filter_search</code></td><td>基于迭代器的过滤搜索</td></tr>
-<tr><td><code>delete_by_id</code></td><td>按 id 删除向量</td></tr>
-<tr><td><code>batch_search</code></td><td>批量搜索</td></tr>
-<tr><td><code>metric_type_l2</code></td><td>L2 距离度量</td></tr>
-<tr><td><code>metric_type_inner_product</code></td><td>内积距离度量</td></tr>
-<tr><td><code>metric_type_cosine</code></td><td>余弦距离度量</td></tr>
-<tr><td><code>serialize_file</code></td><td>序列化到文件</td></tr>
-<tr><td><code>serialize_binary_set</code></td><td>序列化到 binary set</td></tr>
-<tr><td><code>serialize_write_func</code></td><td>通过写回调序列化</td></tr>
-<tr><td><code>deserialize_file</code></td><td>从文件反序列化</td></tr>
-<tr><td><code>deserialize_binary_set</code></td><td>从 binary set 反序列化</td></tr>
-<tr><td><code>deserialize_reader_set</code></td><td>从 reader set 反序列化</td></tr>
-<tr><td><code>reset</code></td><td>重置索引</td></tr>
-<tr><td><code>feedback</code></td><td>反馈</td></tr>
-<tr><td><code>cal_distance_by_id</code></td><td>按 id 计算距离</td></tr>
-<tr><td><code>train_with_multi_thread</code></td><td>多线程训练</td></tr>
-<tr><td><code>build_with_multi_thread</code></td><td>多线程构建</td></tr>
-<tr><td><code>batch_add_with_multi_thread</code></td><td>多线程批量添加</td></tr>
-<tr><td><code>search_one_with_multi_thread</code></td><td>多线程单条搜索</td></tr>
-<tr><td><code>batch_search_with_multi_thread</code></td><td>多线程批量搜索</td></tr>
-<tr><td><code>add_concurrent</code></td><td>并发添加</td></tr>
-<tr><td><code>update_id_concurrent</code></td><td>并发更新 id</td></tr>
-<tr><td><code>update_vector_concurrent</code></td><td>并发更新向量</td></tr>
-<tr><td><code>update_extra_info_concurrent</code></td><td>并发更新 extra info</td></tr>
-<tr><td><code>search_concurrent</code></td><td>并发搜索</td></tr>
-<tr><td><code>delete_concurrent</code></td><td>并发删除</td></tr>
-<tr><td><code>add_search_concurrent</code></td><td>并发添加与搜索</td></tr>
-<tr><td><code>add_delete_concurrent</code></td><td>并发添加与删除</td></tr>
-<tr><td><code>search_delete_concurrent</code></td><td>并发搜索与删除</td></tr>
-<tr><td><code>add_search_delete_concurrent</code></td><td>并发添加、搜索与删除</td></tr>
-<tr><td><code>estimate_memory</code></td><td>按数据量估算内存</td></tr>
-<tr><td><code>get_memory_usage</code></td><td>报告内存占用</td></tr>
-<tr><td><code>check_id_exist</code></td><td>检查 id 是否存在</td></tr>
-<tr><td><code>merge_index</code></td><td>合并同类型索引</td></tr>
-<tr><td><code>get_extra_info_by_id</code></td><td>按 id 读取 extra info</td></tr>
-<tr><td><code>get_raw_vector_by_ids</code></td><td>按 id 读取原始向量</td></tr>
-<tr><td><code>get_data_by_ids</code></td><td>按 id 读取数据</td></tr>
-<tr><td><code>export_ids</code></td><td>导出 id</td></tr>
-<tr><td><code>knn_search_with_ex_filter</code></td><td>带 extra info 过滤的 knn 搜索</td></tr>
-<tr><td><code>clone</code></td><td>克隆索引</td></tr>
-<tr><td><code>export_model</code></td><td>导出模型</td></tr>
-<tr><td><code>tune</code></td><td>调优索引</td></tr>
-<tr><td><code>batch_calc_distance_by_id</code></td><td>按 id 批量计算距离</td></tr>
-<tr><td><code>continue_search_session</code></td><td>续搜会话</td></tr>
-<tr><td><code>get_stats</code></td><td>通过 <code>vsag_index_get_stats</code> 进行静态分析</td></tr>
-<tr><td><code>analyze_index_by_search</code></td><td>通过 <code>vsag_index_analyze_by_search</code> 进行查询分析</td></tr>
+<tr><td>头文件与动态库</td><td><code>#include &lt;vsag/vsag_c_api.h&gt;</code>，动态库 <code>libvsag_c</code>（需开启 <code>ENABLE_PYBINDS=ON</code>）</td></tr>
+<tr><td>层级 / 状态</td><td>Tier 2 — 面向纯 C 集成与跨语言 FFI 的专用接口</td></tr>
+<tr><td>ABI 版本号</td><td><code>VSAG_C_API_VERSION</code>（当前为 <code>3</code>），加载动态库时应校验 <code>vsag_c_api_version()</code></td></tr>
+<tr><td>语言标准</td><td>C11+（仅使用 <code>&lt;stdint.h&gt;</code> 定宽整数；同时兼容 C++17+）</td></tr>
+<tr><td>预编译归档包</td><td>Linux <code>x86_64</code> <code>vsag-c-vX.Y.Z-linux-x86_64.tar.gz</code>（glibc 2.28+，仅依赖 <code>libgomp.so.1</code>）</td></tr>
+<tr><td>相关文档</td><td><a href="installation.html">安装</a>、<a href="../api/">C++ API 参考</a>、<a href="../tuning/diagnostics.html">在线调优与索引诊断</a></td></tr>
 </tbody>
 </table>
 </div>
-<pre><code class="language-c">int32_t supported = 0;
-if (vsag_index_check_feature(index, "get_stats", &amp;supported) == NULL &amp;&amp; supported == 1) {
-    char* stats = NULL;
-    if (vsag_index_get_stats(index, &amp;stats) == NULL) {
-        /* 使用 stats */
-        vsag_string_destroy(stats);
+<h2 id="abi-约定与错误处理"><a class="header" href="#abi-约定与错误处理">ABI 约定与错误处理</a></h2>
+<p><code>libvsag_c</code> 仅导出 <code>vsag_*</code> 符号。动态加载共享库时，请先校验 <code>vsag_c_api_version() == VSAG_C_API_VERSION</code>：</p>
+<ul>
+<li><strong>不透明句柄：</strong> <code>vsag_index_t</code>、<code>vsag_dataset_t</code>、<code>vsag_filter_t</code>、<code>vsag_search_result_t</code>、<code>vsag_id_list_t</code>、<code>vsag_engine_options_t</code>、<code>vsag_engine_t</code> 与 <code>vsag_error_t</code> 均为不透明指针，各自对应唯一的 <code>*_destroy</code> 函数；向销毁函数传入 <code>NULL</code> 安全无副作用。</li>
+<li><strong>显式错误返回：</strong> 所有可能失败的函数均返回 <code>vsag_error_t*</code>（成功返回 <code>NULL</code>）。出错时通过 <code>vsag_error_code(err)</code> 与 <code>vsag_error_message(err)</code> 读取错误码和消息，并调用 <code>vsag_error_destroy(err)</code> 释放；C++ 异常绝不跨越 ABI 边界，也不依赖线程局部错误状态。</li>
+<li><strong>文件 I/O 错误前缀契约：</strong> <code>vsag_index_serialize_file</code> 与 <code>vsag_index_deserialize_file</code> 遇到文件打开或流读写失败时，错误消息固定以 <code>VSAG_FILE_IO_PREFIX</code>（<code>"file I/O: "</code>）开头，便于上层绑定区分操作系统 I/O 错误与索引格式错误。</li>
+<li><strong>借用输入缓冲区：</strong> VSAG 不会复制或释放调用方传入的向量、ID 与位图内存。绑定到 <code>vsag_dataset_t</code> 或位图 <code>vsag_filter_t</code> 的缓冲区必须在该句柄存活期间保持有效。</li>
+<li><strong>返回的指针与字符串：</strong> 从句柄读取的只读指针（如 <code>vsag_search_result_ids</code>、<code>vsag_id_list_data</code>）在所属句柄销毁前有效。通过 <code>char**</code> 输出参数返回的 JSON 字符串归调用方所有，必须用 <code>vsag_string_destroy(str)</code> 释放（调用失败时输出为 <code>NULL</code>）。</li>
+<li><strong>并发安全性：</strong> 同一个 <code>vsag_index_t</code> 支持多线程并发检索；<code>vsag_dataset_t</code>、<code>vsag_filter_t</code> 与 <code>vsag_search_result_t</code> 可并发只读访问，但被其他线程使用时不得修改或销毁。</li>
+</ul>
+<h3 id="错误码参考"><a class="header" href="#错误码参考">错误码参考</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>宏名称</th><th>数值</th><th>含义</th></tr>
+</thead>
+<tbody>
+<tr><td><code>VSAG_SUCCESS</code></td><td><code>0</code></td><td>调用成功（<code>vsag_error_code(NULL)</code> 同样返回 <code>0</code>）。</td></tr>
+<tr><td><code>VSAG_UNKNOWN_ERROR</code></td><td><code>-1</code></td><td>未分类的未知异常。</td></tr>
+<tr><td><code>VSAG_INTERNAL_ERROR</code></td><td><code>-2</code></td><td>引擎内部错误，或宿主 <code>vsag_write_fn</code> 写回调返回非零失败。</td></tr>
+<tr><td><code>VSAG_INVALID_ARGUMENT</code></td><td><code>-3</code></td><td>必填指针为空、JSON 参数不合法或参数取值越界。</td></tr>
+<tr><td><code>VSAG_WRONG_STATUS</code></td><td><code>-4</code></td><td>索引当前状态不允许执行请求的操作。</td></tr>
+<tr><td><code>VSAG_BUILD_TWICE</code></td><td><code>-5</code></td><td>对已构建完成的索引重复调用 <code>vsag_index_build</code>。</td></tr>
+<tr><td><code>VSAG_INDEX_NOT_EMPTY</code></td><td><code>-6</code></td><td>目标操作要求索引为空。</td></tr>
+<tr><td><code>VSAG_UNSUPPORTED_INDEX</code></td><td><code>-7</code></td><td>未知的索引工厂名称。</td></tr>
+<tr><td><code>VSAG_UNSUPPORTED_INDEX_OPERATION</code></td><td><code>-8</code></td><td>当前索引类型不支持该操作。</td></tr>
+<tr><td><code>VSAG_DIMENSION_NOT_EQUAL</code></td><td><code>-9</code></td><td>数据集或查询向量维度与索引维度不一致。</td></tr>
+<tr><td><code>VSAG_INDEX_EMPTY</code></td><td><code>-10</code></td><td>空索引无法执行该操作。</td></tr>
+<tr><td><code>VSAG_NO_ENOUGH_MEMORY</code></td><td><code>-11</code></td><td>内存分配失败（含宿主 <code>vsag_allocate_fn</code> 返回 <code>NULL</code>）。</td></tr>
+<tr><td><code>VSAG_READ_ERROR</code></td><td><code>-12</code></td><td>流读取失败，或宿主 <code>vsag_read_fn</code> 读回调返回非零失败。</td></tr>
+<tr><td><code>VSAG_MISSING_FILE</code></td><td><code>-13</code></td><td>指定的文件路径不存在。</td></tr>
+<tr><td><code>VSAG_INVALID_BINARY</code></td><td><code>-14</code></td><td>二进制快照损坏或缺少序列化 footer 元信息。</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="最小可运行示例"><a class="header" href="#最小可运行示例">最小可运行示例</a></h2>
+<p>编译源码时开启 <code>-DENABLE_PYBINDS=ON</code>（或从<a href="installation.html">安装</a>下载 Linux <code>x86_64</code> 独立 C 归档包），链接 <code>-lvsag_c</code>：</p>
+<pre><code class="language-c">#include &lt;inttypes.h&gt;
+#include &lt;stddef.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;vsag/vsag_c_api.h&gt;
+
+static int
+check_vsag(vsag_error_t* err, const char* step) {
+    if (err == NULL) {
+        return 0;
     }
+    fprintf(stderr, "%s failed (%d): %s\n",
+            step, vsag_error_code(err), vsag_error_message(err));
+    vsag_error_destroy(err);
+    return -1;
+}
+
+int
+run_hgraph_demo(const float* vectors, const int64_t* ids, int64_t count, const float* query) {
+    const char* build_params =
+        "{\"dtype\":\"float32\",\"metric_type\":\"l2\",\"dim\":128,"
+        "\"index_param\":{\"base_quantization_type\":\"sq8\","
+        "\"precise_quantization_type\":\"fp32\",\"use_reorder\":true,"
+        "\"max_degree\":32,\"ef_construction\":200}}";
+
+    vsag_index_t* index = NULL;
+    if (check_vsag(vsag_index_create("hgraph", build_params, &amp;index), "create") != 0) {
+        return -1;
+    }
+
+    vsag_dataset_t* base = NULL;
+    vsag_id_list_t* failed = NULL;
+    vsag_error_t* err = vsag_dataset_create(&amp;base);
+    if (err == NULL) err = vsag_dataset_set_num_elements(base, count);
+    if (err == NULL) err = vsag_dataset_set_dim(base, 128);
+    if (err == NULL) err = vsag_dataset_set_ids(base, ids);
+    if (err == NULL) err = vsag_dataset_set_float32_vectors(base, vectors);
+    if (err == NULL) err = vsag_index_build_with_failed_ids(index, base, &amp;failed);
+    vsag_dataset_destroy(base);
+    if (check_vsag(err, "build") != 0) {
+        vsag_index_destroy(index);
+        return -1;
+    }
+    printf("failed IDs: %" PRIu64 "\n", vsag_id_list_count(failed));
+    vsag_id_list_destroy(failed);
+
+    int64_t out_ids[10];
+    float out_dists[10];
+    int64_t out_count = 0;
+    err = vsag_index_knn_search_float32(
+        index, query, 1, 128, 10, "{\"hgraph\":{\"ef_search\":100}}",
+        NULL, out_ids, out_dists, &amp;out_count);
+    if (check_vsag(err, "knn_search_float32") != 0) {
+        vsag_index_destroy(index);
+        return -1;
+    }
+    for (int64_t i = 0; i &lt; out_count; ++i) {
+        printf("hit[%" PRId64 "] id=%" PRId64 " dist=%.4f\n", i, out_ids[i], out_dists[i]);
+    }
+
+    vsag_index_destroy(index);
+    return 0;
 }
 </code></pre>
-<h2 id="宿主存储回调"><a class="header" href="#宿主存储回调">宿主存储回调</a></h2>
-<p><code>vsag_index_serialize_writer(index, write_fn, user_data)</code> 把序列化后的字节交给
-<code>write_fn(user_data, offset, size, data)</code>。<code>vsag_index_deserialize_reader(index, read_fn, size_fn, user_data)</code> 通过 <code>read_fn(user_data, offset, size, dest)</code> 和 <code>size_fn(user_data)</code> 读回；
-两个回调都必须提供，因为反序列化会定位到输入的末尾。回调成功返回 <code>0</code>，其他值表示失败，此时调用
-会返回错误：写回调失败返回 <code>VSAG_INTERNAL_ERROR</code>（目前没有专门的写错误码），读回调失败返回
-<code>VSAG_READ_ERROR</code>。回调在调用线程上同步执行，不得抛出异常或展开到库内，也不得保留收到的指针。
-<code>user_data</code> 只需在该调用期间保持有效。</p>
-<h2 id="宿主-allocator-与线程池"><a class="header" href="#宿主-allocator-与线程池">宿主 allocator 与线程池</a></h2>
-<p>engine 创建的索引会使用宿主提供的内存和线程：</p>
-<pre><code class="language-c">vsag_engine_options_t* options = NULL;
-vsag_engine_options_create(&amp;options);
-vsag_engine_options_set_allocator(options, "host", allocate, deallocate, reallocate, host);
-vsag_engine_options_set_thread_pool(options, submit, host);
+<h2 id="dataset-数据集视图"><a class="header" href="#dataset-数据集视图">Dataset 数据集视图</a></h2>
+<p><code>vsag_dataset_t</code> 是指向调用方内存的零拷贝视图，同时用于底库写入和查询输入。先调用 <code>vsag_dataset_set_num_elements</code> 设置条数，写入操作再调用 <code>vsag_dataset_set_ids</code>，最后挂载对应模态的向量指针：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>函数</th><th>参数摘要</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>vsag_dataset_create</code> / <code>vsag_dataset_destroy</code></td><td><code>(vsag_dataset_t** out)</code> / <code>(vsag_dataset_t* ds)</code></td><td>创建和销毁轻量视图句柄，不释放调用方缓冲区。</td></tr>
+<tr><td><code>vsag_dataset_set_num_elements</code></td><td><code>(vsag_dataset_t* ds, int64_t num_elements)</code></td><td>向量条数（单条查询检索时设为 <code>1</code>）。</td></tr>
+<tr><td><code>vsag_dataset_set_dim</code></td><td><code>(vsag_dataset_t* ds, int64_t dim)</code></td><td>稠密向量维度；稀疏 CSR 数据集可省略。</td></tr>
+<tr><td><code>vsag_dataset_set_ids</code></td><td><code>(vsag_dataset_t* ds, const int64_t* ids)</code></td><td>借用 <code>num_elements</code> 个 64 位整数 ID（<code>build</code> 与 <code>add</code> 必填）。</td></tr>
+<tr><td><code>vsag_dataset_set_float32_vectors</code></td><td><code>(vsag_dataset_t* ds, const float* vectors)</code></td><td>行优先连续 <code>num_elements * dim</code> 个 <code>float</code>（对应 <code>dtype: "float32"</code>）。</td></tr>
+<tr><td><code>vsag_dataset_set_float16_vectors</code></td><td><code>(vsag_dataset_t* ds, const uint16_t* vectors)</code></td><td>原始 16 位元素缓冲区，用于 <code>dtype: "float16"</code> 或 <code>"bfloat16"</code> 索引。</td></tr>
+<tr><td><code>vsag_dataset_set_int8_vectors</code></td><td><code>(vsag_dataset_t* ds, const int8_t* vectors)</code></td><td>行优先连续 <code>num_elements * dim</code> 个 <code>int8_t</code>（对应 <code>dtype: "int8"</code>）。</td></tr>
+<tr><td><code>vsag_dataset_set_sparse_vectors</code></td><td><code>(vsag_dataset_t* ds, const uint32_t* ptrs, const uint32_t* idx, const float* vals)</code></td><td>CSR 稀疏向量：<code>ptrs</code> 含 <code>num_elements + 1</code> 个偏移量且首元素为 <code>0</code>。</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="索引生命周期与变更操作"><a class="header" href="#索引生命周期与变更操作">索引生命周期与变更操作</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>函数</th><th>用途</th></tr>
+</thead>
+<tbody>
+<tr><td><code>vsag_index_create(name, param, &amp;index)</code></td><td>使用进程默认分配器与线程池创建索引。</td></tr>
+<tr><td><code>vsag_index_destroy(index)</code></td><td>销毁索引句柄（传入 <code>NULL</code> 无操作）。</td></tr>
+<tr><td><code>vsag_index_build(index, base)</code></td><td>使用 <code>base</code> 构建索引（忽略被拒绝的 ID 明细）。</td></tr>
+<tr><td><code>vsag_index_build_with_failed_ids(index, base, &amp;failed)</code></td><td>构建索引并通过 <code>vsag_id_list_t*</code> 返回未能插入的 ID 列表。</td></tr>
+<tr><td><code>vsag_index_train(index, data)</code></td><td>在分批调用 <code>vsag_index_add</code> 前预先训练量化器或聚类参数。</td></tr>
+<tr><td><code>vsag_index_add(index, base, &amp;failed_count)</code></td><td>增量写入向量；<code>failed_count</code>（可为 <code>NULL</code>）接收失败条数。</td></tr>
+<tr><td><code>vsag_index_add_with_failed_ids(index, base, &amp;failed)</code></td><td>增量写入向量并通过 <code>vsag_id_list_t*</code> 返回失败 ID 列表。</td></tr>
+<tr><td><code>vsag_id_list_count</code> / <code>vsag_id_list_data</code> / <code>vsag_id_list_destroy</code></td><td>读取失败 ID 数量与 <code>const int64_t*</code> 数组（空列表为 <code>NULL</code>），并释放句柄。</td></tr>
+<tr><td><code>vsag_index_remove(index, ids, count, &amp;removed)</code></td><td>删除 <code>count</code> 个 ID，向 <code>removed</code> 写入实际删除条数。</td></tr>
+<tr><td><code>vsag_index_update_ids(index, old_ids, new_ids, count)</code></td><td>批量重命名 <code>count</code> 个已有 ID，遇到首个失败即停止。</td></tr>
+<tr><td><code>vsag_index_update_vector(index, id, vector, force)</code></td><td>用单元素 <code>vector</code> 替换指定 <code>id</code> 的向量（<code>force</code> 取 <code>0</code> 或 <code>1</code>）。</td></tr>
+<tr><td><code>vsag_index_clone(index, &amp;out)</code> / <code>vsag_index_export_model(index, &amp;out)</code></td><td>完整克隆索引，或导出共享已训练参数的空白模型句柄。</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="检索过滤与数据读取"><a class="header" href="#检索过滤与数据读取">检索、过滤与数据读取</a></h2>
+<h3 id="检索与结果句柄"><a class="header" href="#检索与结果句柄">检索与结果句柄</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>函数</th><th>用途</th></tr>
+</thead>
+<tbody>
+<tr><td><code>vsag_index_knn_search(index, query, k, params, filter, &amp;res)</code></td><td>单查询 k 近邻检索（非空索引要求 <code>k &gt; 0</code>，空索引支持 <code>k == 0</code>）；<code>filter</code> 可传 <code>NULL</code>。</td></tr>
+<tr><td><code>vsag_index_range_search(index, query, radius, limit, params, filter, &amp;res)</code></td><td>单查询范围检索，返回距离在 <code>radius</code> 内的近邻（<code>limit == -1</code> 表示不限制返回条数）。</td></tr>
+<tr><td><code>vsag_index_knn_search_float32(index, queries, nq, dim, k, params, filter, out_ids, out_dists, out_counts)</code></td><td>稠密 <code>float32</code> 零分配快速检索通道，将 <code>nq</code> 条查询结果直接写入 <code>nq * k</code> 调用方数组。</td></tr>
+<tr><td><code>vsag_search_result_count</code> / <code>ids</code> / <code>distances</code> / <code>statistics</code> / <code>destroy</code></td><td>读取命中数量、<code>int64_t*</code> ID、<code>float*</code> 距离及统计信息 JSON，随后销毁结果句柄。</td></tr>
+<tr><td><code>vsag_index_calc_distances_by_ids(index, query, ids, count, out_dists)</code></td><td>计算单条 <code>query</code> 到 <code>count</code> 个候选 ID 的距离并写入 <code>out_dists</code>（缺失 ID 为 <code>NaN</code>）。</td></tr>
+<tr><td><code>vsag_index_get_vectors_by_ids(index, ids, count, out_vectors)</code></td><td>将 <code>count</code> 条存储的 <code>float32</code> 向量（共 <code>count * dim</code> 个 <code>float</code>）复制到 <code>out_vectors</code>。</td></tr>
+<tr><td><code>vsag_index_get_num_elements</code> / <code>get_memory_usage</code> / <code>check_id_exist</code> / <code>get_min_max_id</code></td><td>读取元素总数、内存占用字节数、ID 存在性（<code>0</code>/<code>1</code>）或最小/最大有效 ID。</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>vsag_index_knn_search_float32</code> 写入说明：普通 k-NN 检索时，<code>out_counts[i] &lt;= k</code>，每行超出 <code>min(out_counts[i], k)</code> 的槽位保持不变。若启用了 IVF 分桶路由（<code>ivf.disable_bucket_scan</code> 配合 <code>ivf.scan_buckets_count</code>），<code>out_counts[i]</code> 表示路由出的分桶总数，但每行最多只拷出前 <code>k</code> 个元素；当 <code>scan_buckets_count &gt; k</code> 时请相应调大 <code>k</code> 或改用 <code>vsag_index_knn_search</code>。</p>
+<h3 id="过滤器句柄"><a class="header" href="#过滤器句柄">过滤器句柄</a></h3>
+<p>数据型过滤器直接在 C++ 层内完成判定，无需为每个候选点跨越 FFI 边界：</p>
+<ul>
+<li><code>vsag_filter_create_id_list(ids, count, mode, &amp;filter)</code> — 复制 <code>ids</code> 列表，按 <code>VSAG_FILTER_ALLOW</code>（白名单）或 <code>VSAG_FILTER_DENY</code>（黑名单）过滤。</li>
+<li><code>vsag_filter_create_bitmap(bitmap, num_ids, &amp;filter)</code> — 借用调用方 <code>bitmap</code>，当 <code>(bitmap[i / 8] &gt;&gt; (i % 8)) &amp; 1</code> 非零时保留 <code>[0, num_ids)</code> 内的 ID <code>i</code>；<code>bitmap</code> 生命周期须长于 <code>filter</code>。</li>
+<li><code>vsag_filter_create_id_range(min_id, max_id, &amp;filter)</code> — 保留闭区间 <code>[min_id, max_id]</code> 内的 ID。</li>
+<li><code>vsag_filter_create_callback(filter_fn, user_data, &amp;filter)</code> — 对每个候选点调用 <code>filter_fn(user_data, id)</code>（返回非零保留）。检索可能多线程并发触发回调，因此 <code>filter_fn</code> 必须线程安全、轻量、不抛异常且不得重入调用 VSAG。</li>
+</ul>
+<p>所有过滤器使用完毕后通过 <code>vsag_filter_destroy(filter)</code> 释放。</p>
+<h2 id="序列化与宿主自定义存储回调"><a class="header" href="#序列化与宿主自定义存储回调">序列化与宿主自定义存储回调</a></h2>
+<ul>
+<li><strong>本地文件持久化：</strong> <code>vsag_index_serialize_file(index, file_path)</code> 与 <code>vsag_index_deserialize_file(index, file_path)</code> 读写标准 VSAG 单文件二进制流。</li>
+<li><strong>宿主自定义存储：</strong> <code>vsag_index_serialize_writer(index, write_fn, user_data)</code> 将字节块同步推送给 <code>write_fn(user_data, offset, size, data)</code>；<code>vsag_index_deserialize_reader(index, read_fn, size_fn, user_data)</code> 通过 <code>read_fn(user_data, offset, size, dest)</code> 与 <code>size_fn(user_data)</code> 按偏移量读取。由于反序列化需要定位流末尾的 footer 元信息，<code>read_fn</code> 与 <code>size_fn</code> 缺一不可。回调返回 <code>0</code> 表示成功；返回非零会中止操作并分别上报 <code>VSAG_INTERNAL_ERROR</code>（写失败）或 <code>VSAG_READ_ERROR</code>（读失败）。</li>
+</ul>
+<h2 id="索引诊断特性探测与文件直载"><a class="header" href="#索引诊断特性探测与文件直载">索引诊断、特性探测与文件直载</a></h2>
+<p>下列函数无需依赖 C++ 头文件即可检查序列化文件、加载快照并获取诊断报告。所有返回的 <code>char*</code> JSON 字符串均须调用 <code>vsag_string_destroy</code> 释放：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>函数</th><th>行为说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>vsag_index_get_stats(index, &amp;json)</code></td><td>输出与 <code>Index::GetStats()</code> 一致的静态图结构及健康度 JSON；不支持的索引返回 <code>VSAG_UNSUPPORTED_INDEX_OPERATION</code>。</td></tr>
+<tr><td><code>vsag_index_analyze_by_search(index, query, k, params, filter, &amp;json)</code></td><td>对查询集 <code>query</code> 执行质量分析（<code>1 &lt;= k &lt;= 4294967295</code>，<code>filter</code> 必须传 <code>NULL</code>），返回召回率、耗时及 <code>_analysis</code> JSON。</td></tr>
+<tr><td><code>vsag_index_check_feature(index, feature_name, &amp;supported)</code></td><td>检查索引是否支持小写特性名（<code>supported</code> 输出 <code>1</code> 或 <code>0</code>）；未知名称返回 <code>VSAG_INVALID_ARGUMENT</code>。</td></tr>
+<tr><td><code>vsag_inspect_index_file(file_path, &amp;json)</code></td><td>仅读取文件 footer 元信息（<code>index_name</code>、<code>dim</code>、<code>data_type</code>、<code>metric_type</code>、<code>has_footer</code> 等），不重建索引。</td></tr>
+<tr><td><code>vsag_index_load_file(file_path, build_parameter, &amp;index)</code></td><td>重新加载已保存的 <code>hgraph</code> 快照文件（footer 元信息完整时 <code>build_parameter</code> 可传 <code>NULL</code>）；其他索引类型返回 <code>VSAG_UNSUPPORTED_INDEX_OPERATION</code>。</td></tr>
+</tbody>
+</table>
+</div>
+<pre><code class="language-c">#include &lt;stddef.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;vsag/vsag_c_api.h&gt;
 
-vsag_engine_t* engine = NULL;
-vsag_engine_create(options, &amp;engine);   /* options 可为 NULL，使用默认实现 */
-vsag_engine_options_destroy(options);   /* engine 已复制所需内容 */
+int
+inspect_and_diagnose(const char* path) {
+    char* meta_json = NULL;
+    vsag_error_t* err = vsag_inspect_index_file(path, &amp;meta_json);
+    if (err != NULL) {
+        vsag_error_destroy(err);
+        return -1;
+    }
+    printf("footer: %s\n", meta_json);
+    vsag_string_destroy(meta_json);
 
-vsag_index_t* index = NULL;
-vsag_engine_create_index(engine, "hgraph", params, &amp;index);
-vsag_engine_destroy(engine);            /* 索引会让这些资源继续存活 */
+    vsag_index_t* index = NULL;
+    err = vsag_index_load_file(path, NULL, &amp;index);
+    if (err != NULL) {
+        vsag_error_destroy(err);
+        return -1;
+    }
+
+    int32_t supported = 0;
+    if (vsag_index_check_feature(index, "get_stats", &amp;supported) == NULL &amp;&amp; supported == 1) {
+        char* stats_json = NULL;
+        if (vsag_index_get_stats(index, &amp;stats_json) == NULL) {
+            printf("stats: %s\n", stats_json);
+            vsag_string_destroy(stats_json);
+        }
+    }
+    vsag_index_destroy(index);
+    return 0;
+}
 </code></pre>
-<p>allocator 回调对应 <code>malloc</code>、<code>free</code> 和 <code>realloc</code>；对非零大小返回 <code>NULL</code> 时，调用方会收到
-<code>VSAG_NO_ENOUGH_MEMORY</code>。<code>submit(user_data, task, task_data)</code> 必须在
-任意线程上恰好执行一次 <code>task(task_data)</code> 并返回 <code>0</code>；返回非零表示拒绝，此时库会在调用线程上
-执行该任务。线程池由宿主持有，库不会调整其大小。这些回调都可能在任意线程并发调用，不得抛出
-异常或展开到库内，且 <code>user_data</code> 需在 engine 及其创建的所有索引销毁之前保持有效。</p>
-<h2 id="回调过滤器"><a class="header" href="#回调过滤器">回调过滤器</a></h2>
-<p><code>vsag_filter_create_callback(filter_fn, user_data, &amp;filter)</code> 是数据型过滤器之外、面向宿主的选择：
-<code>filter_fn(user_data, id)</code> 返回非零表示保留该 id。搜索考察的每个候选点都会调用它，且可能并发，
-因此必须线程安全、足够轻量，并且不得回调 VSAG。只要事先知道有效 id，就优先使用数据型过滤器。</p>
-<h2 id="参考"><a class="header" href="#参考">参考</a></h2>
-<p><code>include/vsag/vsag_c_api.h</code> 是签名和错误码的完整源码参考。搜索参数使用对应
-<a href="../indexes/">索引页面</a>中记录的 JSON 对象。</p>
+<h3 id="vsag_index_check_feature-特性名称表"><a class="header" href="#vsag_index_check_feature-特性名称表"><code>vsag_index_check_feature</code> 特性名称表</a></h3>
+<p>特性字符串对应 <code>include/vsag/index_features.h</code> 中的 <code>vsag::IndexFeature</code> 枚举（去掉 <code>SUPPORT_</code> 前缀并转为小写）：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>类别</th><th>特性名称列表</th></tr>
+</thead>
+<tbody>
+<tr><td>构建与变更</td><td><code>need_train</code>、<code>build</code>、<code>add_after_build</code>、<code>add_from_empty</code>、<code>delete_by_id</code>、<code>reset</code>、<code>merge_index</code>、<code>clone</code>、<code>export_model</code>、<code>tune</code></td></tr>
+<tr><td>检索与过滤</td><td><code>knn_search</code>、<code>knn_search_with_id_filter</code>、<code>knn_search_with_ex_filter</code>、<code>knn_iterator_filter_search</code>、<code>range_search</code>、<code>range_search_with_id_filter</code>、<code>batch_search</code>、<code>continue_search_session</code>、<code>feedback</code></td></tr>
+<tr><td>距离度量</td><td><code>metric_type_l2</code>、<code>metric_type_inner_product</code>、<code>metric_type_cosine</code></td></tr>
+<tr><td>序列化</td><td><code>serialize_file</code>、<code>serialize_binary_set</code>、<code>serialize_write_func</code>、<code>deserialize_file</code>、<code>deserialize_binary_set</code>、<code>deserialize_reader_set</code></td></tr>
+<tr><td>数据与距离计算</td><td><code>cal_distance_by_id</code>、<code>batch_calc_distance_by_id</code>、<code>estimate_memory</code>、<code>get_memory_usage</code>、<code>check_id_exist</code>、<code>get_extra_info_by_id</code>、<code>get_raw_vector_by_ids</code>、<code>get_data_by_ids</code>、<code>export_ids</code></td></tr>
+<tr><td>单操作多线程</td><td><code>train_with_multi_thread</code>、<code>build_with_multi_thread</code>、<code>batch_add_with_multi_thread</code>、<code>search_one_with_multi_thread</code>、<code>batch_search_with_multi_thread</code></td></tr>
+<tr><td>并发操作</td><td><code>add_concurrent</code>、<code>update_id_concurrent</code>、<code>update_vector_concurrent</code>、<code>update_extra_info_concurrent</code>、<code>search_concurrent</code>、<code>delete_concurrent</code>、<code>add_search_concurrent</code>、<code>add_delete_concurrent</code>、<code>search_delete_concurrent</code>、<code>add_search_delete_concurrent</code></td></tr>
+<tr><td>诊断能力</td><td><code>get_stats</code>、<code>analyze_index_by_search</code></td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="宿主日志内存分配器与线程池集成"><a class="header" href="#宿主日志内存分配器与线程池集成">宿主日志、内存分配器与线程池集成</a></h2>
+<ul>
+<li><strong>日志转发：</strong> 调用 <code>vsag_set_log_level(level)</code> 设置最低日志级别（<code>VSAG_LOG_TRACE</code> <code>0</code> 至 <code>VSAG_LOG_OFF</code> <code>6</code>）。在其他线程开始打日志前调用 <code>vsag_set_logger(log_fn, user_data)</code> 可将日志接管至宿主线程安全回调；传 <code>NULL</code> 恢复内置日志器。</li>
+<li><strong>自定义 Engine 资源：</strong> 通过 <code>vsag_engine_options_t</code> 注册宿主 <code>malloc</code>/<code>free</code>/<code>realloc</code> 语义的分配器回调及线程池 <code>submit_fn(user_data, task, task_data)</code> 回调（接收任务返回 <code>0</code>，返回非零时由调用线程同步执行）。<code>user_data</code> 必须在 Engine 及其创建的所有索引全部销毁前保持有效：</li>
+</ul>
+<pre><code class="language-c">#include &lt;stddef.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;vsag/vsag_c_api.h&gt;
+
+static void*
+host_alloc(void* user_data, uint64_t size) {
+    (void)user_data;
+    return malloc((size_t)size);
+}
+
+static void
+host_free(void* user_data, void* ptr) {
+    (void)user_data;
+    free(ptr);
+}
+
+static void*
+host_realloc(void* user_data, void* ptr, uint64_t size) {
+    (void)user_data;
+    return realloc(ptr, (size_t)size);
+}
+
+static int32_t
+host_submit(void* user_data, vsag_task_fn task, void* task_data) {
+    (void)user_data;
+    task(task_data);
+    return 0;
+}
+
+vsag_error_t*
+create_with_host_engine(const char* params, void* host_ctx, vsag_index_t** out_index) {
+    vsag_engine_options_t* options = NULL;
+    vsag_error_t* err = vsag_engine_options_create(&amp;options);
+    if (err != NULL) return err;
+
+    err = vsag_engine_options_set_allocator(
+        options, "host_alloc", host_alloc, host_free, host_realloc, host_ctx);
+    if (err == NULL) {
+        err = vsag_engine_options_set_thread_pool(options, host_submit, host_ctx);
+    }
+
+    vsag_engine_t* engine = NULL;
+    if (err == NULL) {
+        err = vsag_engine_create(options, &amp;engine);
+    }
+    vsag_engine_options_destroy(options);
+    if (err != NULL) return err;
+
+    err = vsag_engine_create_index(engine, "hgraph", params, out_index);
+    vsag_engine_destroy(engine);
+    return err;
+}
+</code></pre>
+<h2 id="下一步"><a class="header" href="#下一步">下一步</a></h2>
+<ul>
+<li><a href="installation.html">安装</a> — 下载 Linux <code>x86_64</code> 独立 C 预编译归档包，或开启 <code>VSAG_ENABLE_PYBINDS=ON</code> 本地编译 <code>libvsag_c</code>。</li>
+<li><a href="../indexes/">索引总览</a> — 查阅各索引类型的 JSON 构建参数与检索参数。</li>
+<li><a href="../tuning/diagnostics.html">在线调优与索引诊断</a> — 查看 <code>vsag_index_get_stats</code> 与 <code>vsag_index_analyze_by_search</code> 返回的 <code>_analysis</code> 报告结构。</li>
+<li><a href="../api/">C++ API 参考</a>、<a href="pyvsag.html">Python（<code>pyvsag</code>）</a> 与 <a href="../api/typescript.html">Node.js / TypeScript（<code>vsag</code>）</a> — 对比各语言绑定能力。</li>
+</ul>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../guide/search_statistics.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../guide/pyvsag.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../guide/pyvsag.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../api/typescript.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -577,11 +877,11 @@ vsag_engine_destroy(engine);            /* 索引会让这些资源继续存活 
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../guide/search_statistics.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../guide/pyvsag.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../guide/pyvsag.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../api/typescript.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

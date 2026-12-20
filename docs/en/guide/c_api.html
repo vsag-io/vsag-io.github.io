@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,290 +524,350 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="c-api"><a class="header" href="#c-api">C API</a></h1>
-<p>VSAG exports a C ABI in <code>include/vsag/vsag_c_api.h</code>. It wraps the same index implementations as
-the C++ API and is the base for language bindings (<code>pyvsag</code> is built on it) and for applications
-that want opaque handles and plain C functions. The header can be included from C and C++.</p>
-<p><code>libvsag_c</code> (shared library, built with <code>ENABLE_PYBINDS=ON</code>) exports only <code>vsag_*</code> symbols.
-The C API is versioned with <code>VSAG_C_API_VERSION</code>, currently <code>3</code>; a binding should compare it with
-<code>vsag_c_api_version()</code> when it loads the library. Version 2 added the inspection, analysis and
-file-loading functions described below; version 1 had none of them. Version 3 added the
-build/add entry points that return failed IDs, the <code>VSAG_FILE_IO_PREFIX</code> message prefix used to
-report serialize/deserialize file-I/O failures, and clarified the <code>k</code>/empty-index contract of
-<code>vsag_index_knn_search</code>.</p>
-<p>A standalone C archive for Linux x86_64 (<code>vsag-c-&lt;version&gt;-linux-x86_64.tar.gz</code>) ships the
-C headers, <code>libvsag_c.so</code> and their runtime requirements, so a pure C program can consume
-VSAG without a C++ toolchain. See
-<a href="../development/building.html#standalone-c-archive">Standalone C archive</a>.</p>
-<h2 id="conventions"><a class="header" href="#conventions">Conventions</a></h2>
-<ul>
-<li><strong>Opaque handles:</strong> <code>vsag_index_t</code>, <code>vsag_dataset_t</code>, <code>vsag_filter_t</code>, <code>vsag_search_result_t</code>
-and <code>vsag_error_t</code> are opaque. Each has exactly one <code>_destroy</code> function, and destroying <code>NULL</code>
-is a no-op.</li>
-<li><strong>Errors:</strong> every fallible function returns a <code>vsag_error_t*</code>: <code>NULL</code> on success, otherwise an
-error object the caller reads with <code>vsag_error_code</code> and <code>vsag_error_message</code> and releases with
-<code>vsag_error_destroy</code>. No exception crosses the boundary and no error state is kept per thread.</li>
-<li><strong>Borrowed buffers:</strong> vectors, ids and filters are never copied or freed by the library. A
-buffer passed to a call only has to stay valid for that call; a buffer attached to a dataset or
-bitmap filter has to stay valid while that handle is in use.</li>
-<li><strong>Returned pointers:</strong> pointers read from a handle stay valid until that handle is destroyed.</li>
-<li><strong>Returned strings:</strong> a string written to a <code>char**</code> out-parameter is owned by the caller and is
-released with <code>vsag_string_destroy</code>; it is <code>NULL</code> when the call fails.</li>
-<li><strong>Types:</strong> signatures use fixed-width integers only. Flags are <code>int32_t</code> (0 is false).</li>
-<li><strong>Parameters:</strong> index and search parameters are JSON strings, as in the C++ API.</li>
-<li><strong>Threads:</strong> an index can be searched concurrently. A dataset, filter or search result may be
-read concurrently but must not be modified or destroyed while another thread uses it.</li>
-</ul>
-<h2 id="lifecycle"><a class="header" href="#lifecycle">Lifecycle</a></h2>
-<pre><code class="language-c">#include &lt;vsag/vsag_c_api.h&gt;
-
-const char* params =
-    "{\"dtype\":\"float32\",\"metric_type\":\"l2\",\"dim\":128,"
-    "\"index_param\":{\"base_quantization_type\":\"fp32\","
-    "\"max_degree\":32,\"ef_construction\":200}}";
-
-vsag_index_t* index = NULL;
-vsag_error_t* error = vsag_index_create("hgraph", params, &amp;index);
-if (error != NULL) {
-    /* vsag_error_code(error), vsag_error_message(error) */
-    vsag_error_destroy(error);
-    return;
-}
-
-vsag_dataset_t* base = NULL;
-vsag_dataset_create(&amp;base);
-vsag_dataset_set_num_elements(base, count);
-vsag_dataset_set_dim(base, 128);
-vsag_dataset_set_ids(base, ids);
-vsag_dataset_set_float32_vectors(base, vectors);
-error = vsag_index_build(index, base);
-vsag_dataset_destroy(base);
-
-vsag_index_destroy(index);
-</code></pre>
-<h2 id="datasets"><a class="header" href="#datasets">Datasets</a></h2>
-<p>A dataset is a view over caller-owned memory and describes both base data and queries. Set the
-element count, then the vectors in one of these forms:</p>
-<ul>
-<li><code>vsag_dataset_set_float32_vectors</code>, <code>vsag_dataset_set_float16_vectors</code> (also used for bfloat16
-as raw <code>uint16</code> bits) and <code>vsag_dataset_set_int8_vectors</code>, with <code>vsag_dataset_set_dim</code>.</li>
-<li><code>vsag_dataset_set_sparse_vectors</code>: CSR rows, where row <code>i</code> owns
-<code>indices[index_pointers[i] .. index_pointers[i + 1])</code> and the matching values.</li>
-</ul>
-<p><code>vsag_dataset_set_ids</code> is required for build and add. Dense and sparse data go through the same
-<code>vsag_index_build</code>, <code>vsag_index_add</code> and <code>vsag_index_knn_search</code> functions.</p>
-<h2 id="search"><a class="header" href="#search">Search</a></h2>
-<p><code>vsag_index_knn_search</code> and <code>vsag_index_range_search</code> take a single-query dataset and return a
-<code>vsag_search_result_t</code>. Read it with <code>vsag_search_result_count</code>, <code>vsag_search_result_ids</code>,
-<code>vsag_search_result_distances</code> and <code>vsag_search_result_statistics</code> (a JSON string), then release
-it with <code>vsag_search_result_destroy</code>. The pointers can be wrapped without copying.
-<code>vsag_index_range_search</code> takes a <code>limit</code> that caps the number of results; <code>-1</code> means no cap.</p>
-<p>For dense float32 queries, <code>vsag_index_knn_search_float32</code> is the low-overhead path: one call, no
-handles, and caller-allocated <code>out_ids</code>/<code>out_distances</code> buffers of <code>num_queries * k</code> entries.</p>
-<h2 id="filters"><a class="header" href="#filters">Filters</a></h2>
-<p>Filters are plain data, so no call crosses the language boundary per candidate:</p>
-<ul>
-<li><code>vsag_filter_create_id_list</code>: keep (<code>VSAG_FILTER_ALLOW</code>) or drop (<code>VSAG_FILTER_DENY</code>) a list of ids.</li>
-<li><code>vsag_filter_create_bitmap</code>: keep id <code>i</code> when bit <code>i</code> of a caller-owned bitmap is set.</li>
-<li><code>vsag_filter_create_id_range</code>: keep ids in an inclusive range.</li>
-</ul>
-<p>Pass a filter, or <code>NULL</code>, to the search functions. A per-candidate callback is available separately for hosts (see Callback filters), but <code>pyvsag</code>
-does not expose it: it would cost a GIL acquisition per candidate.</p>
-<h2 id="logging"><a class="header" href="#logging">Logging</a></h2>
-<p><code>vsag_set_log_level</code> sets the minimum level (<code>VSAG_LOG_*</code>). A host can route library log records
-to its own logger with <code>vsag_set_logger(log_fn, user_data)</code>; passing <code>NULL</code> restores the built-in
-logger. The callback may be invoked concurrently from any thread, including threads created by the
-library, so it must be thread-safe, must not throw or unwind into the library, and must not keep
-the message pointer after it returns. <code>user_data</code> must stay valid until the logger is replaced. The first call with a non-<code>NULL</code> callback
-installs a forwarding logger and should happen before other threads log; later calls only swap the
-callback and are safe while other threads log.</p>
-<h2 id="api-groups"><a class="header" href="#api-groups">API groups</a></h2>
-<ul>
-<li><strong>Create and destroy:</strong> <code>vsag_index_create</code>, <code>vsag_index_destroy</code>.</li>
-<li><strong>Populate:</strong> <code>vsag_index_build</code>, <code>vsag_index_train</code>, <code>vsag_index_add</code>.</li>
-<li><strong>Modify:</strong> <code>vsag_index_remove</code>, <code>vsag_index_update_ids</code>, <code>vsag_index_update_vector</code>.</li>
-<li><strong>Search:</strong> <code>vsag_index_knn_search</code>, <code>vsag_index_range_search</code>, <code>vsag_index_knn_search_float32</code>.</li>
-<li><strong>Read:</strong> <code>vsag_index_calc_distances_by_ids</code>, <code>vsag_index_get_vectors_by_ids</code>,
-<code>vsag_index_get_num_elements</code>, <code>vsag_index_get_memory_usage</code>, <code>vsag_index_check_id_exist</code> and
-<code>vsag_index_get_min_max_id</code>.</li>
-<li><strong>Copy and reuse:</strong> <code>vsag_index_clone</code>, <code>vsag_index_export_model</code>.</li>
-<li><strong>Persistence:</strong> <code>vsag_index_serialize_file</code>, <code>vsag_index_deserialize_file</code>, and, for hosts that
-keep index bytes in their own storage, <code>vsag_index_serialize_writer</code> and
-<code>vsag_index_deserialize_reader</code>.</li>
-<li><strong>Inspection and analysis:</strong> <code>vsag_index_get_stats</code>, <code>vsag_index_analyze_by_search</code>,
-<code>vsag_index_check_feature</code>, <code>vsag_inspect_index_file</code>, <code>vsag_index_load_file</code>.</li>
-</ul>
-<p>Support still depends on the selected index. An unsupported operation returns
-<code>VSAG_UNSUPPORTED_INDEX_OPERATION</code>. Check the returned error code for <code>VSAG_READ_ERROR</code>,
-<code>VSAG_MISSING_FILE</code>, or another non-success value instead of assuming a file operation completed.</p>
-<h2 id="inspection-analysis-and-loading"><a class="header" href="#inspection-analysis-and-loading">Inspection, analysis and loading</a></h2>
-<p>These functions describe and reopen indexes without going through the C++ API.</p>
-<p><code>vsag_index_get_stats(index, &amp;json)</code> renders the same document as <code>Index::GetStats()</code>: a JSON
-object with the runtime statistics of an index that is already in memory. An index that does not
-support static analysis returns <code>VSAG_UNSUPPORTED_INDEX_OPERATION</code>.</p>
-<p><code>vsag_index_analyze_by_search(index, query, k, parameters, filter, &amp;json)</code> searches the index for
-a dataset of queries (one or more), keeping at most <code>k</code> neighbors per query, and returns a JSON
-report with the search behavior: average distance, recall when ground truth is available, time
-cost and the <code>_analysis</code> metadata block. <code>parameters</code> holds search parameters and <code>k</code> must be
-between 1 and 4294967295. <code>filter</code> is reserved and must be <code>NULL</code>: the analysis does not apply
-filters yet, so a non-<code>NULL</code> filter returns <code>VSAG_UNSUPPORTED_INDEX_OPERATION</code>. A <code>NULL</code> query or a
-<code>k</code> outside [1, 4294967295] returns <code>VSAG_INVALID_ARGUMENT</code>.</p>
-<p><code>vsag_inspect_index_file(file_path, &amp;json)</code> reads the footer of a serialized index file and
-returns a JSON description — <code>index_name</code>, <code>build_params</code>, <code>dim</code>, <code>data_type</code>, <code>metric_type</code>,
-<code>extra_info_size</code>, <code>has_footer</code>, <code>metadata_complete</code>, … — without rebuilding the index. A
-missing file returns <code>VSAG_MISSING_FILE</code>, a file without a usable footer returns
-<code>VSAG_INVALID_BINARY</code>. The reported <code>build_params</code> describe the file and may hold the internal
-<code>index_param</code> form, so they are not a build parameter for <code>vsag_index_create</code> or
-<code>vsag_index_load_file</code>; reopen such a file with a <code>NULL</code> build parameter instead.</p>
-<p><code>vsag_index_load_file(file_path, build_parameter, &amp;index)</code> loads the HGraph index stored in a file
-and returns a handle that is used exactly like one from <code>vsag_index_create</code>. Files whose index type
-is not HGraph return <code>VSAG_UNSUPPORTED_INDEX_OPERATION</code> with a message naming the index type found
-in the file. <code>build_parameter</code> may be <code>NULL</code>: the index is then rebuilt from the parameters
-recorded in the file footer.
-<code>build_parameter</code> takes precedence when it is given. For a file with a footer the index type comes
-from the footer, so the same parameter that was passed to <code>vsag_index_create</code> is enough; for a
-file without a footer the parameter has to identify the index itself (for example with a <code>"type"</code>
-entry). A build parameter is required for files that do not record enough metadata to reopen the
-index (for example files written before footers carried the build parameters). Like
-<code>vsag_index_create</code>, the loaded index uses the process-default allocator and thread pool. On error
-<code>*out_index</code> is <code>NULL</code>.</p>
-<p>All three JSON results are <code>malloc</code>-allocated strings owned by the caller. Release them with
-<code>vsag_string_destroy</code>, which also accepts <code>NULL</code>, and keep them as long as needed; they do not
-depend on the index or the file.</p>
-<pre><code class="language-c">char* info = NULL;
-vsag_error_t* error = vsag_inspect_index_file("my.index", &amp;info);
-if (error != NULL) {
-    vsag_error_destroy(error);   /* info is NULL */
-} else {
-    /* use info */
-    vsag_string_destroy(info);
-}
-</code></pre>
-<h3 id="feature-names"><a class="header" href="#feature-names">Feature names</a></h3>
-<p><code>vsag_index_check_feature(index, name, &amp;supported)</code> reports whether an index supports a feature:
-<code>*out_supported</code> is <code>1</code> or <code>0</code>. Names are stable strings — the C++ enumerator of
-<code>include/vsag/index_features.h</code> without its <code>SUPPORT_</code> prefix, lowercased — so a binding never
-depends on numeric enum values. An unknown name returns <code>VSAG_INVALID_ARGUMENT</code>.</p>
+                        <!-- vsag-doc
+tier: 2
+category: api
+status: specialized
+languages: c
+-->
+<h1 id="c-api"><a class="header" href="#c-api">C API</a></h1>
+<p>VSAG exports a versioned pure C ABI in <code>include/vsag/vsag_c_api.h</code>, backed by the shared library <code>libvsag_c</code>. It wraps the same native index implementations as the <a href="../api/">C++ API</a> and serves both standalone C applications and foreign-function language bindings (including <a href="pyvsag.html">Python (<code>pyvsag</code>)</a>, Go, Rust, and Java).</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Name</th><th>Feature</th></tr>
+<tr><th>Item</th><th>Details</th></tr>
 </thead>
 <tbody>
-<tr><td><code>need_train</code></td><td>index must be trained before use</td></tr>
-<tr><td><code>build</code></td><td>build from a dataset</td></tr>
-<tr><td><code>add_after_build</code></td><td>add vectors after the index is built</td></tr>
-<tr><td><code>add_from_empty</code></td><td>add vectors to an empty index</td></tr>
-<tr><td><code>knn_search</code></td><td>k-nearest-neighbor search</td></tr>
-<tr><td><code>knn_search_with_id_filter</code></td><td>knn search with an id filter</td></tr>
-<tr><td><code>range_search</code></td><td>range search</td></tr>
-<tr><td><code>range_search_with_id_filter</code></td><td>range search with an id filter</td></tr>
-<tr><td><code>knn_iterator_filter_search</code></td><td>iterator-based filtered search</td></tr>
-<tr><td><code>delete_by_id</code></td><td>delete vectors by id</td></tr>
-<tr><td><code>batch_search</code></td><td>batch search</td></tr>
-<tr><td><code>metric_type_l2</code></td><td>L2 metric</td></tr>
-<tr><td><code>metric_type_inner_product</code></td><td>inner-product metric</td></tr>
-<tr><td><code>metric_type_cosine</code></td><td>cosine metric</td></tr>
-<tr><td><code>serialize_file</code></td><td>serialize to a file</td></tr>
-<tr><td><code>serialize_binary_set</code></td><td>serialize to a binary set</td></tr>
-<tr><td><code>serialize_write_func</code></td><td>serialize through a write callback</td></tr>
-<tr><td><code>deserialize_file</code></td><td>deserialize from a file</td></tr>
-<tr><td><code>deserialize_binary_set</code></td><td>deserialize from a binary set</td></tr>
-<tr><td><code>deserialize_reader_set</code></td><td>deserialize from a reader set</td></tr>
-<tr><td><code>reset</code></td><td>reset the index</td></tr>
-<tr><td><code>feedback</code></td><td>feedback</td></tr>
-<tr><td><code>cal_distance_by_id</code></td><td>calculate distances by id</td></tr>
-<tr><td><code>train_with_multi_thread</code></td><td>multi-threaded training</td></tr>
-<tr><td><code>build_with_multi_thread</code></td><td>multi-threaded build</td></tr>
-<tr><td><code>batch_add_with_multi_thread</code></td><td>multi-threaded batch add</td></tr>
-<tr><td><code>search_one_with_multi_thread</code></td><td>multi-threaded single search</td></tr>
-<tr><td><code>batch_search_with_multi_thread</code></td><td>multi-threaded batch search</td></tr>
-<tr><td><code>add_concurrent</code></td><td>concurrent add</td></tr>
-<tr><td><code>update_id_concurrent</code></td><td>concurrent id update</td></tr>
-<tr><td><code>update_vector_concurrent</code></td><td>concurrent vector update</td></tr>
-<tr><td><code>update_extra_info_concurrent</code></td><td>concurrent extra-info update</td></tr>
-<tr><td><code>search_concurrent</code></td><td>concurrent search</td></tr>
-<tr><td><code>delete_concurrent</code></td><td>concurrent delete</td></tr>
-<tr><td><code>add_search_concurrent</code></td><td>concurrent add and search</td></tr>
-<tr><td><code>add_delete_concurrent</code></td><td>concurrent add and delete</td></tr>
-<tr><td><code>search_delete_concurrent</code></td><td>concurrent search and delete</td></tr>
-<tr><td><code>add_search_delete_concurrent</code></td><td>concurrent add, search and delete</td></tr>
-<tr><td><code>estimate_memory</code></td><td>estimate memory for a data count</td></tr>
-<tr><td><code>get_memory_usage</code></td><td>report memory usage</td></tr>
-<tr><td><code>check_id_exist</code></td><td>check whether an id exists</td></tr>
-<tr><td><code>merge_index</code></td><td>merge indexes of the same type</td></tr>
-<tr><td><code>get_extra_info_by_id</code></td><td>read extra info by id</td></tr>
-<tr><td><code>get_raw_vector_by_ids</code></td><td>read raw vectors by id</td></tr>
-<tr><td><code>get_data_by_ids</code></td><td>read data by id</td></tr>
-<tr><td><code>export_ids</code></td><td>export ids</td></tr>
-<tr><td><code>knn_search_with_ex_filter</code></td><td>knn search with an extra-info filter</td></tr>
-<tr><td><code>clone</code></td><td>clone the index</td></tr>
-<tr><td><code>export_model</code></td><td>export the model</td></tr>
-<tr><td><code>tune</code></td><td>tune the index</td></tr>
-<tr><td><code>batch_calc_distance_by_id</code></td><td>batch distance calculation by id</td></tr>
-<tr><td><code>continue_search_session</code></td><td>continuation search sessions</td></tr>
-<tr><td><code>get_stats</code></td><td>static analysis through <code>vsag_index_get_stats</code></td></tr>
-<tr><td><code>analyze_index_by_search</code></td><td>query-based analysis through <code>vsag_index_analyze_by_search</code></td></tr>
+<tr><td>Header &amp; library</td><td><code>#include &lt;vsag/vsag_c_api.h&gt;</code>, shared library <code>libvsag_c</code> (<code>ENABLE_PYBINDS=ON</code>)</td></tr>
+<tr><td>Tier / Status</td><td>Tier 2 — Specialized C ABI and FFI foundation</td></tr>
+<tr><td>ABI version</td><td><code>VSAG_C_API_VERSION</code> (<code>3</code>), verified at runtime via <code>vsag_c_api_version()</code></td></tr>
+<tr><td>Language baseline</td><td>C11+ (<code>&lt;stdint.h&gt;</code> fixed-width integers; also compatible with C++17+)</td></tr>
+<tr><td>Prebuilt archive</td><td>Linux <code>x86_64</code> <code>vsag-c-vX.Y.Z-linux-x86_64.tar.gz</code> (glibc 2.28+, requires only <code>libgomp.so.1</code>)</td></tr>
+<tr><td>Related</td><td><a href="installation.html">Installation</a>, <a href="../api/">C++ API Reference</a>, <a href="../tuning/diagnostics.html">Online Optimization and Diagnostics</a></td></tr>
 </tbody>
 </table>
 </div>
-<pre><code class="language-c">int32_t supported = 0;
-if (vsag_index_check_feature(index, "get_stats", &amp;supported) == NULL &amp;&amp; supported == 1) {
-    char* stats = NULL;
-    if (vsag_index_get_stats(index, &amp;stats) == NULL) {
-        /* use stats */
-        vsag_string_destroy(stats);
+<h2 id="abi-conventions-and-error-handling"><a class="header" href="#abi-conventions-and-error-handling">ABI conventions and error handling</a></h2>
+<p><code>libvsag_c</code> exports only <code>vsag_*</code> symbols. Verify <code>vsag_c_api_version() == VSAG_C_API_VERSION</code> when dynamically loading the shared library:</p>
+<ul>
+<li><strong>Opaque handles:</strong> <code>vsag_index_t</code>, <code>vsag_dataset_t</code>, <code>vsag_filter_t</code>, <code>vsag_search_result_t</code>, <code>vsag_id_list_t</code>, <code>vsag_engine_options_t</code>, <code>vsag_engine_t</code>, and <code>vsag_error_t</code> are opaque types. Each handle has a matching <code>*_destroy</code> function, and passing <code>NULL</code> is always a no-op.</li>
+<li><strong>Explicit error return:</strong> Every fallible function returns <code>vsag_error_t*</code> (<code>NULL</code> on success). Inspect failures with <code>vsag_error_code(err)</code> and <code>vsag_error_message(err)</code>, then release the object with <code>vsag_error_destroy(err)</code>. No C++ exceptions cross the boundary and no thread-local error state is used.</li>
+<li><strong>File-I/O prefix contract:</strong> File open and stream failures during <code>vsag_index_serialize_file</code> or <code>vsag_index_deserialize_file</code> start their error message with <code>VSAG_FILE_IO_PREFIX</code> (<code>"file I/O: "</code>), allowing FFI bindings to distinguish OS I/O errors from index format errors.</li>
+<li><strong>Borrowed input buffers:</strong> Vector arrays, ID arrays, and bitmap buffers are never copied or freed by VSAG. Buffers attached to a <code>vsag_dataset_t</code> or <code>vsag_filter_t</code> bitmap must stay valid for the lifetime of that handle.</li>
+<li><strong>Returned pointers and strings:</strong> Pointers returned by getters (<code>vsag_search_result_ids</code>, <code>vsag_id_list_data</code>) remain valid until their owning handle is destroyed. JSON strings written to <code>char**</code> out-parameters are caller-owned and must be released with <code>vsag_string_destroy(str)</code> (<code>NULL</code> on error).</li>
+<li><strong>Thread safety:</strong> <code>vsag_index_t</code> supports concurrent searches. <code>vsag_dataset_t</code>, <code>vsag_filter_t</code>, and <code>vsag_search_result_t</code> handles may be read concurrently but must not be mutated or destroyed while in use.</li>
+</ul>
+<h3 id="error-codes"><a class="header" href="#error-codes">Error codes</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Macro</th><th>Value</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>VSAG_SUCCESS</code></td><td><code>0</code></td><td>Operation succeeded (<code>vsag_error_code(NULL)</code> also returns <code>0</code>).</td></tr>
+<tr><td><code>VSAG_UNKNOWN_ERROR</code></td><td><code>-1</code></td><td>Unclassified unexpected failure.</td></tr>
+<tr><td><code>VSAG_INTERNAL_ERROR</code></td><td><code>-2</code></td><td>Internal engine error or failing host <code>vsag_write_fn</code> callback.</td></tr>
+<tr><td><code>VSAG_INVALID_ARGUMENT</code></td><td><code>-3</code></td><td>Null required pointer, malformed JSON parameter, or out-of-range argument.</td></tr>
+<tr><td><code>VSAG_WRONG_STATUS</code></td><td><code>-4</code></td><td>Index state does not permit the requested transition.</td></tr>
+<tr><td><code>VSAG_BUILD_TWICE</code></td><td><code>-5</code></td><td><code>vsag_index_build</code> called on an already built index.</td></tr>
+<tr><td><code>VSAG_INDEX_NOT_EMPTY</code></td><td><code>-6</code></td><td>Operation requires an empty index.</td></tr>
+<tr><td><code>VSAG_UNSUPPORTED_INDEX</code></td><td><code>-7</code></td><td>Unknown index factory name.</td></tr>
+<tr><td><code>VSAG_UNSUPPORTED_INDEX_OPERATION</code></td><td><code>-8</code></td><td>Selected index does not implement the requested operation.</td></tr>
+<tr><td><code>VSAG_DIMENSION_NOT_EQUAL</code></td><td><code>-9</code></td><td>Dataset or query dimension does not match the index dimension.</td></tr>
+<tr><td><code>VSAG_INDEX_EMPTY</code></td><td><code>-10</code></td><td>Operation cannot run on an empty index.</td></tr>
+<tr><td><code>VSAG_NO_ENOUGH_MEMORY</code></td><td><code>-11</code></td><td>Memory allocation failed (including <code>NULL</code> from host <code>vsag_allocate_fn</code>).</td></tr>
+<tr><td><code>VSAG_READ_ERROR</code></td><td><code>-12</code></td><td>Stream read error or failing host <code>vsag_read_fn</code> callback.</td></tr>
+<tr><td><code>VSAG_MISSING_FILE</code></td><td><code>-13</code></td><td>Target file path does not exist.</td></tr>
+<tr><td><code>VSAG_INVALID_BINARY</code></td><td><code>-14</code></td><td>Corrupted binary stream or missing serialization footer.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="minimal-working-example"><a class="header" href="#minimal-working-example">Minimal working example</a></h2>
+<p>Build with <code>-DENABLE_PYBINDS=ON</code> (or extract the standalone Linux <code>x86_64</code> C archive from <a href="installation.html">Installation</a>) and link against <code>-lvsag_c</code>:</p>
+<pre><code class="language-c">#include &lt;inttypes.h&gt;
+#include &lt;stddef.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;vsag/vsag_c_api.h&gt;
+
+static int
+check_vsag(vsag_error_t* err, const char* step) {
+    if (err == NULL) {
+        return 0;
     }
+    fprintf(stderr, "%s failed (%d): %s\n",
+            step, vsag_error_code(err), vsag_error_message(err));
+    vsag_error_destroy(err);
+    return -1;
+}
+
+int
+run_hgraph_demo(const float* vectors, const int64_t* ids, int64_t count, const float* query) {
+    const char* build_params =
+        "{\"dtype\":\"float32\",\"metric_type\":\"l2\",\"dim\":128,"
+        "\"index_param\":{\"base_quantization_type\":\"sq8\","
+        "\"precise_quantization_type\":\"fp32\",\"use_reorder\":true,"
+        "\"max_degree\":32,\"ef_construction\":200}}";
+
+    vsag_index_t* index = NULL;
+    if (check_vsag(vsag_index_create("hgraph", build_params, &amp;index), "create") != 0) {
+        return -1;
+    }
+
+    vsag_dataset_t* base = NULL;
+    vsag_id_list_t* failed = NULL;
+    vsag_error_t* err = vsag_dataset_create(&amp;base);
+    if (err == NULL) err = vsag_dataset_set_num_elements(base, count);
+    if (err == NULL) err = vsag_dataset_set_dim(base, 128);
+    if (err == NULL) err = vsag_dataset_set_ids(base, ids);
+    if (err == NULL) err = vsag_dataset_set_float32_vectors(base, vectors);
+    if (err == NULL) err = vsag_index_build_with_failed_ids(index, base, &amp;failed);
+    vsag_dataset_destroy(base);
+    if (check_vsag(err, "build") != 0) {
+        vsag_index_destroy(index);
+        return -1;
+    }
+    printf("failed IDs: %" PRIu64 "\n", vsag_id_list_count(failed));
+    vsag_id_list_destroy(failed);
+
+    int64_t out_ids[10];
+    float out_dists[10];
+    int64_t out_count = 0;
+    err = vsag_index_knn_search_float32(
+        index, query, 1, 128, 10, "{\"hgraph\":{\"ef_search\":100}}",
+        NULL, out_ids, out_dists, &amp;out_count);
+    if (check_vsag(err, "knn_search_float32") != 0) {
+        vsag_index_destroy(index);
+        return -1;
+    }
+    for (int64_t i = 0; i &lt; out_count; ++i) {
+        printf("hit[%" PRId64 "] id=%" PRId64 " dist=%.4f\n", i, out_ids[i], out_dists[i]);
+    }
+
+    vsag_index_destroy(index);
+    return 0;
 }
 </code></pre>
-<h2 id="host-storage-callbacks"><a class="header" href="#host-storage-callbacks">Host storage callbacks</a></h2>
-<p><code>vsag_index_serialize_writer(index, write_fn, user_data)</code> passes the serialized bytes to
-<code>write_fn(user_data, offset, size, data)</code>. <code>vsag_index_deserialize_reader(index, read_fn, size_fn, user_data)</code> reads them back through <code>read_fn(user_data, offset, size, dest)</code> and
-<code>size_fn(user_data)</code>; both callbacks are required because deserialization seeks to the end of the input. The
-callbacks return <code>0</code> on success and any other value on failure, which makes the call return an
-error: <code>VSAG_INTERNAL_ERROR</code> for a failing write callback (there is no dedicated write code) and
-<code>VSAG_READ_ERROR</code> for a failing read callback. They run synchronously on the calling thread, must not throw or unwind into the library,
-and must not keep the pointers they receive. <code>user_data</code> only has to stay valid for the call.</p>
-<h2 id="host-allocator-and-thread-pool"><a class="header" href="#host-allocator-and-thread-pool">Host allocator and thread pool</a></h2>
-<p>An engine creates indexes that use memory and threads supplied by the host:</p>
-<pre><code class="language-c">vsag_engine_options_t* options = NULL;
-vsag_engine_options_create(&amp;options);
-vsag_engine_options_set_allocator(options, "host", allocate, deallocate, reallocate, host);
-vsag_engine_options_set_thread_pool(options, submit, host);
+<h2 id="datasets"><a class="header" href="#datasets">Datasets</a></h2>
+<p>A <code>vsag_dataset_t</code> wraps caller-owned buffers for both base vectors and queries. Set <code>vsag_dataset_set_num_elements</code> first, attach <code>vsag_dataset_set_ids</code> for <code>build</code> and <code>add</code>, and attach one vector representation:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Function</th><th>Signature summary</th><th>Notes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>vsag_dataset_create</code> / <code>vsag_dataset_destroy</code></td><td><code>(vsag_dataset_t** out)</code> / <code>(vsag_dataset_t* ds)</code></td><td>Allocates and releases the lightweight view handle without touching caller buffers.</td></tr>
+<tr><td><code>vsag_dataset_set_num_elements</code></td><td><code>(vsag_dataset_t* ds, int64_t num_elements)</code></td><td>Number of vectors (<code>1</code> for single-query search).</td></tr>
+<tr><td><code>vsag_dataset_set_dim</code></td><td><code>(vsag_dataset_t* ds, int64_t dim)</code></td><td>Dense vector dimension; omit or ignore for CSR sparse vectors.</td></tr>
+<tr><td><code>vsag_dataset_set_ids</code></td><td><code>(vsag_dataset_t* ds, const int64_t* ids)</code></td><td>Borrowed array of <code>num_elements</code> 64-bit IDs (required for <code>build</code> and <code>add</code>).</td></tr>
+<tr><td><code>vsag_dataset_set_float32_vectors</code></td><td><code>(vsag_dataset_t* ds, const float* vectors)</code></td><td>Row-major buffer of <code>num_elements * dim</code> <code>float</code> values (<code>dtype: "float32"</code>).</td></tr>
+<tr><td><code>vsag_dataset_set_float16_vectors</code></td><td><code>(vsag_dataset_t* ds, const uint16_t* vectors)</code></td><td>Raw 16-bit elements for indexes created with <code>dtype: "float16"</code> or <code>"bfloat16"</code>.</td></tr>
+<tr><td><code>vsag_dataset_set_int8_vectors</code></td><td><code>(vsag_dataset_t* ds, const int8_t* vectors)</code></td><td>Row-major buffer of <code>num_elements * dim</code> <code>int8_t</code> values (<code>dtype: "int8"</code>).</td></tr>
+<tr><td><code>vsag_dataset_set_sparse_vectors</code></td><td><code>(vsag_dataset_t* ds, const uint32_t* ptrs, const uint32_t* idx, const float* vals)</code></td><td>CSR sparse vectors: <code>ptrs</code> holds <code>num_elements + 1</code> offsets starting at <code>0</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="index-lifecycle-and-mutation"><a class="header" href="#index-lifecycle-and-mutation">Index lifecycle and mutation</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Function</th><th>Purpose</th></tr>
+</thead>
+<tbody>
+<tr><td><code>vsag_index_create(name, param, &amp;index)</code></td><td>Creates an index using the default process allocator and thread pool.</td></tr>
+<tr><td><code>vsag_index_destroy(index)</code></td><td>Releases the index (<code>NULL</code> is a no-op).</td></tr>
+<tr><td><code>vsag_index_build(index, base)</code></td><td>Builds the index from <code>base</code>, discarding any per-ID rejection list.</td></tr>
+<tr><td><code>vsag_index_build_with_failed_ids(index, base, &amp;failed)</code></td><td>Builds the index and writes rejected IDs to an owning <code>vsag_id_list_t*</code>.</td></tr>
+<tr><td><code>vsag_index_train(index, data)</code></td><td>Trains quantizer or cluster parameters before incremental <code>vsag_index_add</code> calls.</td></tr>
+<tr><td><code>vsag_index_add(index, base, &amp;failed_count)</code></td><td>Inserts vectors from <code>base</code>; <code>failed_count</code> (may be <code>NULL</code>) receives rejected count.</td></tr>
+<tr><td><code>vsag_index_add_with_failed_ids(index, base, &amp;failed)</code></td><td>Inserts vectors and returns the exact rejected IDs in a <code>vsag_id_list_t*</code>.</td></tr>
+<tr><td><code>vsag_id_list_count</code> / <code>vsag_id_list_data</code> / <code>vsag_id_list_destroy</code></td><td>Reads element count and <code>const int64_t*</code> buffer (<code>NULL</code> when empty), and frees the list.</td></tr>
+<tr><td><code>vsag_index_remove(index, ids, count, &amp;removed)</code></td><td>Deletes <code>count</code> IDs and writes the actual removed count to <code>removed</code>.</td></tr>
+<tr><td><code>vsag_index_update_ids(index, old_ids, new_ids, count)</code></td><td>Renames <code>count</code> existing IDs, stopping at the first failure.</td></tr>
+<tr><td><code>vsag_index_update_vector(index, id, vector, force)</code></td><td>Replaces the stored vector of <code>id</code> with single-element <code>vector</code> (<code>force</code> is <code>0</code> or <code>1</code>).</td></tr>
+<tr><td><code>vsag_index_clone(index, &amp;out)</code> / <code>vsag_index_export_model(index, &amp;out)</code></td><td>Clones the full index or exports an empty trained model sharing trained parameters.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="search-filters-and-data-access"><a class="header" href="#search-filters-and-data-access">Search, filters, and data access</a></h2>
+<h3 id="search-and-result-handles"><a class="header" href="#search-and-result-handles">Search and result handles</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Function</th><th>Purpose</th></tr>
+</thead>
+<tbody>
+<tr><td><code>vsag_index_knn_search(index, query, k, params, filter, &amp;res)</code></td><td>Searches single-query <code>query</code> (<code>k &gt; 0</code>, or <code>k == 0</code> on an empty index); <code>filter</code> may be <code>NULL</code>.</td></tr>
+<tr><td><code>vsag_index_range_search(index, query, radius, limit, params, filter, &amp;res)</code></td><td>Returns neighbors within <code>radius</code> of single-query <code>query</code> (<code>limit == -1</code> removes the cap).</td></tr>
+<tr><td><code>vsag_index_knn_search_float32(index, queries, nq, dim, k, params, filter, out_ids, out_dists, out_counts)</code></td><td>Allocation-free hot path for <code>nq</code> dense <code>float32</code> queries into caller buffers of <code>nq * k</code> elements.</td></tr>
+<tr><td><code>vsag_search_result_count</code> / <code>ids</code> / <code>distances</code> / <code>statistics</code> / <code>destroy</code></td><td>Reads hit count, <code>int64_t*</code> IDs, <code>float*</code> distances, and statistics JSON, then destroys the handle.</td></tr>
+<tr><td><code>vsag_index_calc_distances_by_ids(index, query, ids, count, out_dists)</code></td><td>Writes <code>count</code> distances from single-query <code>query</code> into <code>out_dists</code> (<code>NaN</code> for missing IDs).</td></tr>
+<tr><td><code>vsag_index_get_vectors_by_ids(index, ids, count, out_vectors)</code></td><td>Copies <code>count</code> stored <code>float32</code> vectors (<code>count * dim</code> floats) into <code>out_vectors</code>.</td></tr>
+<tr><td><code>vsag_index_get_num_elements</code> / <code>get_memory_usage</code> / <code>check_id_exist</code> / <code>get_min_max_id</code></td><td>Reads element count, byte footprint, ID existence (<code>0</code>/<code>1</code>), or <code>[min_id, max_id]</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Note on <code>vsag_index_knn_search_float32</code>: for ordinary k-NN queries, <code>out_counts[i] &lt;= k</code> and slots beyond <code>min(out_counts[i], k)</code> in row <code>i</code> are untouched. When IVF bucket routing (<code>ivf.disable_bucket_scan</code> with <code>ivf.scan_buckets_count</code>) is active, <code>out_counts[i]</code> reports total routed buckets while at most <code>k</code> entries are copied; size <code>k &gt;= scan_buckets_count</code> or call <code>vsag_index_knn_search</code> when routing exceeds <code>k</code>.</p>
+<h3 id="filters"><a class="header" href="#filters">Filters</a></h3>
+<p>Data filters evaluate inside C++ without crossing the FFI boundary per candidate:</p>
+<ul>
+<li><code>vsag_filter_create_id_list(ids, count, mode, &amp;filter)</code> — copies <code>ids</code> and keeps (<code>VSAG_FILTER_ALLOW</code>) or excludes (<code>VSAG_FILTER_DENY</code>) listed IDs.</li>
+<li><code>vsag_filter_create_bitmap(bitmap, num_ids, &amp;filter)</code> — borrows <code>bitmap</code> and keeps ID <code>i</code> in <code>[0, num_ids)</code> when <code>(bitmap[i / 8] &gt;&gt; (i % 8)) &amp; 1</code> is non-zero; <code>bitmap</code> must outlive <code>filter</code>.</li>
+<li><code>vsag_filter_create_id_range(min_id, max_id, &amp;filter)</code> — keeps IDs in the inclusive interval <code>[min_id, max_id]</code>.</li>
+<li><code>vsag_filter_create_callback(filter_fn, user_data, &amp;filter)</code> — calls <code>filter_fn(user_data, id)</code> per candidate (non-zero keeps <code>id</code>). Because searches may invoke <code>filter_fn</code> concurrently, the callback must be thread-safe, non-throwing, and must not re-enter VSAG.</li>
+</ul>
+<p>Destroy every filter handle with <code>vsag_filter_destroy(filter)</code>.</p>
+<h2 id="serialization-and-host-storage-callbacks"><a class="header" href="#serialization-and-host-storage-callbacks">Serialization and host storage callbacks</a></h2>
+<ul>
+<li><strong>File persistence:</strong> <code>vsag_index_serialize_file(index, file_path)</code> and <code>vsag_index_deserialize_file(index, file_path)</code> write and read standard VSAG single-file streams.</li>
+<li><strong>Custom host storage:</strong> <code>vsag_index_serialize_writer(index, write_fn, user_data)</code> streams chunks to <code>write_fn(user_data, offset, size, data)</code>, while <code>vsag_index_deserialize_reader(index, read_fn, size_fn, user_data)</code> reads from <code>read_fn(user_data, offset, size, dest)</code> and <code>size_fn(user_data)</code>. Both <code>read_fn</code> and <code>size_fn</code> are required because deserialization reads footer metadata from the end of the stream. Return <code>0</code> from <code>write_fn</code> / <code>read_fn</code> on success; non-zero aborts with <code>VSAG_INTERNAL_ERROR</code> (write) or <code>VSAG_READ_ERROR</code> (read).</li>
+</ul>
+<h2 id="diagnostics-feature-checks-and-file-loading"><a class="header" href="#diagnostics-feature-checks-and-file-loading">Diagnostics, feature checks, and file loading</a></h2>
+<p>These functions expose index introspection and diagnosis without C++ headers. Release all returned <code>char*</code> JSON strings with <code>vsag_string_destroy</code>:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Function</th><th>Behavior</th></tr>
+</thead>
+<tbody>
+<tr><td><code>vsag_index_get_stats(index, &amp;json)</code></td><td>Writes static structure and health metrics JSON (matching <code>Index::GetStats()</code>); returns <code>VSAG_UNSUPPORTED_INDEX_OPERATION</code> if unsupported.</td></tr>
+<tr><td><code>vsag_index_analyze_by_search(index, query, k, params, filter, &amp;json)</code></td><td>Searches <code>query</code> (<code>1 &lt;= k &lt;= 4294967295</code>, <code>filter</code> must be <code>NULL</code>) and returns recall, latency, and <code>_analysis</code> JSON.</td></tr>
+<tr><td><code>vsag_index_check_feature(index, feature_name, &amp;supported)</code></td><td>Sets <code>supported</code> to <code>1</code> or <code>0</code> for a lowercase <code>IndexFeature</code> string; unknown names return <code>VSAG_INVALID_ARGUMENT</code>.</td></tr>
+<tr><td><code>vsag_inspect_index_file(file_path, &amp;json)</code></td><td>Reads footer metadata (<code>index_name</code>, <code>dim</code>, <code>data_type</code>, <code>metric_type</code>, <code>has_footer</code>) without rebuilding the index.</td></tr>
+<tr><td><code>vsag_index_load_file(file_path, build_parameter, &amp;index)</code></td><td>Reopens a saved <code>hgraph</code> file (<code>build_parameter</code> may be <code>NULL</code> when footer metadata is complete); non-HGraph files return <code>VSAG_UNSUPPORTED_INDEX_OPERATION</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<pre><code class="language-c">#include &lt;stddef.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;vsag/vsag_c_api.h&gt;
 
-vsag_engine_t* engine = NULL;
-vsag_engine_create(options, &amp;engine);   /* options may be NULL for the defaults */
-vsag_engine_options_destroy(options);   /* the engine copies what it needs */
+int
+inspect_and_diagnose(const char* path) {
+    char* meta_json = NULL;
+    vsag_error_t* err = vsag_inspect_index_file(path, &amp;meta_json);
+    if (err != NULL) {
+        vsag_error_destroy(err);
+        return -1;
+    }
+    printf("footer: %s\n", meta_json);
+    vsag_string_destroy(meta_json);
 
-vsag_index_t* index = NULL;
-vsag_engine_create_index(engine, "hgraph", params, &amp;index);
-vsag_engine_destroy(engine);            /* indexes keep the resources alive */
+    vsag_index_t* index = NULL;
+    err = vsag_index_load_file(path, NULL, &amp;index);
+    if (err != NULL) {
+        vsag_error_destroy(err);
+        return -1;
+    }
+
+    int32_t supported = 0;
+    if (vsag_index_check_feature(index, "get_stats", &amp;supported) == NULL &amp;&amp; supported == 1) {
+        char* stats_json = NULL;
+        if (vsag_index_get_stats(index, &amp;stats_json) == NULL) {
+            printf("stats: %s\n", stats_json);
+            vsag_string_destroy(stats_json);
+        }
+    }
+    vsag_index_destroy(index);
+    return 0;
+}
 </code></pre>
-<p>The allocator callbacks mirror <code>malloc</code>, <code>free</code> and <code>realloc</code>; returning <code>NULL</code> for a non-zero size is
-reported to the caller as <code>VSAG_NO_ENOUGH_MEMORY</code>. <code>submit(user_data, task, task_data)</code> must run <code>task(task_data)</code> exactly once on any thread and return <code>0</code>, or return a
-non-zero value to decline, in which case the library runs the task on the calling thread. The pool
-is owned by the host, so the library never resizes it. All of these callbacks may run concurrently
-from any thread, must not throw or unwind into the library, and <code>user_data</code> has to stay valid until
-the engine and every index created from it are destroyed.</p>
-<h2 id="callback-filters"><a class="header" href="#callback-filters">Callback filters</a></h2>
-<p><code>vsag_filter_create_callback(filter_fn, user_data, &amp;filter)</code> is the host-side alternative to the
-data filters: <code>filter_fn(user_data, id)</code> returns non-zero to keep an id. It is called for every
-candidate a search considers, possibly concurrently, so it must be thread-safe and cheap and must
-not call back into VSAG. Prefer a data filter whenever the valid ids are known up front.</p>
-<h2 id="reference"><a class="header" href="#reference">Reference</a></h2>
-<p><code>include/vsag/vsag_c_api.h</code> is the complete source-level reference for signatures and error
-codes. Search parameters use the same JSON objects documented on the corresponding
-<a href="../indexes/">index pages</a>.</p>
+<h3 id="feature-names-for-vsag_index_check_feature"><a class="header" href="#feature-names-for-vsag_index_check_feature">Feature names for <code>vsag_index_check_feature</code></a></h3>
+<p>Feature tokens correspond to <code>vsag::IndexFeature</code> in <code>include/vsag/index_features.h</code> without the <code>SUPPORT_</code> prefix, in lowercase:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Group</th><th>Feature tokens</th></tr>
+</thead>
+<tbody>
+<tr><td>Build &amp; mutation</td><td><code>need_train</code>, <code>build</code>, <code>add_after_build</code>, <code>add_from_empty</code>, <code>delete_by_id</code>, <code>reset</code>, <code>merge_index</code>, <code>clone</code>, <code>export_model</code>, <code>tune</code></td></tr>
+<tr><td>Search &amp; filters</td><td><code>knn_search</code>, <code>knn_search_with_id_filter</code>, <code>knn_search_with_ex_filter</code>, <code>knn_iterator_filter_search</code>, <code>range_search</code>, <code>range_search_with_id_filter</code>, <code>batch_search</code>, <code>continue_search_session</code>, <code>feedback</code></td></tr>
+<tr><td>Metrics</td><td><code>metric_type_l2</code>, <code>metric_type_inner_product</code>, <code>metric_type_cosine</code></td></tr>
+<tr><td>Serialization</td><td><code>serialize_file</code>, <code>serialize_binary_set</code>, <code>serialize_write_func</code>, <code>deserialize_file</code>, <code>deserialize_binary_set</code>, <code>deserialize_reader_set</code></td></tr>
+<tr><td>Data &amp; distance</td><td><code>cal_distance_by_id</code>, <code>batch_calc_distance_by_id</code>, <code>estimate_memory</code>, <code>get_memory_usage</code>, <code>check_id_exist</code>, <code>get_extra_info_by_id</code>, <code>get_raw_vector_by_ids</code>, <code>get_data_by_ids</code>, <code>export_ids</code></td></tr>
+<tr><td>Multi-threading</td><td><code>train_with_multi_thread</code>, <code>build_with_multi_thread</code>, <code>batch_add_with_multi_thread</code>, <code>search_one_with_multi_thread</code>, <code>batch_search_with_multi_thread</code></td></tr>
+<tr><td>Concurrency</td><td><code>add_concurrent</code>, <code>update_id_concurrent</code>, <code>update_vector_concurrent</code>, <code>update_extra_info_concurrent</code>, <code>search_concurrent</code>, <code>delete_concurrent</code>, <code>add_search_concurrent</code>, <code>add_delete_concurrent</code>, <code>search_delete_concurrent</code>, <code>add_search_delete_concurrent</code></td></tr>
+<tr><td>Diagnostics</td><td><code>get_stats</code>, <code>analyze_index_by_search</code></td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="host-logging-allocator-and-thread-pool"><a class="header" href="#host-logging-allocator-and-thread-pool">Host logging, allocator, and thread pool</a></h2>
+<ul>
+<li><strong>Logging:</strong> Call <code>vsag_set_log_level(level)</code> with <code>VSAG_LOG_TRACE</code> (<code>0</code>) through <code>VSAG_LOG_OFF</code> (<code>6</code>). Install a custom thread-safe sink with <code>vsag_set_logger(log_fn, user_data)</code> before worker threads start logging, or pass <code>NULL</code> to restore the default logger.</li>
+<li><strong>Custom engine resources:</strong> Configure <code>vsag_engine_options_t</code> with host <code>malloc</code>/<code>free</code>/<code>realloc</code>-style allocator callbacks and a thread-pool <code>submit_fn(user_data, task, task_data)</code> callback (<code>0</code> when accepted; non-zero falls back to inline execution on the calling thread). Keep <code>user_data</code> alive until the engine and every index created from it are destroyed:</li>
+</ul>
+<pre><code class="language-c">#include &lt;stddef.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;vsag/vsag_c_api.h&gt;
+
+static void*
+host_alloc(void* user_data, uint64_t size) {
+    (void)user_data;
+    return malloc((size_t)size);
+}
+
+static void
+host_free(void* user_data, void* ptr) {
+    (void)user_data;
+    free(ptr);
+}
+
+static void*
+host_realloc(void* user_data, void* ptr, uint64_t size) {
+    (void)user_data;
+    return realloc(ptr, (size_t)size);
+}
+
+static int32_t
+host_submit(void* user_data, vsag_task_fn task, void* task_data) {
+    (void)user_data;
+    task(task_data);
+    return 0;
+}
+
+vsag_error_t*
+create_with_host_engine(const char* params, void* host_ctx, vsag_index_t** out_index) {
+    vsag_engine_options_t* options = NULL;
+    vsag_error_t* err = vsag_engine_options_create(&amp;options);
+    if (err != NULL) return err;
+
+    err = vsag_engine_options_set_allocator(
+        options, "host_alloc", host_alloc, host_free, host_realloc, host_ctx);
+    if (err == NULL) {
+        err = vsag_engine_options_set_thread_pool(options, host_submit, host_ctx);
+    }
+
+    vsag_engine_t* engine = NULL;
+    if (err == NULL) {
+        err = vsag_engine_create(options, &amp;engine);
+    }
+    vsag_engine_options_destroy(options);
+    if (err != NULL) return err;
+
+    err = vsag_engine_create_index(engine, "hgraph", params, out_index);
+    vsag_engine_destroy(engine);
+    return err;
+}
+</code></pre>
+<h2 id="next-steps"><a class="header" href="#next-steps">Next steps</a></h2>
+<ul>
+<li><a href="installation.html">Installation</a> — download the standalone Linux <code>x86_64</code> C archive or build <code>libvsag_c</code> with <code>VSAG_ENABLE_PYBINDS=ON</code>.</li>
+<li><a href="../indexes/">Index Overview</a> — check index-specific JSON build and search parameters.</li>
+<li><a href="../tuning/diagnostics.html">Online Optimization and Diagnostics</a> — inspect <code>_analysis</code> schemas for <code>vsag_index_get_stats</code> and <code>vsag_index_analyze_by_search</code>.</li>
+<li><a href="../api/">C++ API Reference</a>, <a href="pyvsag.html">Python (<code>pyvsag</code>)</a>, and <a href="../api/typescript.html">Node.js / TypeScript (<code>vsag</code>)</a> — compare language bindings.</li>
+</ul>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../guide/search_statistics.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../guide/pyvsag.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../guide/pyvsag.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../api/typescript.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -597,11 +877,11 @@ codes. Search parameters use the same JSON objects documented on the correspondi
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../guide/search_statistics.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../guide/pyvsag.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../guide/pyvsag.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../api/typescript.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-74594e1f.js";
+            window.path_to_searchindex_js = "../searchindex-3c07eac1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba16e64.js"></script>
+        <script src="../toc-1a5699f5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,27 +524,30 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="资源管理"><a class="header" href="#资源管理">资源管理</a></h1>
-<p>VSAG 允许你掌控它所使用的内存与线程。本页介绍 <a href="#allocator"><code>Allocator</code></a>（自定义内存管理）、
-<a href="#threadpool"><code>ThreadPool</code></a>（自定义并发）、<a href="#resource"><code>Resource</code></a>（由
-<a href="factory_engine.html#engine"><code>Engine</code></a> 共享的两者打包）、进程级的 <a href="#options"><code>Options</code></a> 单例，以及可插拔的
-<a href="#logger"><code>Logger</code></a>。</p>
-<p>可运行示例：<code>examples/cpp/201_custom_allocator.cpp</code>、<code>202_custom_logger.cpp</code>、
-<code>203_custom_thread_pool.cpp</code>。另见 <a href="../advanced/memory.html">内存管理</a> 与
-<a href="../advanced/extensibility.html">可扩展性</a>。</p>
+                        <!-- vsag-doc
+tier: 1
+category: api
+status: recommended
+languages: cpp
+-->
+<h1 id="资源管理"><a class="header" href="#资源管理">资源管理</a></h1>
+<p>VSAG 支持宿主应用接管内存分配、后台并发线程池与日志输出。本页介绍 <a href="#allocator"><code>Allocator</code></a>（含 <code>AllocatorWrapper&lt;T&gt;</code>）、<a href="#threadpool"><code>ThreadPool</code></a>、<a href="#resource"><code>Resource</code></a>、<a href="#searchresource"><code>SearchResource</code></a>、进程级 <a href="#options"><code>Options</code></a> 单例，以及可插拔的 <a href="#logger"><code>Logger</code></a>。</p>
+<p>可运行示例：<code>examples/cpp/201_custom_allocator.cpp</code>、<code>examples/cpp/202_custom_logger.cpp</code> 与 <code>examples/cpp/203_custom_thread_pool.cpp</code>。另见<a href="../tuning/runtime_integration.html#内存与资源管理">内存与资源管理</a>与<a href="../tuning/runtime_integration.html#日志与扩展接口">日志与扩展接口</a>。</p>
 <h2 id="allocator"><a class="header" href="#allocator"><code>Allocator</code></a></h2>
-<p>声明于 <code>vsag/allocator.h</code>。用于自定义内存管理的抽象接口。实现它即可把索引的全部分配路由到你自己的池、
-arena 或记账层，然后把它传给 <a href="factory_engine.html#createindex"><code>Factory::CreateIndex</code></a> 或一个
-<a href="#resource"><code>Resource</code></a>。</p>
+<p>声明于 <code>include/vsag/allocator.h</code>。自定义内存管理的抽象基类。继承实现后可将索引或单次查询的内存分配统一接入业务内存池、arena 或配额统计层，并传给 <a href="factory_engine.html#createindex"><code>Factory::CreateIndex</code></a>、<a href="#resource"><code>Resource</code></a> 或 <a href="search.html#资源与迭代器字段"><code>SearchRequest::search_allocator_</code></a>。</p>
 <pre><code class="language-cpp">class Allocator {
 public:
+    virtual ~Allocator() = default;
     virtual std::string Name() = 0;
     virtual void* Allocate(uint64_t size) = 0;
     virtual void Deallocate(void* p) = 0;
     virtual void* Reallocate(void* p, uint64_t size) = 0;
 
-    template &lt;typename T, typename... Args&gt; T* New(Args&amp;&amp;... args);  // 分配 + 构造
-    template &lt;typename T&gt; void Delete(T* p);                          // 析构 + 释放
+    template &lt;typename T, typename... Args&gt;
+    T* New(Args&amp;&amp;... args);  // 分配内存并原地构造
+
+    template &lt;typename T&gt;
+    void Delete(T* p);       // 调用析构并释放内存
 };
 </code></pre>
 <div class="table-wrapper">
@@ -333,22 +556,25 @@ public:
 <tr><th>成员</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>Name()</code></td><td>allocator 实现的标识（用于诊断）。</td></tr>
-<tr><td><code>Allocate(size)</code></td><td>返回至少 <code>size</code> 字节的内存块。</td></tr>
-<tr><td><code>Deallocate(p)</code></td><td>释放先前由本 allocator 返回的内存块。</td></tr>
-<tr><td><code>Reallocate(p, size)</code></td><td>调整内存块大小，保留其内容。</td></tr>
-<tr><td><code>New&lt;T&gt;(args...)</code></td><td>辅助方法：分配并构造一个 <code>T</code>；若构造函数抛异常则释放并重新抛出。</td></tr>
-<tr><td><code>Delete&lt;T&gt;(p)</code></td><td>辅助方法：析构 <code>*p</code> 并释放其存储（对 null 安全）。</td></tr>
+<tr><td><code>Name()</code></td><td>返回分配器实现的标识名称。</td></tr>
+<tr><td><code>Allocate(size)</code></td><td>分配至少 <code>size</code> 字节的内存块。</td></tr>
+<tr><td><code>Deallocate(p)</code></td><td>释放此前由该分配器分配的内存块。</td></tr>
+<tr><td><code>Reallocate(p, size)</code></td><td>调整该分配器已分配内存块的大小并保留原有前缀数据。</td></tr>
+<tr><td><code>New&lt;T&gt;(args...)</code></td><td>分配并构造 <code>T</code>；若 <code>T</code> 的构造函数抛出异常则自动回收内存并重新抛出。</td></tr>
+<tr><td><code>Delete&lt;T&gt;(p)</code></td><td>调用 <code>p-&gt;~T()</code> 并释放底层存储（对 <code>nullptr</code> 安全）。</td></tr>
 </tbody>
 </table>
 </div>
-<p>传给索引的 allocator 必须比该索引活得更久。VSAG 内置 allocator 可通过
-<a href="factory_engine.html#静态资源辅助方法"><code>Engine::CreateDefaultAllocator</code></a> 获取。</p>
+<ul>
+<li>传给索引或 <code>Dataset</code> 的外部 <code>Allocator</code> 生命周期必须覆盖所有引用它的对象；在并发构建、并发检索或 <code>ParallelDeserialize</code> 场景下必须保证线程安全。</li>
+<li>可通过 <a href="factory_engine.html#静态资源辅助方法"><code>Engine::CreateDefaultAllocator</code></a> 创建 VSAG 内置分配器。</li>
+<li><code>include/vsag/allocator.h</code> 同时提供 <code>template &lt;typename T&gt; class AllocatorWrapper</code>，用于将 <code>Allocator*</code> 适配为标准 STL 容器分配器（例如 <a href="types.html#工具函数"><code>RPTPartitionResult</code></a>）。</li>
+</ul>
 <h2 id="threadpool"><a class="header" href="#threadpool"><code>ThreadPool</code></a></h2>
-<p>声明于 <code>vsag/thread_pool.h</code>。一个抽象的任务执行器。提供你自己的实现，即可让 VSAG 共享你应用的线程，而
-不是自行创建。</p>
+<p>声明于 <code>include/vsag/thread_pool.h</code>。抽象并发任务执行器，可让 VSAG 复用宿主应用的线程池，而非自行启动独立工作线程。</p>
 <pre><code class="language-cpp">class ThreadPool {
 public:
+    virtual ~ThreadPool() = default;
     virtual void WaitUntilEmpty() = 0;
     virtual void SetQueueSizeLimit(std::uint64_t limit) = 0;
     virtual void SetPoolSize(std::uint64_t limit) = 0;
@@ -361,27 +587,26 @@ public:
 <tr><th>成员</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>WaitUntilEmpty()</code></td><td>阻塞直到所有已入队任务完成。</td></tr>
-<tr><td><code>SetQueueSizeLimit(limit)</code></td><td>限制待处理任务队列；超过上限后的行为由实现定义。</td></tr>
-<tr><td><code>SetPoolSize(limit)</code></td><td>限制工作线程数量。</td></tr>
-<tr><td><code>Enqueue(task)</code></td><td>提交一个任务；返回用于其完成状态的 <code>std::future&lt;void&gt;</code>。</td></tr>
+<tr><td><code>WaitUntilEmpty()</code></td><td>阻塞等待当前队列中所有已提交任务执行完毕。</td></tr>
+<tr><td><code>SetQueueSizeLimit(limit)</code></td><td>设置待执行任务队列的最大容量上限。</td></tr>
+<tr><td><code>SetPoolSize(limit)</code></td><td>设置工作线程数量上限。</td></tr>
+<tr><td><code>Enqueue(task)</code></td><td>提交异步任务并返回对应的 <code>std::future&lt;void&gt;</code>。</td></tr>
 </tbody>
 </table>
 </div>
-<p>现成的线程池可通过 <a href="factory_engine.html#静态资源辅助方法"><code>Engine::CreateThreadPool</code></a> 创建。</p>
+<p>可通过 <a href="factory_engine.html#静态资源辅助方法"><code>Engine::CreateThreadPool</code></a> 创建内置线程池。</p>
 <h2 id="resource"><a class="header" href="#resource"><code>Resource</code></a></h2>
-<p>声明于 <code>vsag/resource.h</code>。<code>Resource</code> 把一个 <a href="#allocator"><code>Allocator</code></a> 与一个
-<a href="#threadpool"><code>ThreadPool</code></a> 打包，使一个 <a href="factory_engine.html#engine"><code>Engine</code></a> —— 及其创建的每个索引 ——
-都能共享它们。</p>
+<p>声明于 <code>include/vsag/resource.h</code>。将 <a href="#allocator"><code>Allocator</code></a> 与 <a href="#threadpool"><code>ThreadPool</code></a> 组合在一起，使 <a href="factory_engine.html#engine"><code>Engine</code></a> 及其创建的所有索引共享同一套资源实例。</p>
 <pre><code class="language-cpp">class Resource {
 public:
     explicit Resource(Allocator* allocator, ThreadPool* thread_pool);
     explicit Resource(const std::shared_ptr&lt;Allocator&gt;&amp; allocator,
                       const std::shared_ptr&lt;ThreadPool&gt;&amp; thread_pool);
     explicit Resource();  // 默认 allocator，无线程池
+    virtual ~Resource() = default;
 
-    std::shared_ptr&lt;Allocator&gt; GetAllocator() const;
-    std::shared_ptr&lt;ThreadPool&gt; GetThreadPool() const;
+    virtual std::shared_ptr&lt;Allocator&gt; GetAllocator() const;
+    virtual std::shared_ptr&lt;ThreadPool&gt; GetThreadPool() const;
 };
 </code></pre>
 <div class="table-wrapper">
@@ -390,63 +615,106 @@ public:
 <tr><th>构造函数 / 方法</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>Resource(Allocator*, ThreadPool*)</code></td><td>使用你拥有的裸指针。allocator 为 null 表示“创建并拥有一个默认的”；线程池为 null 表示“无线程池”。</td></tr>
-<tr><td><code>Resource(shared_ptr, shared_ptr)</code></td><td>同上，采用共享所有权。</td></tr>
-<tr><td><code>Resource()</code></td><td>默认 allocator，无线程池。</td></tr>
-<tr><td><code>GetAllocator()</code></td><td>该资源的 allocator（若未提供则为默认的）。</td></tr>
-<tr><td><code>GetThreadPool()</code></td><td>该资源的线程池，若未提供则为 null。</td></tr>
+<tr><td><code>Resource(Allocator*, ThreadPool*)</code></td><td>绑定调用方持有的裸指针（<code>allocator</code> 为空时内部创建默认分配器；<code>thread_pool</code> 为空时不使用线程池）。</td></tr>
+<tr><td><code>Resource(shared_ptr, shared_ptr)</code></td><td>以 <code>std::shared_ptr</code> 共享持有分配器与线程池（空指针回退规则同上）。</td></tr>
+<tr><td><code>Resource()</code></td><td>创建并持有默认分配器，不绑定线程池。</td></tr>
+<tr><td><code>GetAllocator()</code></td><td>返回关联的分配器（<code>std::shared_ptr&lt;Allocator&gt;</code>）。</td></tr>
+<tr><td><code>GetThreadPool()</code></td><td>返回关联的线程池；未配置时返回空 <code>std::shared_ptr</code>。</td></tr>
 </tbody>
 </table>
 </div>
-<pre><code class="language-cpp">auto alloc = vsag::Engine::CreateDefaultAllocator();
-auto pool = vsag::Engine::CreateThreadPool(4).value();
-vsag::Resource resource(alloc, pool);
-vsag::Engine engine(&amp;resource);
-auto index = engine.CreateIndex("hgraph", params);
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+void
+shared_resource_example(const char* params) {
+    auto alloc = vsag::Engine::CreateDefaultAllocator();
+    auto pool = vsag::Engine::CreateThreadPool(4).value();
+    vsag::Resource resource(alloc, pool);
+    vsag::Engine engine(&amp;resource);
+    auto index = engine.CreateIndex("hgraph", params);
+    (void)index;
+    engine.Shutdown();
+}
 </code></pre>
+<h2 id="searchresource"><a class="header" href="#searchresource"><code>SearchResource</code></a></h2>
+<p>声明于 <code>include/vsag/search_resource.h</code>。<code>Resource</code> 的可选派生类，在不改变基础 <code>Resource</code> ABI 的前提下为 <a href="factory_engine.html#engine"><code>Engine</code></a> 注入跨索引共享的后台查询计算线程组与独立阻塞读 I/O 线程池：</p>
+<pre><code class="language-cpp">struct SearchResourceOptions {
+    std::optional&lt;uint32_t&gt; max_background_workers;  // 缺省：可见 CPU 数 - 1（上限 512）；0：无后台计算线程
+};
+
+struct SearchIOResourceOptions {
+    std::optional&lt;uint32_t&gt; workers;  // 缺省：min(32, max(4, 2 * 可见 CPU 数))；0：仅调用线程直读
+};
+
+enum class SearchHelperPolicy { ONCE, ELASTIC };
+
+struct SearchExecutionOptions {
+    SearchHelperPolicy helper_policy{SearchHelperPolicy::ONCE};
+    std::optional&lt;SearchIOResourceOptions&gt; io;
+};
+
+class SearchResource : public Resource {
+public:
+    explicit SearchResource(const Resource&amp; common_resources,
+                            const SearchResourceOptions&amp; options = {});
+    SearchResource(const Resource&amp; common_resources,
+                   const SearchResourceOptions&amp; options,
+                   const SearchExecutionOptions&amp; execution_options);
+    SearchResource(const Resource&amp; common_resources, const SearchResource&amp; shared_search);
+    ~SearchResource() override;
+};
+</code></pre>
+<ul>
+<li>在 <code>Engine</code> 借用 <code>&amp;search_resource</code> 期间必须保持该对象存活；由该 <code>Engine</code> 创建的索引会共享持有底层查询执行上下文。</li>
+<li>当不同索引分组需要各自独立的 <code>Allocator</code> 或构建线程池，但希望共用同一套查询执行线程池时，可使用 <code>SearchResource(common_resources, shared_search)</code> 共享构造函数。</li>
+</ul>
 <h2 id="options"><a class="header" href="#options"><code>Options</code></a></h2>
-<p>声明于 <code>vsag/options.h</code>。用于全局配置的进程级单例，通过 <code>Options::Instance()</code> 访问。线程安全。<code>Option</code>
-是 <code>Options</code> 的类型别名。</p>
-<pre><code class="language-cpp">vsag::Options::Instance().set_num_threads_building(8);
-vsag::Options::Instance().set_logger(&amp;my_logger);
+<p>声明于 <code>include/vsag/options.h</code>。线程安全的进程级全局配置单例，通过 <code>Options::Instance()</code> 访问（<code>Option</code> 为兼容保留的类型别名）。</p>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+void
+configure_global_options(vsag::Logger* my_logger) {
+    vsag::Options::Instance().set_num_threads_building(8);
+    vsag::Options::Instance().set_logger(my_logger);
+}
 </code></pre>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>配置项</th><th>访问器</th><th>默认值</th><th>含义</th></tr>
+<tr><th>配置项</th><th>访问接口</th><th>默认值</th><th>含义</th></tr>
 </thead>
 <tbody>
-<tr><td>构建线程</td><td><code>num_threads_building()</code> / <code>set_num_threads_building(n)</code></td><td><code>4</code></td><td>构建索引的线程数。</td></tr>
-<tr><td>块大小上限</td><td><code>block_size_limit()</code> / <code>set_block_size_limit(bytes)</code></td><td><code>128 MB</code></td><td>每个分配块的最大字节数（必须 &gt; 2 MB）。</td></tr>
-<tr><td>Direct-IO 对齐</td><td><code>direct_IO_object_align_bit()</code> / <code>set_direct_IO_object_align_bit(bits)</code></td><td><code>9</code></td><td>Direct-IO 对象对齐，以位为单位（&lt; 21）。</td></tr>
-<tr><td>Logger</td><td><code>logger()</code> / <code>set_logger(Logger*)</code></td><td><code>nullptr</code></td><td>当前 <a href="#logger"><code>Logger</code></a>；设置成功返回 <code>true</code>。</td></tr>
+<tr><td>构建线程数</td><td><code>num_threads_building()</code> / <code>set_num_threads_building(n)</code></td><td><code>4</code></td><td>单个索引构建默认使用的线程数。</td></tr>
+<tr><td>内存块大小上限</td><td><code>block_size_limit()</code> / <code>set_block_size_limit(bytes)</code></td><td><code>128 MB</code></td><td>单次内部分配块的最大字节数（必须 <code>&gt; 2 MB</code>）。</td></tr>
+<tr><td>Direct-IO 对齐位数</td><td><code>direct_IO_object_align_bit()</code> / <code>set_direct_IO_object_align_bit(bits)</code></td><td><code>9</code></td><td>Direct-IO 对象对齐指数位（<code>&lt; 21</code>，进程内最多设置一次）。</td></tr>
+<tr><td>日志实例</td><td><code>logger()</code> / <code>set_logger(Logger*)</code></td><td><code>nullptr</code></td><td>当前生效的进程级 <a href="#logger"><code>Logger</code></a>（设置成功返回 <code>true</code>）。</td></tr>
 </tbody>
 </table>
 </div>
 <h2 id="logger"><a class="header" href="#logger"><code>Logger</code></a></h2>
-<p>声明于 <code>vsag/logger.h</code>。一个抽象的日志汇。实现它并通过 <code>Options::set_logger</code> 注册，即可把 VSAG 的日志
-输出路由到你应用的日志系统。</p>
-<p>内置 logger 默认使用 <code>info</code>。在内置 logger 创建前设置 <code>VSAG_LOG_LEVEL</code>，可选择 <code>trace</code>、
-<code>debug</code>、<code>info</code>、<code>warn</code>/<code>warning</code>、<code>error</code>、<code>critical</code> 或 <code>off</code>。无效值会被忽略，并保留默认等级。
-显式调用 <code>SetLevel</code> 仍会覆盖从环境变量得到的等级。</p>
+<p>声明于 <code>include/vsag/logger.h</code>。抽象日志输出接口，通过 <code>Options::Instance().set_logger(&amp;logger)</code> 注册即可将 VSAG 日志转发至宿主应用的日志框架。</p>
+<p>内置 logger 默认级别为 <code>info</code>。在内置 logger 初始化前设置环境变量 <code>VSAG_LOG_LEVEL</code>，可指定 <code>trace</code>、<code>debug</code>、<code>info</code>、<code>warn</code> / <code>warning</code>、<code>error</code>、<code>critical</code> 或 <code>off</code>（非法取值会被忽略并保持默认级别；显式调用 <code>SetLevel</code> 会覆盖环境变量设置）。</p>
 <h3 id="启动-init-banner"><a class="header" href="#启动-init-banner">启动 init banner</a></h3>
-<p>VSAG 会在 <code>vsag::init()</code> 运行时输出启动初始化 banner。如需隐藏该 banner，
-请在进程启动前设置 <code>VSAG_SUPPRESS_INIT_BANNER</code>。这适用于测试、CI 任务，
-或需要更安静启动日志的应用。</p>
-<p>可识别的真值为 <code>1</code>、<code>on</code> 和 <code>true</code>；<code>on</code> 与 <code>true</code> 按 ASCII 大小写不敏感匹配，
-因此 <code>ON</code>、<code>On</code> 和 <code>TRUE</code> 也有效。其他值会保留 banner 输出。</p>
-<p>请务必在进程启动前设置该变量。VSAG 也会在静态初始化阶段运行
-<code>vsag::init()</code>，因此在进程内部稍后再设置该变量，无法隐藏首次 banner。</p>
-<p>banner 包含类似 <code>48C503G</code> 的 <code>instance spec</code> 值，将 cpuinfo 获取的核心数与物理内存总量合并展示。
-内存使用 <code>1024^3</code> 字节进行整 GiB 向下取整；如果平台查询失败，内存部分显示为 <code>?G</code>。包括
-<code>neon</code> 和 <code>sve</code> 在内的 SIMD 行，仍保持原有的 distribution/platform/using 能力语义。</p>
+<p><code>vsag::init()</code> 执行时（包含动态库静态初始化阶段）会输出一条包含硬件规格与 SIMD 能力的启动横幅。若服务、测试或 CI 任务需要静默启动日志，请在进程启动前设置环境变量 <code>VSAG_SUPPRESS_INIT_BANNER</code>：</p>
+<ul>
+<li>真值取值为 <code>1</code>、<code>on</code> 与 <code>true</code>（<code>on</code> 与 <code>true</code> 不区分 ASCII 大小写）。</li>
+<li>横幅中的 <code>instance spec</code> 字段按 <code>&lt;核心数&gt;C&lt;GiB&gt;G</code> 报告 CPU 核心数与向下取整的物理内存 GiB 数（查询失败时显示 <code>?G</code>），同时列出当前启用的 SIMD 指令集（<code>sse</code>、<code>avx2</code>、<code>avx512</code>、<code>neon</code>、<code>sve</code>）。</li>
+</ul>
 <pre><code class="language-bash">VSAG_SUPPRESS_INIT_BANNER=1 ./your_vsag_app
-VSAG_SUPPRESS_INIT_BANNER=true ./your_vsag_test
 </code></pre>
 <pre><code class="language-cpp">class Logger {
 public:
+    virtual ~Logger() = default;
+
     enum Level : int {
-        kTRACE = 0, kDEBUG = 1, kINFO = 2, kWARN = 3, kERR = 4, kCRITICAL = 5, kOFF = 6, kN_LEVELS
+        kTRACE = 0,
+        kDEBUG = 1,
+        kINFO = 2,
+        kWARN = 3,
+        kERR = 4,
+        kCRITICAL = 5,
+        kOFF = 6,
+        kN_LEVELS
     };
 
     virtual void SetLevel(Level log_level) = 0;
@@ -464,17 +732,17 @@ public:
 <tr><th>成员</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>SetLevel(level)</code></td><td>仅发出等级不低于 <code>level</code> 的消息。<code>kOFF</code> 关闭日志。</td></tr>
-<tr><td><code>Trace</code> / <code>Debug</code> / <code>Info</code> / <code>Warn</code> / <code>Error</code> / <code>Critical</code></td><td>以相应严重级别发出一条消息。</td></tr>
+<tr><td><code>SetLevel(log_level)</code></td><td>仅输出严重级别不低于 <code>log_level</code> 的日志；<code>kOFF</code> 关闭全部日志输出。</td></tr>
+<tr><td><code>Trace</code> / <code>Debug</code> / <code>Info</code> / <code>Warn</code> / <code>Error</code> / <code>Critical</code></td><td>按对应严重级别输出一条日志文本。</td></tr>
 </tbody>
 </table>
 </div>
 <p>见 <code>examples/cpp/202_custom_logger.cpp</code>。</p>
 <h2 id="参见"><a class="header" href="#参见">参见</a></h2>
 <ul>
-<li><a href="factory_engine.html">Factory 与 Engine</a> —— <code>Engine</code> 如何消费 <code>Resource</code>。</li>
-<li><a href="index_class.html">Index</a> —— 取回与搜索方法上的逐次调用 allocator。</li>
-<li><a href="search.html#资源与迭代器字段">搜索请求与过滤器</a> —— 逐次搜索 allocator 字段。</li>
+<li><a href="factory_engine.html">Factory 与 Engine</a> —— 将 <code>Resource</code> 或 <code>SearchResource</code> 绑定到 <code>Engine</code>。</li>
+<li><a href="index_class.html">Index</a> —— <code>OpenSearchSession</code>、<code>GetRawVectorByIds</code>、<code>Clone</code> 与 <code>Index::Load</code> 上的按调用分配器参数。</li>
+<li><a href="search.html#资源与迭代器字段">搜索请求与过滤器</a> —— <code>SearchRequest::search_allocator_</code>。</li>
 </ul>
 
                     </main>

@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,373 +524,310 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="ivf"><a class="header" href="#ivf">IVF</a></h1>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/indexes/ivf-overview.svg" alt="IVF: Voronoi partition over k-means centroids; only the scan_buckets_count buckets closest to the query are scanned, with an optional precise rerank"><span class="img-wrapper"><img src="../figures/indexes/ivf-overview.svg" alt="IVF: Voronoi partition over k-means centroids; only the scan_buckets_count buckets closest to the query are scanned, with an optional precise rerank"></span></label></p>
-<p>IVF (Inverted File) is VSAG’s <strong>partition-based</strong> index. It clusters the corpus into
-buckets at build time, and at query time only scans the buckets whose centroids are
-closest to the query. This turns an O(N) linear scan into O(N · <code>scan_buckets_count</code>
-/ <code>buckets_count</code>) with tunable recall/latency.</p>
-<p>IVF trades a little recall (compared to graph indexes) for lower memory overhead,
-higher throughput on batch workloads, and simpler sharding — which makes it a good
-default when the corpus is large (hundreds of millions or more), when memory is
-tight, or when queries are naturally parallelizable.</p>
+                        <!-- vsag-doc
+tier: 1
+category: index
+status: recommended
+languages: cpp, python
+-->
+<h1 id="ivf"><a class="header" href="#ivf">IVF</a></h1>
+<p>IVF (Inverted File) is VSAG’s centroid-partitioned index for large-scale dense vector search. It groups vectors into inverted-list buckets during training and probes only the <code>scan_buckets_count</code> nearest buckets at query time, trading a small recall margin against graph indexes for lower memory overhead and high batch throughput.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Capability</th><th>Value</th></tr>
+</thead>
+<tbody>
+<tr><td>Factory name</td><td><code>"ivf"</code></td></tr>
+<tr><td>Tier / Status</td><td>Tier 1 — Recommended default (partitioned dense search)</td></tr>
+<tr><td>Supported <code>dtype</code></td><td><code>float32</code>, <code>float16</code>, <code>bfloat16</code> (<code>kmedoids</code> training requires <code>float32</code>; <code>int8</code> unsupported)</td></tr>
+<tr><td>Supported <code>metric_type</code></td><td><code>l2</code>, <code>ip</code>, <code>cosine</code></td></tr>
+<tr><td>Base quantizers</td><td><code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8</code>, <code>sq4</code>, <code>sq8_uniform</code>, <code>sq4_uniform</code>, <code>pq</code>, <code>pqfs</code>, <code>rabitq</code>, <code>saq</code></td></tr>
+<tr><td>Operations</td><td><code>Build</code>, <code>Train</code>, <code>Add</code> (except <code>pqfs</code>), <code>UpdateId</code>, <code>UpdateAttribute</code>, <code>Remove</code> (<code>MARK_REMOVE</code>), <code>Merge</code>, <code>KnnSearch</code>, <code>RangeSearch</code>, <code>CalcDistanceById</code>, <code>Clone</code>, <code>ExportModel</code></td></tr>
+<tr><td>Persistence</td><td><code>SerializeStreaming</code> / <code>Index::Load</code> and <code>Serialize</code> / <code>Deserialize</code></td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="when-to-choose"><a class="header" href="#when-to-choose">When to choose</a></h2>
 <ul>
-<li>Source: <code>src/algorithm/ivf.{h,cpp}</code>, <code>src/algorithm/ivf_parameter.{h,cpp}</code></li>
-<li>Example: <a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/106_index_ivf.cpp"><code>examples/cpp/106_index_ivf.cpp</code></a></li>
+<li><strong>Choose IVF</strong> for hundred-million-plus dense collections, tight-RAM deployments that avoid per-node graph edge overhead, shard-aligned layouts, or batch workloads maximizing queries per second.</li>
+<li><strong>Choose <a href="hgraph.html">HGraph</a></strong> when low single-query latency, top recall at small probe budgets, <code>int8</code> inputs, or physical vector deletion (<code>FORCE_REMOVE</code>) are primary requirements.</li>
+<li><strong>Choose <a href="pyramid.html">Pyramid</a></strong> when queries scope strictly to hierarchical <code>/</code> path prefixes (<code>Dataset::Paths</code>).</li>
+<li><strong>Choose <a href="brute_force.html">BruteForce</a></strong> for exact <code>100%</code> recall ground-truth generation or tiny tables where clustering overhead is unnecessary.</li>
 </ul>
-<h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
-<ol>
-<li><strong>Clustering.</strong> A sample of the dataset is clustered with k-means (or sampled
-randomly, <code>ivf_train_type: "random"</code>) to produce <code>buckets_count</code> centroids.</li>
-<li><strong>Assignment.</strong> Every vector is written to the inverted list of its nearest
-centroid, stored in the configured coarse quantization (<code>base_quantization_type</code>).
-Optionally, a second high-precision copy is kept (<code>use_reorder: true</code>) for
-post-filter reordering.</li>
-<li><strong>Search.</strong> For each query, the <code>scan_buckets_count</code> nearest centroids are
-computed first, then the vectors in those buckets are scored. When reordering is
-enabled, <code>factor</code> controls how many extra candidates are fetched from the coarse
-stage before being re-scored with the precise quantizer.</li>
-</ol>
-<p>A second partition strategy, <strong>GNO-IMI</strong> (<code>partition_strategy_type: "gno_imi"</code>),
-splits the space into two orthogonal sets of centroids
-(<code>first_order_buckets_count</code> × <code>second_order_buckets_count</code>) for even finer
-partitioning on very large corpora.</p>
 <h2 id="quick-start"><a class="header" href="#quick-start">Quick start</a></h2>
+<p>The snippets below train <code>64</code> buckets with <code>sq8</code> coarse storage and <code>fp16</code> precise reranking (<code>use_reorder: true</code>), then probe <code>8</code> buckets at search time. A common production starting range for <code>buckets_count</code> on <code>N</code> vectors is <code>sqrt(N)</code> to <code>4 * sqrt(N)</code>.</p>
+<h3 id="c"><a class="header" href="#c">C++</a></h3>
 <pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
-std::string params = R"({
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+int main() {
+    constexpr int64_t dim = 128;
+    constexpr int64_t num_vectors = 2000;
+    std::vector&lt;int64_t&gt; ids(num_vectors);
+    std::vector&lt;float&gt; vectors(num_vectors * dim, 0.2F);
+    for (int64_t i = 0; i &lt; num_vectors; ++i) {
+        ids[i] = i;
+        vectors[i * dim] = static_cast&lt;float&gt;(i % 64) * 0.05F;
+    }
+
+    const std::string build_params = R"({
+        "dtype": "float32",
+        "metric_type": "l2",
+        "dim": 128,
+        "index_param": {
+            "partition_strategy_type": "ivf",
+            "ivf_train_type": "kmeans",
+            "buckets_count": 64,
+            "base_quantization_type": "sq8",
+            "use_reorder": true,
+            "precise_quantization_type": "fp16"
+        }
+    })";
+    auto index_res = vsag::Factory::CreateIndex("ivf", build_params);
+    if (!index_res.has_value()) {
+        std::cerr &lt;&lt; index_res.error().message &lt;&lt; "\n";
+        return 1;
+    }
+    auto index = index_res.value();
+
+    auto base = vsag::Dataset::Make();
+    base-&gt;NumElements(num_vectors)-&gt;Dim(dim)-&gt;Ids(ids.data())
+        -&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    if (auto built = index-&gt;Build(base); !built.has_value()) {
+        std::cerr &lt;&lt; built.error().message &lt;&lt; "\n";
+        return 1;
+    }
+
+    auto query = vsag::Dataset::Make();
+    query-&gt;NumElements(1)-&gt;Dim(dim)-&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    auto result = index-&gt;KnnSearch(
+        query, /*topk=*/10, R"({"ivf": {"scan_buckets_count": 8, "factor": 2.0}})").value();
+    std::cout &lt;&lt; "top-1 id=" &lt;&lt; result-&gt;GetIds()[0]
+              &lt;&lt; " dist=" &lt;&lt; result-&gt;GetDistances()[0] &lt;&lt; "\n";
+    return 0;
+}
+</code></pre>
+<h3 id="python-pyvsag"><a class="header" href="#python-pyvsag">Python (<code>pyvsag</code>)</a></h3>
+<pre><code class="language-python">import json
+import numpy as np
+import pyvsag
+
+dim = 128
+num_elements = 2000
+rng = np.random.default_rng(42)
+vectors = rng.random((num_elements, dim), dtype=np.float32)
+ids = np.arange(num_elements, dtype=np.int64)
+
+build_params = json.dumps({
     "dtype": "float32",
     "metric_type": "l2",
-    "dim": 128,
+    "dim": dim,
     "index_param": {
-        "buckets_count": 256,
-        "base_quantization_type": "sq8",
         "partition_strategy_type": "ivf",
-        "ivf_train_type": "kmeans"
-    }
-})";
-auto index = vsag::Factory::CreateIndex("ivf", params).value();
+        "ivf_train_type": "kmeans",
+        "buckets_count": 64,
+        "base_quantization_type": "sq8",
+        "use_reorder": True,
+        "precise_quantization_type": "fp16",
+    },
+})
 
-// Build.
-auto base = vsag::Dataset::Make();
-base-&gt;NumElements(n)-&gt;Dim(128)-&gt;Ids(ids)-&gt;Float32Vectors(data)-&gt;Owner(false);
-index-&gt;Build(base);
+index = pyvsag.Index("ivf", build_params)
+index.build(vectors=vectors, ids=ids, num_elements=num_elements, dim=dim)
 
-// Search.
-auto query = vsag::Dataset::Make();
-query-&gt;NumElements(1)-&gt;Dim(128)-&gt;Float32Vectors(q)-&gt;Owner(false);
-auto result = index-&gt;KnnSearch(
-    query, /*topk=*/10,
-    R"({"ivf": {"scan_buckets_count": 16}})").value();
+hit_ids, hit_dists = index.knn_search(
+    vector=vectors[0],
+    k=10,
+    parameters=json.dumps({"ivf": {"scan_buckets_count": 8, "factor": 2.0}}),
+)
+print(hit_ids, hit_dists)
 </code></pre>
-<h2 id="input-data-type"><a class="header" href="#input-data-type">Input data type</a></h2>
-<p>The public <code>Build</code>, <code>Add</code>, and search paths currently accept FP32 vectors supplied with <code>Dataset::Float32Vectors</code>; set <code>dtype</code> to <code>"float32"</code>. <code>base_quantization_type</code> selects internal encoding and storage and does not enable FP16/BF16 input. <code>dtype: "int8"</code> is not supported when creating an IVF index.</p>
+<h3 id="runnable-examples"><a class="header" href="#runnable-examples">Runnable examples</a></h3>
+<ul>
+<li>Single-level IVF build and search: <code>examples/cpp/106_index_ivf.cpp</code> and <code>examples/python/106_index_ivf.py</code>.</li>
+<li>Two-level GNO-IMI partitioning: <code>examples/cpp/108_index_gno_imi.cpp</code>.</li>
+<li>Intra-bucket proximity graphs (<code>graph_build_threshold &gt; 0</code>): <code>examples/cpp/113_index_ivf_graph_bucket.cpp</code>.</li>
+<li>Bucket-aligned precise codes and disk read cache: <code>examples/cpp/329_feature_ivf_precise_bucket.cpp</code> and <code>examples/cpp/407_feature_ivf_read_cache.cpp</code>.</li>
+</ul>
 <h2 id="build-parameters"><a class="header" href="#build-parameters">Build parameters</a></h2>
-<p>Build-time parameters live under <code>index_param</code>. See
-<a href="../resources/index_parameters.html">Index Parameters</a> for the exhaustive list.</p>
+<p>Place IVF build options inside <code>index_param</code>. Top-level common fields (<code>dtype</code>, <code>metric_type</code>, <code>dim</code>) are documented in <a href="../guide/quickstart.html">5-Minute Quickstart</a> and <a href="../resources/index_parameters.html">Index Parameters</a>. In C++, <code>float16</code> and <code>bfloat16</code> inputs pass packed <code>uint16_t</code> buffers via <code>Dataset::Float16Vectors(...)</code>.</p>
+<h3 id="partitioning-training-and-gpu-build"><a class="header" href="#partitioning-training-and-gpu-build">Partitioning, training, and GPU build</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>partition_strategy_type</code></td><td>string</td><td><code>"ivf"</code></td><td><code>ivf</code> (single-level) or <code>gno_imi</code> (two-level orthogonal)</td></tr>
-<tr><td><code>buckets_count</code></td><td>int</td><td><code>10</code></td><td>Number of inverted lists (effective for <code>ivf</code>)</td></tr>
-<tr><td><code>first_order_buckets_count</code></td><td>int</td><td><code>10</code></td><td>First-level count (effective for <code>gno_imi</code>)</td></tr>
-<tr><td><code>second_order_buckets_count</code></td><td>int</td><td><code>10</code></td><td>Second-level count (effective for <code>gno_imi</code>)</td></tr>
-<tr><td><code>ivf_train_type</code></td><td>string</td><td><code>"kmeans"</code></td><td>Centroid training: <code>kmeans</code>, <code>e_means</code> (mini-batch EMA clustering, <a href="https://arxiv.org/abs/2611.09501">arXiv:2611.09501</a>; <code>partition_strategy_type: "ivf"</code> only), <code>kmedoids</code> (real document centers, FP32 and <code>partition_strategy_type: "ivf"</code> only), or <code>random</code></td></tr>
-<tr><td><code>e_means_epochs</code></td><td>int</td><td><code>3</code></td><td>Passes over the training sample (effective with <code>ivf_train_type: "e_means"</code>).</td></tr>
-<tr><td><code>kmeans_iter_count</code></td><td>int</td><td><code>25</code> (<code>ivf</code>), <code>30</code> (<code>gno_imi</code>)</td><td>KMeans training iterations for centroid training (effective with <code>ivf_train_type: "kmeans"</code>). Higher → better bucket quality, longer build.</td></tr>
-<tr><td><code>enable_gpu_build</code></td><td>bool</td><td><code>false</code></td><td>Use the CUDA backend while building (effective for <code>ivf</code>); see <a href="#gpu-accelerated-build">GPU-accelerated build</a></td></tr>
-<tr><td><code>gpu_device_id</code></td><td>int</td><td><code>0</code></td><td>CUDA device ordinal (effective for <code>ivf</code>); an ordinal the machine does not have keeps the build on the CPU</td></tr>
-<tr><td><code>gpu_memory_budget</code></td><td>int</td><td><code>0</code></td><td>Ceiling in bytes on the device working set (effective for <code>ivf</code>); <code>0</code> derives it from what the device has free</td></tr>
-<tr><td><code>gpu_min_work_threshold</code></td><td>int</td><td><code>0</code></td><td>Smallest <code>count * buckets_count * dim</code> worth offloading (effective for <code>ivf</code>); <code>0</code> uses the calibrated default</td></tr>
-<tr><td><code>base_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td><code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8</code>, <code>sq4</code>, <code>sq8_uniform</code>, <code>sq4_uniform</code>, <code>pq</code>, <code>pqfs</code>, <code>rabitq</code>, <code>saq</code> — see the <a href="../quantization/">Quantization chapter</a> for per-quantizer details</td></tr>
-<tr><td><code>base_pq_dim</code></td><td>int</td><td><code>1</code></td><td>PQ subspace dimension. Effective only when <code>base_quantization_type</code> is <code>pq</code> or <code>pqfs</code>. Must divide <code>dim</code>.</td></tr>
-<tr><td><code>rabitq_pca_dim</code></td><td>int</td><td><code>0</code></td><td>Optional PCA preprocessing dimension for <code>base_quantization_type: "rabitq"</code></td></tr>
-<tr><td><code>rabitq_bits_per_dim_query</code></td><td>int</td><td><code>32</code></td><td>Query bits for <code>rabitq</code>; allowed values are <code>4</code> or <code>32</code></td></tr>
-<tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td><code>1</code></td><td>Stored-code bits for <code>rabitq</code>; allowed range is <code>[1, 8]</code></td></tr>
-<tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>unset</td><td>Enables RaBitQ split storage and sets the supplement (<code>y</code>) bits; <code>rabitq_bits_per_dim_base</code> is the filter (<code>x</code>) bits and <code>x + y &lt;= 8</code></td></tr>
-<tr><td><code>rabitq_version</code></td><td>string</td><td><code>"standard"</code></td><td><code>rabitq</code> layout: <code>"standard"</code>, <code>"split"</code>, or <code>"split_1bit_7bit"</code>. <code>"split"</code> and <code>"split_1bit_7bit"</code> are aliases. The value selects RaBitQ encoding version: <code>"standard"</code> for single-codec RaBitQ, <code>"split"</code> for split filter-plus-supplement.</td></tr>
-<tr><td><code>rabitq_error_rate</code></td><td>float</td><td><code>1.9</code></td><td>Positive error-budget parameter for <code>rabitq</code> encoding</td></tr>
-<tr><td><code>rabitq_use_fht</code></td><td>bool</td><td><code>false</code></td><td>Enable FHT rotation before <code>rabitq</code> binarization</td></tr>
-<tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td>Use CAQ fast construction for multi-bit <code>rabitq</code>; set to <code>false</code> for exact encoding</td></tr>
-<tr><td><code>fast_encode_rabitq_rounds</code></td><td>int</td><td><code>6</code></td><td>CAQ adjustment rounds; allowed range is <code>[1, 32]</code></td></tr>
-<tr><td><code>use_residual</code></td><td>bool</td><td><code>false</code></td><td>Encode vectors relative to their IVF bucket centroid (<code>x-c</code>). Standard RaBitQ with residuals requires the original dimension; omit <code>rabitq_pca_dim</code> or disable dimensionality reduction.</td></tr>
-<tr><td><code>saq_avg_bits</code></td><td>float</td><td><code>4.0</code></td><td>SAQ average record bits per dimension, in <code>[1, 8]</code></td></tr>
-<tr><td><code>saq_segment_count</code></td><td>int</td><td><code>0</code></td><td>SAQ segment count; <code>0</code> selects boundaries dynamically</td></tr>
-<tr><td><code>saq_random_rotation</code></td><td>bool</td><td><code>true</code></td><td>Apply an independent orthogonal rotation inside each SAQ segment</td></tr>
-<tr><td><code>base_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>File path when the base IO type is disk-backed</td></tr>
-<tr><td><code>base_cache_total_size</code></td><td>int</td><td><code>268435456</code></td><td>Read-cache size in bytes for the base IO backend</td></tr>
-<tr><td><code>precise_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>File path when the precise IO type is disk-backed</td></tr>
-<tr><td><code>precise_cache_total_size</code></td><td>int</td><td><code>268435456</code></td><td>Read-cache size in bytes for the precise IO backend</td></tr>
-<tr><td><code>use_route_graph</code></td><td>bool</td><td><code>true</code></td><td>Enable route graph for <code>ivf</code> centroid scan; ignored for <code>gno_imi</code></td></tr>
-<tr><td><code>buckets_per_data</code></td><td>int</td><td><code>1</code></td><td>Number of buckets each vector is assigned to. Must be <code>1</code> when <code>precise_codes_layout</code> is <code>bucket</code> or when RaBitQ split storage is used.</td></tr>
-<tr><td><code>use_attribute_filter</code></td><td>bool</td><td><code>false</code></td><td>Enable attribute-based filtering (see <a href="../advanced/filtered_search.html">Filtering and Hybrid Search</a>)</td></tr>
-<tr><td><code>thread_count</code></td><td>int</td><td><code>1</code></td><td>Sets the internal thread pool size for build operations</td></tr>
-<tr><td><code>train_sample_count</code></td><td>int</td><td><code>max(65536, 64*buckets_count)</code></td><td>Vectors sampled for training. Must be ≥ 512.</td></tr>
-<tr><td><code>graph_build_threshold</code></td><td>int</td><td><code>0</code></td><td>Number of vectors per bucket above which an internal bucket graph is built (degree fixed at 64). RaBitQ split storage requires this to be <code>0</code>.</td></tr>
-<tr><td><code>base_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>Enable the read cache on the base IO backend</td></tr>
-<tr><td><code>precise_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>Enable the read cache on the precise IO backend</td></tr>
-<tr><td><code>use_reorder</code></td><td>bool</td><td><code>false</code></td><td>Keep a high-precision copy and re-rank after the coarse scan</td></tr>
-<tr><td><code>precise_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Quantizer used for reordering (with <code>use_reorder: true</code>)</td></tr>
-<tr><td><code>precise_codes_layout</code></td><td>string</td><td><code>"flat"</code></td><td>Storage layout for precise codes: <code>"flat"</code> keeps the legacy one-code-per-vector layout; <code>"bucket"</code> stores the precise code in the same bucket and offset as its basic posting</td></tr>
-<tr><td><code>base_io_type</code></td><td>string</td><td><code>"memory_io"</code></td><td>Storage backend for coarse codes; supports <code>uring_io</code> when built with liburing</td></tr>
-<tr><td><code>base_supplement_io_type</code></td><td>string</td><td>unset</td><td>Optional IO backend for RaBitQ split supplement codes</td></tr>
-<tr><td><code>base_supplement_file_path</code></td><td>string</td><td>derived</td><td>Optional file path for disk-backed RaBitQ supplement codes</td></tr>
-<tr><td><code>precise_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>Storage backend for precise codes (<code>memory_io</code>, <code>block_memory_io</code>, <code>mmap_io</code>, <code>buffer_io</code>, <code>async_io</code>, <code>uring_io</code>, <code>reader_io</code>)</td></tr>
+<tr><td><code>partition_strategy_type</code></td><td>string</td><td><code>"ivf"</code></td><td>Partitioning scheme: <code>"ivf"</code> (single-level centroids) or <code>"gno_imi"</code> (two-level orthogonal product centroids).</td></tr>
+<tr><td><code>buckets_count</code></td><td>int</td><td><code>10</code></td><td>Inverted-list bucket count when <code>partition_strategy_type: "ivf"</code>.</td></tr>
+<tr><td><code>first_order_buckets_count</code></td><td>int</td><td><code>10</code></td><td>First-level centroid count when <code>partition_strategy_type: "gno_imi"</code>.</td></tr>
+<tr><td><code>second_order_buckets_count</code></td><td>int</td><td><code>10</code></td><td>Second-level residual centroid count when <code>partition_strategy_type: "gno_imi"</code>.</td></tr>
+<tr><td><code>buckets_per_data</code></td><td>int</td><td><code>1</code></td><td>Number of nearest buckets each vector joins (<code>1</code> required for <code>"bucket"</code> precise layout or RaBitQ split).</td></tr>
+<tr><td><code>ivf_train_type</code></td><td>string</td><td><code>"kmeans"</code></td><td>Centroid trainer: <code>"kmeans"</code>, <code>"e_means"</code> (<code>"ivf"</code> only), <code>"kmedoids"</code> (<code>"ivf"</code> + <code>float32</code> only), or <code>"random"</code>.</td></tr>
+<tr><td><code>kmeans_iter_count</code></td><td>int</td><td><code>25</code> (<code>ivf</code>), <code>30</code> (<code>gno_imi</code>)</td><td>Positive iteration count for <code>"kmeans"</code> centroid clustering.</td></tr>
+<tr><td><code>e_means_epochs</code></td><td>int</td><td><code>3</code></td><td>Positive passes over the training sample when <code>ivf_train_type: "e_means"</code>.</td></tr>
+<tr><td><code>train_sample_count</code></td><td>int</td><td><code>max(65536, 64 * buckets_count)</code></td><td>Vectors sampled for centroid and quantizer training (<code>&gt;= 512</code> when set explicitly).</td></tr>
+<tr><td><code>use_route_graph</code></td><td>bool</td><td><code>true</code></td><td>Build an HGraph over <code>"ivf"</code> centroids to accelerate large-bucket-count routing; ignored by <code>"gno_imi"</code>.</td></tr>
+<tr><td><code>graph_build_threshold</code></td><td>int</td><td><code>0</code></td><td>Build an in-bucket graph (degree <code>64</code>) for buckets exceeding this size (<code>0</code> disables; unsupported with RaBitQ split).</td></tr>
+<tr><td><code>thread_count</code></td><td>int</td><td><code>1</code></td><td>Worker thread pool size created internally for IVF build operations.</td></tr>
+<tr><td><code>use_residual</code></td><td>bool</td><td><code>false</code></td><td>Encode vectors relative to their assigned centroid (<code>x - c</code>); standard RaBitQ residual encoding requires <code>rabitq_pca_dim: 0</code>.</td></tr>
+<tr><td><code>use_attribute_filter</code></td><td>bool</td><td><code>false</code></td><td>Build per-bucket attribute inverted lists for filter pushdown; see <a href="../advanced/filtered_search.html">Filtering and Hybrid Search</a>.</td></tr>
+<tr><td><code>enable_gpu_build</code></td><td>bool</td><td><code>false</code></td><td>Offload <code>"ivf"</code> centroid clustering and assignment to CUDA when built with <code>ENABLE_CUDA=ON</code>.</td></tr>
+<tr><td><code>gpu_device_id</code></td><td>int</td><td><code>0</code></td><td>CUDA device ordinal (<code>"ivf"</code> only); falls back silently to CPU if unavailable.</td></tr>
+<tr><td><code>gpu_memory_budget</code></td><td>uint64</td><td><code>0</code></td><td>Maximum device working-set bytes during GPU build (<code>0</code> derives budget from free device memory).</td></tr>
+<tr><td><code>gpu_min_work_threshold</code></td><td>uint64</td><td><code>0</code></td><td>Minimum <code>count * buckets_count * dim</code> required before offloading to GPU (<code>0</code> uses calibrated default).</td></tr>
 </tbody>
 </table>
 </div>
-<p>With <code>ivf_train_type: "kmedoids"</code>, single-query KNN requests with <code>distance_batch_func_</code> score every medoid document ID in batches of up to <code>distance_batch_size_</code>, select the <code>scan_buckets_count</code> lowest-scoring buckets (ties by bucket ID), and use the same callback on candidates in those buckets. Explicit <code>bucket_ids_</code> bypasses callback routing. Without a callback, routing still uses vector distances; other training modes continue to use vector routing even with a callback. Query filters do not apply to medoids during routing. Keep all medoid IDs scoreable, including when using a separately trained or exported model. Removing or renaming medoid IDs is rejected.</p>
-<p><code>precise_codes_layout: "bucket"</code> requires <code>use_reorder: true</code>. It supports
-<code>memory_io</code>, <code>block_memory_io</code>, <code>buffer_io</code>, <code>async_io</code>, and <code>uring_io</code>
-(when io_uring is available).
-<code>mmap_io</code> and <code>pqfs</code> precise quantization are not supported. The bucket layout currently requires
-<code>buckets_per_data: 1</code>; configurations that assign one vector to multiple buckets are rejected.</p>
-<p>For both <code>flat</code> and <code>bucket</code> layouts, serialized precise codes can be loaded read-only from an
-external <code>Reader</code>. Pass <code>precise_io_type: "reader_io"</code> and <code>precise_reader</code> to <code>Index::Load</code>.
-The reader must expose exactly the <code>high_precision_codes</code> block payload for <code>flat</code>, or the
-<code>ivf_precise_bucket</code> block payload for <code>bucket</code>. <code>reader_io</code> uses the normal read cache when
-<code>precise_enable_read_cache</code> is enabled.</p>
-<pre><code class="language-cpp">vsag::LoadParameters load_parameters;
-load_parameters.Set("precise_io_type", "reader_io")
-    .Set("precise_enable_read_cache", true)
-    .Set("precise_cache_total_size", 256ULL * 1024 * 1024)
-    .SetReader("precise_reader", precise_codes_reader);
-auto loaded = vsag::Index::Load(stream, load_parameters).value();
-</code></pre>
-<p><code>reader_io</code> is a load-and-query placement policy. Build the index with a writable precise IO,
-serialize it, and then use the external reader when loading it for search.</p>
-<p>A rule of thumb for <code>buckets_count</code> is <code>sqrt(N)</code> to <code>4 * sqrt(N)</code> where <code>N</code> is the
-corpus size.</p>
-<h3 id="gpu-accelerated-build"><a class="header" href="#gpu-accelerated-build">GPU-accelerated build</a></h3>
-<p>Building an IVF index is dominated by two things: clustering the training sample
-into centroids, and then assigning every base vector to its bucket. Clustering
-grows with <code>buckets_count</code>, because the sample does too (<code>train_sample_count</code>
-defaults to <code>max(65536, 64 * buckets_count)</code>), and with
-<code>ivf_train_type: "kmeans"</code> the seeding pass alone is
-<code>O(buckets_count * train_sample_count * dim)</code> and runs single-threaded.</p>
-<p>When VSAG is built with <code>ENABLE_CUDA=ON</code>, both move to a CUDA device. Set
-<code>enable_gpu_build</code> to turn it on:</p>
-<pre><code class="language-json">{
-    "buckets_count": 4096,
-    "base_quantization_type": "fp32",
-    "partition_strategy_type": "ivf",
-    "ivf_train_type": "kmeans",
-    "enable_gpu_build": true,
-    "gpu_device_id": 0
-}
-</code></pre>
-<p>Four passes run on the device: k-means++ seeding, nearest-centroid assignment
-and centroid accumulation inside clustering, and the bucket assignment of the
-base vectors afterwards. <code>ivf_train_type: "random"</code> does not cluster, so only
-the last one applies to it.</p>
-<p>The four settings reach the <code>ivf</code> partition strategy only. With
-<code>partition_strategy_type: "gno_imi"</code> they are accepted and ignored, as the other
-strategy-specific parameters in the table are, and that build stays on the host.</p>
-<p><strong>Scope.</strong> Only the build changes. Search is untouched: queries still route through the
-graph, which is the right shape for one query at a time. The four settings are
-recorded in the index footer as every other build parameter is, so two otherwise
-identical builds are not byte-identical, but the compatibility check on load
-ignores them: an index built with the backend on loads into a reader configured
-any other way, including one on a machine with no GPU, and then behaves as that
-reader is configured. The centroids can differ slightly from a host build’s: the
-random choices come from the caller’s generator either way, but the device sums
-each cluster with atomics in no fixed order.</p>
-<p><strong>Fallback.</strong> A pass that declines is taken by the host, silently, and returns
-what a build with the backend off would have returned. This happens when VSAG
-was built without CUDA, no device is present, <code>gpu_device_id</code> names an ordinal
-the machine does not have, the problem is below <code>gpu_min_work_threshold</code>, the
-budget cannot hold what a pass needs, or any CUDA call fails. A build never
-fails because of the backend.</p>
-<p>Two cases stay on the host by design. Inner-product metrics order buckets by the
-dot product alone, which is not what the device pass minimises, so they keep the
-graph routing. A build that asked for a reproducible reduction keeps centroid
-accumulation on the host as well, since the device sums with atomics whose
-order is not fixed.</p>
-<p><strong>Memory.</strong> Vectors are streamed in chunks, so the corpus does not have to fit
-in device memory; only the centroids and one chunk do. The working set is
-bounded by <code>gpu_memory_budget</code>, by default derived from what the device reports
-free, so the same build behaves on a small card and makes use of a large one.
-Seeding differs only in shape: it sweeps the whole training sample once per
-centroid, so the sample has to be resident rather than chunked, and a sample the
-budget cannot hold sends seeding back to the host while the other passes stay on
-it. When no budget is named the chunked passes take a default ceiling, since a
-chunk larger than what saturates the device only costs more; seeding takes what
-the device has free, because a ceiling there would only push large samples to
-the host.</p>
-<p>Measured on SIFT1M (1M base vectors, 128 dimensions), against a 48-thread host
-build as the baseline:</p>
+<h3 id="storage-quantization-and-io"><a class="header" href="#storage-quantization-and-io">Storage, quantization, and IO</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th><code>buckets_count</code></th><th>CPU build</th><th>GPU build</th><th>Speedup</th><th>Recall@10 change</th></tr>
+<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td>1000</td><td>59.45 s</td><td>6.30 s</td><td>9.43x</td><td>+0.058 pt</td></tr>
-<tr><td>4096</td><td>167.66 s</td><td>8.02 s</td><td>20.90x</td><td>+0.075 pt</td></tr>
-<tr><td>16384</td><td>729.04 s</td><td>27.21 s</td><td>26.79x</td><td>+0.079 pt</td></tr>
+<tr><td><code>base_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Coarse bucket quantizer: <code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8</code>, <code>sq4</code>, <code>sq8_uniform</code>, <code>sq4_uniform</code>, <code>pq</code>, <code>pqfs</code>, <code>rabitq</code>, <code>saq</code>; see <a href="../quantization/">Quantization</a>.</td></tr>
+<tr><td><code>use_reorder</code></td><td>bool</td><td><code>false</code></td><td>Maintain a higher-precision store to rescore top coarse candidates.</td></tr>
+<tr><td><code>precise_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Quantizer used for reranking when <code>use_reorder: true</code> (<code>pqfs</code> unsupported).</td></tr>
+<tr><td><code>precise_codes_layout</code></td><td>string</td><td><code>"flat"</code></td><td>Precise store layout: <code>"flat"</code> (one record per vector) or <code>"bucket"</code> (co-located by bucket and offset; requires <code>buckets_per_data: 1</code>).</td></tr>
+<tr><td><code>base_io_type</code></td><td>string</td><td><code>"memory_io"</code></td><td>Coarse bucket IO backend: <code>memory_io</code>, <code>block_memory_io</code>, <code>mmap_io</code>, <code>buffer_io</code>, <code>async_io</code>, or <code>uring_io</code> (<code>reader_io</code> unsupported).</td></tr>
+<tr><td><code>base_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>Backing file path when <code>base_io_type</code> uses disk storage; see <a href="../scenarios/disk_search.html">Disk-Backed Search</a>.</td></tr>
+<tr><td><code>base_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>Enable the in-memory block read cache on disk-backed <code>base_io_type</code>.</td></tr>
+<tr><td><code>base_cache_total_size</code></td><td>uint64</td><td><code>268435456</code></td><td>Byte budget (default 256 MiB) for the base IO read cache.</td></tr>
+<tr><td><code>precise_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>Precise store IO backend: <code>memory_io</code>, <code>block_memory_io</code>, <code>mmap_io</code> (<code>"flat"</code> only), <code>buffer_io</code>, <code>async_io</code>, <code>uring_io</code>, or <code>reader_io</code>.</td></tr>
+<tr><td><code>precise_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>Backing file path when <code>precise_io_type</code> uses disk storage.</td></tr>
+<tr><td><code>precise_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>Enable the in-memory block read cache on <code>precise_io_type</code>.</td></tr>
+<tr><td><code>precise_cache_total_size</code></td><td>uint64</td><td><code>268435456</code></td><td>Byte budget (default 256 MiB) for the precise IO read cache.</td></tr>
+<tr><td><code>base_supplement_io_type</code></td><td>string</td><td>unset</td><td>IO backend for RaBitQ <code>x+y</code> split supplement codes; defaults to <code>base_io_type</code>.</td></tr>
+<tr><td><code>base_supplement_file_path</code></td><td>string</td><td>derived</td><td>File path for disk-backed RaBitQ split supplement codes; defaults to <code>&lt;base_file_path&gt;_supplement</code>.</td></tr>
 </tbody>
 </table>
 </div>
-<p>The speedup grows with <code>buckets_count</code> because clustering takes a larger share
-of the build. How large it is depends on the balance between the host’s CPU and
-its GPU, which is also what <code>gpu_min_work_threshold</code> exists to retune.</p>
-<p>Recall moves because the device compares against every centroid where the host
-does not, in two places.</p>
-<p>Assigning base vectors to buckets, on the default <code>use_route_graph: true</code>
-layout, searches the routing graph, which is approximate. On 20000 random
-vectors of 64 dimensions the two paths agreed exactly at <code>buckets_count</code> 16; at
-256 and 1000 they placed roughly 10% and 12% of the vectors in different
-buckets, the device naming the nearer centroid in every one of those cases, and
-the mean distance to the assigned centroid improved by under 1% and by about 2%.
-The figures shift a little from run to run, because training is not seeded and
-each run clusters differently; they held across unit-norm and raw random data.
-The scan layout assigns exactly on either path and does not move.</p>
-<p>Clustering does the same above 10000 centroids, where the host switches to a
-graph search over the centroids to keep training affordable.</p>
-<p>So a build with the backend on assigns somewhat better, not only faster. The
-evidence for that is the distance comparison above, not the recall column: the
-table is one run per configuration, and recall between two separately trained
-indexes moves by more than the differences it shows. Four builds with identical
-settings on 50000 random vectors of 128 dimensions spanned a full point of
-recall, against the hundredths of a point in the table. Read that column as
-showing no regression, not as measuring the gain. Below those sizes the two agree
-except where two centroids are equidistant from a point to within floating-point
-rounding.</p>
-<h2 id="rabitq-split-storage"><a class="header" href="#rabitq-split-storage">RaBitQ split storage</a></h2>
-<p>Set both quantizers to <code>rabitq</code> and divide the stored precision into filter
-(<code>x</code>) and supplement (<code>y</code>) bits:</p>
-<pre><code class="language-json">{
-    "base_quantization_type": "rabitq",
-    "precise_quantization_type": "rabitq",
-    "rabitq_bits_per_dim_query": 32,
-    "rabitq_bits_per_dim_base": 3,
-    "rabitq_bits_per_dim_precise": 5,
-    "use_reorder": true
+<h3 id="quantizer-tuning"><a class="header" href="#quantizer-tuning">Quantizer tuning</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>base_pq_dim</code></td><td>int</td><td><code>1</code></td><td>Number of subspaces for <code>pq</code> and <code>pqfs</code>; set explicitly to an exact divisor of <code>dim</code>.</td></tr>
+<tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td><code>1</code></td><td>RaBitQ base bits per dimension (<code>[1, 8]</code>), or filter bits <code>x</code> in <a href="../quantization/rabitq_split.html">RaBitQ x+y Split</a>.</td></tr>
+<tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>unset</td><td>Supplement bits <code>y</code> (<code>[1, 8]</code>, <code>x + y &lt;= 8</code>) enabling RaBitQ split storage (<code>use_reorder: true</code> and <code>rabitq</code> precise required).</td></tr>
+<tr><td><code>rabitq_bits_per_dim_query</code></td><td>int</td><td><code>32</code></td><td>RaBitQ query bits per dimension (<code>4</code> or <code>32</code>; split storage requires <code>32</code>).</td></tr>
+<tr><td><code>rabitq_version</code></td><td>string</td><td><code>"standard"</code></td><td>RaBitQ encoding layout: <code>"standard"</code> or <code>"split"</code> (<code>"split_1bit_7bit"</code> is an alias for <code>"split"</code>).</td></tr>
+<tr><td><code>rabitq_pca_dim</code></td><td>int</td><td><code>0</code></td><td>Optional PCA projection dimension before RaBitQ encoding (<code>0</code> disables PCA).</td></tr>
+<tr><td><code>rabitq_use_fht</code></td><td>bool</td><td><code>false</code></td><td>Apply Fast Hadamard Transform rotation before RaBitQ quantization.</td></tr>
+<tr><td><code>rabitq_error_rate</code></td><td>float</td><td><code>1.9</code></td><td>Positive error-bound multiplier stored in RaBitQ codes.</td></tr>
+<tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td>Use fast coordinate-adjustment encoding for multi-bit RaBitQ (<code>false</code> uses exact encoding).</td></tr>
+<tr><td><code>fast_encode_rabitq_rounds</code></td><td>int</td><td><code>6</code></td><td>Coordinate-adjustment rounds for <code>fast_encode_rabitq</code>, in <code>[1, 32]</code>.</td></tr>
+<tr><td><code>saq_avg_bits</code></td><td>float</td><td><code>4.0</code></td><td>Average bits per dimension for <code>saq</code>, in <code>[1.0, 8.0]</code>.</td></tr>
+<tr><td><code>saq_segment_count</code></td><td>int</td><td><code>0</code></td><td>Segment count for <code>saq</code> (<code>0</code> selects segment boundaries automatically).</td></tr>
+<tr><td><code>saq_random_rotation</code></td><td>bool</td><td><code>true</code></td><td>Apply an independent orthogonal random rotation per <code>saq</code> segment.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="external-reader_io-placement-for-precise-codes"><a class="header" href="#external-reader_io-placement-for-precise-codes">External <code>reader_io</code> placement for precise codes</a></h3>
+<p>Build with a writable <code>precise_io_type</code>, export via <code>SerializeStreaming</code>, and rebind precise codes at load time to an external read-only <code>vsag::Reader</code> exposing the <code>high_precision_codes</code> (<code>"flat"</code>) or <code>ivf_precise_bucket</code> (<code>"bucket"</code>) block payload:</p>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+#include &lt;cstdint&gt;
+#include &lt;istream&gt;
+#include &lt;memory&gt;
+
+vsag::IndexPtr LoadIvfWithExternalPreciseReader(
+    std::istream&amp; stream, const std::shared_ptr&lt;vsag::Reader&gt;&amp; precise_codes_reader) {
+    vsag::LoadParameters load_parameters;
+    load_parameters.Set("precise_io_type", "reader_io")
+        .Set("precise_enable_read_cache", true)
+        .Set("precise_cache_total_size", uint64_t{256} * 1024 * 1024)
+        .SetReader("precise_reader", precise_codes_reader);
+    return vsag::Index::Load(stream, load_parameters).value();
 }
 </code></pre>
-<p>IVF stores the <code>x</code>-bit filter planes in bucket-local 32-vector packed blocks and
-stores the <code>y</code>-bit supplement separately. The default <code>candidate_reorder</code>
-strategy scans only the packed x bits, retains <code>factor * topk</code> candidates, and
-carries the byte-LUT-quantized x-bit inner product together with each
-candidate’s source bucket, offset, and version. Normal reranking combines this
-saved inner product with the y-bit supplement contribution. It does not reread
-or unpack x-bit planes and does not reconstruct the inner product from a
-distance hint.</p>
-<p>For residual L2 candidate search, all routed buckets share one LUT built from
-the original transformed query. Per-lane factors recover the raw filter-code
-contribution and combine it with the supplement under the original query, so
-normal reranking does not build a <code>q-c</code> computer. A correctness fallback may
-unpack x bits only when the saved value or factors are invalid, source
-provenance is stale, or a FastScan lane could not produce a valid result.</p>
-<p>The split configuration requires <code>x &gt;= 1</code>, <code>y &gt;= 1</code>, <code>x + y &lt;= 8</code>,
-<code>rabitq_bits_per_dim_query: 32</code>, <code>use_reorder: true</code>, and
-<code>buckets_per_data: 1</code>. Bucket-local graphs (<code>graph_build_threshold &gt; 0</code>) are
-not supported with split storage. Supported homogeneous IO backends are
-<code>memory_io</code>, <code>block_memory_io</code>, <code>buffer_io</code>, <code>async_io</code>, <code>mmap_io</code>,
-and <code>reader_io</code>; the supported hybrid layout is filter
-<code>block_memory_io</code> plus supplement <code>async_io</code>.</p>
+<h3 id="rabitq-xy-split-storage"><a class="header" href="#rabitq-xy-split-storage">RaBitQ <code>x+y</code> split storage</a></h3>
+<p>Setting both <code>base_quantization_type</code> and <code>precise_quantization_type</code> to <code>"rabitq"</code> with <code>use_reorder: true</code>, <code>rabitq_bits_per_dim_query: 32</code>, <code>rabitq_bits_per_dim_base</code> (<code>x</code>), and <code>rabitq_bits_per_dim_precise</code> (<code>y</code>, with <code>x + y &lt;= 8</code>) packs <code>x</code>-bit filter planes into 32-vector bucket blocks and stores <code>y</code>-bit supplements separately. Coarse scanning scores only <code>x</code> bits and carries the saved inner product forward so reranking reads only <code>y</code>-bit supplements without unpacking <code>x</code> bits again. Split storage requires <code>buckets_per_data: 1</code> and <code>graph_build_threshold: 0</code>, and supports homogeneous <code>memory_io</code>, <code>block_memory_io</code>, <code>buffer_io</code>, <code>async_io</code>, <code>mmap_io</code>, <code>reader_io</code>, or hybrid <code>block_memory_io</code> filter + <code>async_io</code> supplement; see <a href="../quantization/rabitq_split.html">RaBitQ x+y Split</a>.</p>
+<h3 id="cuda-accelerated-build-and-kmedoids-callbacks"><a class="header" href="#cuda-accelerated-build-and-kmedoids-callbacks">CUDA-accelerated build and <code>kmedoids</code> callbacks</a></h3>
+<ul>
+<li><strong>CUDA build (<code>enable_gpu_build: true</code>)</strong>: When compiled with <code>ENABLE_CUDA=ON</code> under <code>partition_strategy_type: "ivf"</code>, k-means++ seeding, centroid assignment/accumulation, and base-vector bucket assignment stream on the GPU within <code>gpu_memory_budget</code> (<code>ip</code> bucket routing and reproducible reductions stay on CPU). Missing CUDA support, invalid device ordinals, or insufficient work/memory fall back silently to CPU. Snapshots built on GPU load normally on CPU-only hosts.</li>
+<li><strong><code>kmedoids</code> with <code>distance_batch_func_</code></strong>: Training with <code>ivf_train_type: "kmedoids"</code> (<code>"ivf"</code> + <code>float32</code> only) selects real document vectors as bucket medoids. Single-query KNN requests supplying <code>SearchRequest::distance_batch_func_</code> score medoid document IDs first (unless <code>SearchRequest::bucket_ids_</code> is set explicitly) to pick <code>scan_buckets_count</code> buckets, then score candidates inside those buckets with the same callback. Keep all medoid IDs scoreable; removing or renaming a medoid ID is rejected.</li>
+</ul>
 <h2 id="search-parameters"><a class="header" href="#search-parameters">Search parameters</a></h2>
-<p>Search-time parameters live under the <code>ivf</code> sub-object:</p>
+<p>Pass search options under <code>"ivf"</code>. An optional root-level <code>"threshold"</code> float (sibling of <code>"ivf"</code>) discards <code>KnnSearch</code> hits whose final distance exceeds that value.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>scan_buckets_count</code></td><td>int</td><td>— (required)</td><td>Number of buckets probed per query. Values exceeding the actual number of buckets are clamped to the bucket count, unless <code>disable_bucket_scan</code> is <code>true</code> (which uses the count verbatim).</td></tr>
-<tr><td><code>disable_bucket_scan</code></td><td>bool</td><td><code>false</code></td><td>Return bucket IDs and distances instead of re-ranked results. Supports batch queries.</td></tr>
-<tr><td><code>first_order_scan_ratio</code></td><td>float</td><td><code>1.0</code></td><td>Fraction of first-order GNO-IMI buckets to scan; the actual count is <code>max(1, floor(first_order_buckets * ratio))</code>. Effective only for <code>gno_imi</code>.</td></tr>
-<tr><td><code>ef_search</code></td><td>int</td><td><code>100</code></td><td>Search breadth for bucket-internal routing graph traversal. Values ≤ 0 use the default.</td></tr>
-<tr><td><code>factor</code></td><td>float</td><td><code>2.0</code></td><td>With reordering enabled, pulls <code>factor * topk</code> coarse candidates before the precise rescore.</td></tr>
-<tr><td><code>enable_reorder</code></td><td>bool</td><td><code>true</code></td><td>Set to <code>false</code> to skip the final reorder stage for this request even when the index was built with reorder enabled.</td></tr>
-<tr><td><code>parallelism</code></td><td>int</td><td><code>1</code></td><td>Threads used to scan buckets in parallel for a single query. Needs an internal thread pool; falls back to single-threaded when no pool is available.</td></tr>
-<tr><td><code>timeout_ms</code></td><td>int</td><td>no limit</td><td>Soft time bound in milliseconds for per-bucket scan. Setting to <code>0</code> causes an immediate timeout; omit the key to disable.</td></tr>
+<tr><td><code>scan_buckets_count</code></td><td>int64</td><td>required</td><td>Number of nearest buckets probed per query (clamped to total buckets unless <code>disable_bucket_scan: true</code>).</td></tr>
+<tr><td><code>disable_bucket_scan</code></td><td>bool</td><td><code>false</code></td><td>Return the <code>scan_buckets_count</code> routed bucket IDs and centroid distances directly without scanning vectors.</td></tr>
+<tr><td><code>first_order_scan_ratio</code></td><td>float</td><td><code>1.0</code></td><td><code>"gno_imi"</code> only: fraction of first-order centroids inspected (<code>max(1, floor(first_order_buckets_count * ratio))</code>).</td></tr>
+<tr><td><code>ef_search</code></td><td>int64</td><td><code>100</code></td><td>Beam width (<code>&gt; 0</code>) for centroid route-graph and intra-bucket graph (<code>graph_build_threshold &gt; 0</code>) traversal.</td></tr>
+<tr><td><code>enable_reorder</code></td><td>bool</td><td><code>true</code></td><td>Rescore coarse candidates with precise codes when built with <code>use_reorder: true</code> (<code>false</code> skips reranking).</td></tr>
+<tr><td><code>factor</code></td><td>float</td><td><code>2.0</code></td><td>Coarse candidate multiplier (<code>&gt; 0</code> for limited <code>RangeSearch</code>); retains <code>factor * topk</code> candidates before reranking.</td></tr>
+<tr><td><code>parallelism</code></td><td>int64</td><td><code>1</code></td><td>Worker threads scanning probed buckets within one query (requires a thread-pool <code>Resource</code> or <code>thread_count &gt; 1</code>).</td></tr>
+<tr><td><code>timeout_ms</code></td><td>int64</td><td>unlimited</td><td>Soft per-query bucket-scan budget in milliseconds; omit to disable (<code>0</code> expires immediately).</td></tr>
 </tbody>
 </table>
 </div>
-<p>The root-level <code>threshold</code> key (sibling of <code>ivf</code>, not a member of it) is also honoured: a
-finite numeric value discards KNN candidates whose distance exceeds it. It is parsed before the
-<code>ivf</code> object.</p>
-<pre><code class="language-cpp">auto result = index-&gt;KnnSearch(
-    query, topk,
-    R"({"ivf": {"scan_buckets_count": 32, "factor": 2.0, "parallelism": 4}})").value();
+<h3 id="worker-diagnostics-searchprofile-c"><a class="header" href="#worker-diagnostics-searchprofile-c">Worker diagnostics (<code>SearchProfile</code>, C++)</a></h3>
+<p>For single-query KNN requests using <code>SearchRequest::distance_batch_func_</code>, attach a dedicated <code>vsag::SearchProfile</code> per in-flight request to inspect parallel worker utilization (unsupported on built-in metrics, <code>RangeSearch</code>, batch queries, iterators, or <code>disable_bucket_scan</code>):</p>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;memory&gt;
+
+void RunProfiledIvfSearch(const vsag::IndexPtr&amp; index, vsag::SearchRequest&amp; request, uint64_t qid) {
+    request.profile_ = std::make_shared&lt;vsag::SearchProfile&gt;();
+    auto result = index-&gt;SearchWithRequest(request);
+    if (result.has_value()) {
+        std::cout &lt;&lt; request.profile_-&gt;ToString(qid);
+    }
+    request.profile_ = nullptr;  // Reset to disable collection on subsequent requests.
+}
 </code></pre>
-<pre><code class="language-cpp">auto fast_result = index-&gt;KnnSearch(
-    query, topk,
-    R"({"ivf": {"scan_buckets_count": 32, "factor": 2.0, "enable_reorder": false}})").value();
-</code></pre>
-<h2 id="when-to-use-ivf"><a class="header" href="#when-to-use-ivf">When to use IVF</a></h2>
-<ul>
-<li>Large corpora (hundreds of millions of vectors and above), especially when the
-working set does not fit comfortably in RAM.</li>
-<li>Batch or high-throughput workloads where per-query latency is less critical than
-queries-per-second.</li>
-<li>Memory-tight deployments that benefit from aggressive quantization (<code>sq8</code>,
-<code>sq4_uniform</code>, <code>pq</code>, <code>pqfs</code>) combined with <code>use_reorder</code> to recover recall.</li>
-<li>Shard-friendly setups: buckets map naturally onto shards or disk blocks.</li>
-</ul>
-<p>For latency-sensitive, high-recall workloads on dense embeddings, compare against
-<a href="hgraph.html">HGraph</a> first.</p>
-<h2 id="see-also"><a class="header" href="#see-also">See also</a></h2>
-<ul>
-<li><a href="../guide/quickstart.html">5-Minute Quickstart</a></li>
-<li><a href="../resources/index_parameters.html">Index Parameters</a></li>
-<li><a href="../advanced/serialization.html">Serialization</a></li>
-</ul>
-<h3 id="optional-worker-diagnostics-c"><a class="header" href="#optional-worker-diagnostics-c">Optional worker diagnostics (C++)</a></h3>
-<p>When single-query IVF KNN uses a custom distance callback, an enabled attribute index/filter, and an enabled non-null external filter together, a request without a configured timeout first scores attribute-matching candidates, then orders them globally by score and applies the external filter in a bounded parallel rank window. This reduces expensive filter calls at the cost of O(N) temporary candidate storage and worst-case O(N log N) ordering via local heaps and an on-demand merge, where N counts attribute-matching scored entries before deduplication. The rank window bounds speculative filter calls, not candidate storage: if the filter rejects many candidates, the search may need to visit every rank to return an exact top-k. Requests with a configured timeout retain streaming execution to preserve partial-result behavior. Other search paths are unchanged.</p>
-<p>For single-query IVF KNN with an external <code>distance_batch_func_</code>, attach a
-<code>SearchProfile</code> to diagnose insufficient CPU utilization despite requested
-parallelism. Profiling is <strong>disabled by default</strong>; it does not change search
-results or the attribute/distance/general-filter order.</p>
-<pre><code class="language-cpp">request.profile_ = std::make_shared&lt;vsag::SearchProfile&gt;();
-auto result = index-&gt;SearchWithRequest(request);
-std::cout &lt;&lt; request.profile_-&gt;ToString(query_id) &lt;&lt; '\n';
-request.profile_ = nullptr;  // Disable collection, not just printing.
-</code></pre>
-<p>Read or format the profile only after search returns. Each simultaneous request
-must own a distinct profile; concurrent reuse is rejected, sequential reuse resets
-it. The library does not print from worker threads. Profiling is rejected for
-unsupported IVF paths (including built-in-distance, range, batched-query,
-iterator and routing-only search); other index types do not collect this profile.</p>
-<p><code>ToString(query_id)</code> returns one <code>[IVF_PROFILE]</code> summary and one <code>[IVF_WORKER]</code>
-line per logical worker:</p>
+<p>When custom-distance KNN combines <code>use_attribute_filter: true</code> and an external <code>Filter</code> without <code>timeout_ms</code>, IVF scores attribute-matching entries first, merges them in global score order, and evaluates the external <code>Filter</code> in a bounded parallel rank window (<code>RankedStages</code> metrics in <code>[IVF_PROFILE]</code>):</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Fields</th><th>Meaning</th></tr>
+<tr><th>Profile fields</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>total_wall_ms</code>, <code>scan_wall_ms</code></td><td>IVF request elapsed time and parallel scan elapsed time, including task submission and waiting. Formatting/printing is outside both.</td></tr>
-<tr><td><code>score_wall_ms</code>, <code>filter_wall_ms</code></td><td>Ranked path only: parallel attribute scanning, scoring and local heap construction; separately, parallel filtering across batches including rank-window waits and ordered commits. Both include dispatch and drain, not summed worker times.</td></tr>
-<tr><td><code>merge_wall_ms</code>, <code>sort_wall_ms</code></td><td>Initializing the merge queue from worker heap heads; separately, on-demand selection and deduplication accumulated across batches. These and the two times above are non-overlapping parts of <code>scan_wall_ms</code>, which also includes setup and cleanup.</td></tr>
-<tr><td><code>dedup_wall_ms</code>, <code>sort_candidates</code></td><td>The legacy time is always zero: deduplication is included in <code>sort_wall_ms</code>, not measured separately. The count covers all entries after thresholding and before deduplication, even if only a prefix is selected.</td></tr>
-<tr><td><code>worker_cpu_ms</code>, <code>scan_avg_cores</code></td><td>Sum of worker thread CPU increments and that sum divided by scan wall time. CPU of threads spawned by callbacks is excluded.</td></tr>
-<tr><td><code>start_ms</code>, <code>end_ms</code>, <code>wall_ms</code>, <code>cpu_ms</code></td><td>Worker interval relative to scan start, its elapsed length, and thread CPU consumed. A wall/CPU gap alone cannot distinguish blocking, preemption or quotas.</td></tr>
-<tr><td><code>buckets</code>, <code>candidates</code>, <code>batches</code></td><td>Processed valid buckets, entries submitted to distance callbacks, and callback batches. Replicated entries may repeat labels; a throwing batch still counts submitted entries.</td></tr>
-<tr><td><code>attr_ms</code>, <code>dist_ms</code></td><td>Bucket attribute executor <code>Clear/Run</code> and distance callback elapsed time, including internal waits. Per-candidate attribute checks and the general filter are not separately timed.</td></tr>
+<tr><td><code>total_wall_ms</code>, <code>scan_wall_ms</code></td><td>Total IVF call wall time and parallel bucket-scan wall time (including task dispatch and drain).</td></tr>
+<tr><td><code>worker_cpu_ms</code>, <code>scan_avg_cores</code></td><td>Summed worker-thread CPU time and <code>worker_cpu_ms / scan_wall_ms</code> (<code>NA</code> when OS thread CPU clocks are unavailable).</td></tr>
+<tr><td><code>score_wall_ms</code>, <code>merge_wall_ms</code>, <code>sort_wall_ms</code>, <code>filter_wall_ms</code></td><td>Score-ordered filter path only: non-overlapping scoring, heap-head merge init, selection/dedup, and parallel filter stages (<code>dedup_wall_ms</code> is <code>0</code>; <code>sort_candidates</code> counts pre-dedup entries).</td></tr>
+<tr><td><code>start_ms</code>, <code>end_ms</code>, <code>wall_ms</code>, <code>cpu_ms</code></td><td>Per-worker <code>[IVF_WORKER]</code> execution window relative to scan start and worker thread CPU consumed.</td></tr>
+<tr><td><code>buckets</code>, <code>candidates</code>, <code>batches</code>, <code>attr_ms</code>, <code>dist_ms</code></td><td>Per-worker buckets scanned, callback candidate/batch counts, attribute executor time, and distance callback time.</td></tr>
 </tbody>
 </table>
 </div>
-<p>Thread CPU uses Linux <code>CLOCK_THREAD_CPUTIME_ID</code>; unavailable measurements print
-<code>NA</code> rather than zero cores. <code>complete=true</code> means a normal return, including a
-normal timeout with partial results, not necessarily a complete scan. Counts and
-elapsed time are sampled only at worker, bucket and batch boundaries, not per
-candidate. Diagnostics still perturb execution; use selectively. No claim of
-zero overhead or zero regression when disabled is implied.</p>
+<h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/indexes/ivf-overview.svg" alt="IVF overview"><span class="img-wrapper"><img src="../figures/indexes/ivf-overview.svg" alt="IVF overview"></span></label></p>
+<p>At build time, IVF clusters a training sample into <code>buckets_count</code> Voronoi centroids (or <code>first_order_buckets_count</code> x <code>second_order_buckets_count</code> product centroids under <code>"gno_imi"</code>) and appends each vector to its nearest <code>buckets_per_data</code> inverted lists using <code>base_quantization_type</code> (optionally residual-encoded as <code>x - c</code>). Under <code>"ivf"</code>, an optional HGraph over centroids (<code>use_route_graph: true</code>) accelerates bucket selection when <code>buckets_count</code> is large. At query time, IVF identifies the <code>scan_buckets_count</code> closest centroids and scans only those inverted lists, lowering work from <code>O(N)</code> to roughly <code>O(N * scan_buckets_count / buckets_count)</code>. When <code>use_reorder: true</code> is enabled, the coarse scan keeps <code>factor * topk</code> candidates and rescores them against <code>precise_quantization_type</code> before returning <code>topk</code>.</p>
+<h2 id="constraints-and-pitfalls"><a class="header" href="#constraints-and-pitfalls">Constraints and pitfalls</a></h2>
+<ul>
+<li><strong><code>scan_buckets_count</code> is mandatory</strong>: omitting <code>scan_buckets_count</code> under <code>"ivf"</code> fails parameter parsing. Sweep <code>1%</code>–<code>5%</code> of total buckets to balance recall and throughput.</li>
+<li><strong>Training sample floor</strong>: explicit <code>train_sample_count</code> values below <code>512</code> are rejected. Before streaming <code>Add</code> into an empty index with trained quantizers, call <code>Train(sample)</code> first.</li>
+<li><strong>Layout and quantizer exclusions</strong>: <code>pqfs</code> disables post-build <code>Add</code> and cannot serve as <code>precise_quantization_type</code>. Setting <code>precise_codes_layout: "bucket"</code> requires <code>use_reorder: true</code>, <code>buckets_per_data: 1</code>, and non-<code>mmap_io</code> precise storage.</li>
+<li><strong><code>RangeSearch</code> with quantized base codes</strong>: <code>CheckFeature(SUPPORT_RANGE_SEARCH)</code> reports <code>true</code> only for <code>fp32</code>, <code>fp16</code>, and <code>bf16</code> base quantizers because lossy coarse codes distort absolute radius cutoffs; enable <code>use_reorder: true</code> when running range queries over compressed buckets.</li>
+<li><strong>Unique disk file paths</strong>: both <code>base_file_path</code> and <code>precise_file_path</code> default to <code>"./default_file_path"</code>; assign separate paths whenever disk IO backends are active.</li>
+</ul>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../indexes/lazy_hgraph.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../indexes/hgraph.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../indexes/sindi.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../indexes/sindi_v2.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -680,11 +837,11 @@ zero overhead or zero regression when disabled is implied.</p>
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../indexes/lazy_hgraph.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../indexes/hgraph.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../indexes/sindi.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../indexes/sindi_v2.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

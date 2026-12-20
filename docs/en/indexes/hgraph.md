@@ -160,7 +160,7 @@ Build options belong inside `index_param`. Common fields (`dtype`, `metric_type`
 | `store_raw_vector` | bool | `false` | Retain raw unquantized input vectors alongside quantized storage. |
 | `train_sample_count` | int | `65536` | Maximum vectors sampled for quantizer training (`>= 512` when set explicitly). |
 | `base_io_type`, `precise_io_type`, `graph_io_type`, `raw_vector_io_type` | string | `"block_memory_io"` | Storage backend per component: `block_memory_io`, `memory_io`, `buffer_io`, `async_io`, `uring_io`, or `mmap_io` (`precise_io_type` also accepts `user_defined_io`). |
-| `base_file_path`, `precise_file_path`, `graph_file_path`, `raw_vector_file_path` | string | `"./default_file_path"` | Backing file path when the matching `*_io_type` uses disk storage; see [Disk-Backed Index Guide](../resources/disk_index.md). |
+| `base_file_path`, `precise_file_path`, `graph_file_path`, `raw_vector_file_path` | string | `"./default_file_path"` | Backing file path when the matching `*_io_type` uses disk storage; see [Disk-Backed Search](../scenarios/disk_search.md). |
 | `base_direct_read`, `precise_direct_read` | bool | `false` | Open `uring_io` backing files with direct I/O instead of the OS page cache. |
 | `base_enable_read_cache`, `precise_enable_read_cache`, `graph_enable_read_cache`, `raw_vector_enable_read_cache` | bool | `false` | Enable the in-memory block read cache for block-based disk backends on the matching component. |
 | `base_cache_total_size`, `precise_cache_total_size`, `graph_cache_total_size`, `raw_vector_cache_total_size` | uint64 | `268435456` | Block read-cache byte budget (default 256 MiB) for the matching component. |
@@ -199,9 +199,9 @@ For `fast_encode_rabitq`, `fast_encode_rabitq_rounds`, and `rabitq_fused_*`, see
 | `support_duplicate` | bool | `false` | Group identical or near-duplicate vectors under one graph node while preserving distinct IDs. |
 | `deduplicate_storage` | bool | `false` | Share one physical vector slot per duplicate group (`nsw` or `pipnn` only; requires `support_duplicate: true`). |
 | `duplicate_distance_threshold` | float | `0.0` | Distance cutoff for duplicate grouping (`0.0` matches identical encoded vectors). |
-| `use_elp_optimizer` | bool | `false` | Run runtime prefetch auto-tuning after build; see [Optimizer](../advanced/optimizer.md). |
-| `use_conjugate_graph` | bool | `false` | Enable `Feedback` and `Pretrain` conjugate-graph enhancement; see [Graph Enhancement](../advanced/enhance_graph.md). |
-| `persist_source_id` | bool | `false` | Persist `Dataset::SourceID` metadata across serialization for [Build Cache](../advanced/build_cache.md) export. |
+| `use_elp_optimizer` | bool | `false` | Run runtime prefetch auto-tuning after build; see [Online tuning](../tuning/diagnostics.md#online-tuning). |
+| `use_conjugate_graph` | bool | `false` | Enable `Feedback` and `Pretrain` conjugate-graph enhancement; see [Graph Enhancement](enhance_graph.md). |
+| `persist_source_id` | bool | `false` | Persist `Dataset::SourceID` metadata across serialization for [Build Cache](../scenarios/index_lifecycle.md#build-cache) export. |
 | `label_remap_type` | string | `"pg"` | Internal ID-map structure: `"pg"` or `"robin"`; must match when restoring snapshots. |
 | `merge_strategy` | string | `"odescent"` | `Index::Merge` algorithm: `"odescent"` or `"fgim"` (homogeneous `float32`/`l2`/`fp32` graphs without deletions or attributes). |
 | `fgim_refinement_iterations` | uint64 | `4` | Refinement iteration budget when `merge_strategy: "fgim"` (`0` skips refinement). |
@@ -232,7 +232,7 @@ Pass search options in a JSON string under `"hgraph"`. An optional root-level `"
 | `rabitq_rerank_candidates` | uint32 | unset | Hard cap (`>= topk`) on full-code evaluations for `external_supplement` fused RaBitQ. |
 | `rabitq_error_rate` | float | build value | Per-query override for the positive RaBitQ lower-bound error multiplier. |
 
-For experimental filtered-traversal and MCI routing keys (`use_pathseer`, `use_mci`, `hgraph_valid_ratio_threshold`, `use_hybrid_traversal`, `hybrid_*`, and `mci_*`), see [Fused RaBitQ with MCI selectivity routing](#fused-rabitq-with-mci-selectivity-routing) and [HGraph MCI Companion](../advanced/hgraph_mci_companion.md).
+For experimental filtered-traversal and MCI routing keys (`use_pathseer`, `use_mci`, `hgraph_valid_ratio_threshold`, `use_hybrid_traversal`, `hybrid_*`, and `mci_*`), see [Fused RaBitQ with MCI selectivity routing](#fused-rabitq-with-mci-selectivity-routing) and [HGraph MCI Companion](hgraph_mci_companion.md).
 
 ### Distance-based early termination
 
@@ -312,7 +312,7 @@ HGraph arranges vectors in a multi-layer proximity graph where sparse upper laye
 
 ### Fused RaBitQ with MCI selectivity routing
 
-**[Experimental]** `rabitq_fused_datacell: true` packs the flat in-memory bottom graph and RaBitQ `x+y` split codes (`x` in `[1, 4]`, `x + y <= 8`, `rabitq_pca_dim: 0`, `l2` or `ip` only) into cache-aligned records for read-only indexes (post-build mutations and `Tune` are unsupported). Pairing inline fused HGraph (or standard HGraph) with `use_mci: true` builds a Maximal Clique Index companion: ID-filtered KNN queries with `ValidRatio() < hgraph_valid_ratio_threshold` route to MCI, whereas wider predicates stay on HGraph or the `0.02` fused scan fallback. See [RaBitQ x+y Split](../quantization/rabitq_split.md) and [HGraph MCI Companion](../advanced/hgraph_mci_companion.md).
+**[Experimental]** `rabitq_fused_datacell: true` packs the flat in-memory bottom graph and RaBitQ `x+y` split codes (`x` in `[1, 4]`, `x + y <= 8`, `rabitq_pca_dim: 0`, `l2` or `ip` only) into cache-aligned records for read-only indexes (post-build mutations and `Tune` are unsupported). Pairing inline fused HGraph (or standard HGraph) with `use_mci: true` builds a Maximal Clique Index companion: ID-filtered KNN queries with `ValidRatio() < hgraph_valid_ratio_threshold` route to MCI, whereas wider predicates stay on HGraph or the `0.02` fused scan fallback. See [RaBitQ x+y Split](../quantization/rabitq_split.md) and [HGraph MCI Companion](hgraph_mci_companion.md).
 
 #### Fused RaBitQ and MCI build parameters (`index_param`)
 

@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-74594e1f.js";
+            window.path_to_searchindex_js = "../searchindex-3c07eac1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba16e64.js"></script>
+        <script src="../toc-1a5699f5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,20 +524,39 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="rabitq-xy-split"><a class="header" href="#rabitq-xy-split">RaBitQ x+y Split</a></h1>
-<p>RaBitQ x+y split 是 HGraph、IVF 和 Pyramid 面向低比特底库码的存储与搜索模式。
-每条向量拆成
-两条记录：</p>
+                        <!-- vsag-doc
+tier: 1
+category: quantizer
+status: recommended
+languages: cpp, python
+-->
+<h1 id="rabitq-xy-拆分存储"><a class="header" href="#rabitq-xy-拆分存储">RaBitQ x+y 拆分存储</a></h1>
+<p>RaBitQ <code>x+y</code> 拆分存储（Split）将每条低比特向量编码拆分为两段记录：图遍历或 IVF 桶扫描阶段仅读取高 <code>x</code> 位<strong>过滤记录（filter record）</strong>，进入重排的候选才按需读取低 <code>y</code> 位<strong>补充记录（supplement record）</strong>（满足 <code>1 &lt;= x, y &lt;= 8</code> 且 <code>x + y &lt;= 8</code>）。这种布局在保持 <code>x+y</code> 比特完整 RaBitQ 排序精度的同时，将遍历热数据带宽压缩至每维 <code>x</code> 比特，并支持将访问较冷的 <code>y</code> 位补充记录放置到 SSD。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>能力项</th><th>取值</th></tr>
+</thead>
+<tbody>
+<tr><td><code>base_quantization_type</code></td><td><code>"rabitq"</code>，同时设置 <code>precise_quantization_type: "rabitq"</code> 与 <code>rabitq_bits_per_dim_precise</code></td></tr>
+<tr><td>分级 / 状态</td><td>Tier 1 —— 推荐默认项（<code>rabitq_fused_*</code> 融合布局属于 Tier 3 <code>[Experimental]</code>）</td></tr>
+<tr><td>每维位数</td><td><code>x</code> 过滤位 + <code>y</code> 补充位（<code>1 &lt;= x, y &lt;= 8</code> 且 <code>x + y &lt;= 8</code>；编码负载约 <code>(x + y) * dim / 8</code> 字节）</td></tr>
+<tr><td>需要训练</td><td>是（<code>NEED_TRAIN</code> 为 <code>true</code>）</td></tr>
+<tr><td>支持度量</td><td><code>l2</code>、<code>ip</code>、<code>cosine</code>（Tier 3 <code>rabitq_fused_datacell</code> 仅支持 <code>l2</code> 与 <code>ip</code>）</td></tr>
+<tr><td>支持索引</td><td><code>hgraph</code>、<code>ivf</code>、<code>lazy_hgraph</code>（图阶段）、<code>pyramid</code>（以及 <code>simq</code> 的 <code>rerank_quantization_type: "rabitq_split"</code>）</td></tr>
+<tr><td>推荐重排搭配</td><td>内置两阶段重排（<code>use_reorder: true</code> 合并 <code>x</code> 位过滤码与 <code>y</code> 位补充码计算完整 <code>x+y</code> 位距离）</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="适用场景与选型边界"><a class="header" href="#适用场景与选型边界">适用场景与选型边界</a></h2>
 <ul>
-<li>图遍历或 IVF 桶扫描只读取 <code>x</code> 个 filter bits。</li>
-<li>只有进入重排的候选才读取 <code>y</code> 个 supplement bits。</li>
-<li>最终重排距离使用完整的 <code>x+y</code> bits。</li>
+<li><strong>选用纯内存 <code>3+5</code> 或 <code>2+6</code> 拆分</strong>：希望总编码体积保持在每维约 1 字节且获得多比特高召回，无需额外维护独立的 <code>fp16</code> 或 <code>fp32</code> 精确副本。</li>
+<li><strong>选用“内存过滤码 + 磁盘补充码”混合 IO</strong>（<code>base_io_type: "block_memory_io"</code> + <code>base_supplement_io_type: "async_io"</code>）：大规模向量集下让 <code>x</code> 位遍历常驻内存，仅在精排时从 SSD 批量读取 <code>y</code> 位补充码（见<a href="../scenarios/disk_search.html#rabitq-xy-拆分存储内存过滤码--磁盘补充码">磁盘与低内存检索</a>）。</li>
+<li><strong>在 <a href="../indexes/ivf.html">IVF</a> 上选用 <code>1+7</code> 拆分</strong>：利用 32 向量 SIMD FastScan 分桶布局追求最高粗排扫描吞吐，同时容忍相比 <code>2+6</code> 或 <code>3+5</code> 的小幅召回折衷。</li>
+<li><strong>改选标准 1 比特 <a href="rabitq.html">RaBitQ</a> + <code>fp16</code> / <code>fp32</code> 重排</strong>：当精排阶段必须使用真实浮点距离时。</li>
 </ul>
-<p>这种布局缩小了图遍历的热数据，同时保留更高精度的 RaBitQ 距离用于最终排序。
-它也支持把 filter record 留在内存中，把访问频率更低的 supplement record 放到磁盘。</p>
-<h2 id="启用-split-模式"><a class="header" href="#启用-split-模式">启用 split 模式</a></h2>
-<p>当 base 和 precise 的量化类型都为 <code>rabitq</code>，并且配置了
-<code>rabitq_bits_per_dim_precise</code> 时，HGraph、IVF 和 Pyramid 自动选择 split 模式：</p>
+<h2 id="标准-json-配置示例"><a class="header" href="#标准-json-配置示例">标准 JSON 配置示例</a></h2>
+<p>在 <a href="../indexes/hgraph.html">HGraph</a>、<a href="../indexes/ivf.html">IVF</a> 或 <a href="../indexes/pyramid.html">Pyramid</a> 上将基础与精确量化类型均设为 <code>"rabitq"</code>，开启 <code>use_reorder: true</code>，并指定 <code>rabitq_bits_per_dim_base</code>（<code>x</code>）与 <code>rabitq_bits_per_dim_precise</code>（<code>y</code>）：</p>
 <pre><code class="language-json">{
     "dtype": "float32",
     "metric_type": "l2",
@@ -330,425 +569,201 @@
         "rabitq_bits_per_dim_base": 3,
         "rabitq_bits_per_dim_precise": 5,
         "rabitq_error_rate": 1.9,
+        "rabitq_use_fht": true,
         "max_degree": 64,
         "ef_construction": 400
     }
 }
 </code></pre>
-<p>相关参数如下：</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>参数</th><th>含义</th></tr>
-</thead>
-<tbody>
-<tr><td><code>base_quantization_type</code></td><td>必须为 <code>"rabitq"</code>。</td></tr>
-<tr><td><code>precise_quantization_type</code></td><td>split 模式下同样必须为 <code>"rabitq"</code>。</td></tr>
-<tr><td><code>rabitq_bits_per_dim_base</code></td><td><code>x</code>，图遍历时读取的 filter bit 数。</td></tr>
-<tr><td><code>rabitq_bits_per_dim_precise</code></td><td><code>y</code>，重排时额外读取的 supplement bit 数。</td></tr>
-<tr><td><code>rabitq_bits_per_dim_query</code></td><td>split storage 必须使用 <code>32</code>。</td></tr>
-<tr><td><code>rabitq_error_rate</code></td><td>lower-bound 误差项的默认正数倍率。</td></tr>
-<tr><td><code>use_reorder</code></td><td>建议设为 <code>true</code>，使用 <code>x+y</code> 距离排序候选。</td></tr>
-<tr><td><code>rabitq_fused_datacell</code></td><td>在 HGraph 或 Pyramid 中启用融合布局，默认值为 <code>false</code>。</td></tr>
-<tr><td><code>train_sample_count</code></td><td>HGraph 最大训练采样数，默认值为 <code>65536</code>；显式配置时最小为 <code>512</code>。</td></tr>
-</tbody>
-</table>
-</div>
-<p>参数约束为：</p>
-<pre><code class="language-text">1 &lt;= x &lt;= 8
-1 &lt;= y &lt;= 8
-x + y &lt;= 8
-</code></pre>
-<p>如果不配置 <code>rabitq_bits_per_dim_precise</code>，HGraph、IVF 和 Pyramid 使用
-standard RaBitQ 路径，
-不会创建 split storage。</p>
-<h3 id="pyramid-融合布局"><a class="header" href="#pyramid-融合布局">Pyramid 融合布局</a></h3>
-<p>Pyramid 将过滤码和根图邻接表放在内存中，补码单独存储。3+5 构建配置、根图检索参数及从同一快照分别加载内存和磁盘补码的示例见 <a href="../indexes/pyramid.html#pyramid-fused-split">Pyramid fused split</a>。</p>
-<h3 id="hgraph-外置-supplement-的融合布局"><a class="header" href="#hgraph-外置-supplement-的融合布局">HGraph 外置 supplement 的融合布局</a></h3>
-<p>建库时设置 <code>rabitq_fused_datacell=true</code>、<code>rabitq_fused_layout="external_supplement"</code> 和 <code>use_reorder=true</code>。<code>max_degree</code> 沿用 HGraph 的度数范围。底层热记录按 64 字节对齐，依次存邻居数、最多 <code>max_degree</code> 个邻居 ID、cluster ID、外部 label、filter 和元数据。supplement 与其元数据组成独立定长记录，复用同一内部 ID。放盘时设置 <code>base_io_type="block_memory_io"</code>、<code>base_supplement_io_type="async_io"</code> 和专用 <code>base_supplement_file_path</code>。无 libaio 时使用缓冲文件 IO。</p>
-<p>向量 KNN 按 filter 估算距离遍历图，并额外保留下界优于遍历候选堆阈值的节点。候选按 ID 去重、按下界升序排列。先对前 k 个候选算完整距离，此后按批读取 supplement；当下一个下界无法改善当前第 k 名的完整距离时停止。遇到无效下界时回退为完整评分。1 位精排会重算高位内积，多位精排可复用有效的高位内积。默认不设固定精排数上限。可显式设置 <code>hgraph.rabitq_rerank_candidates</code> 限制每次查询的完整评分数，取值至少为 k，回退时同样生效。该布局要求启用精排，自动启用 filter 扫描，使用 fused 专用遍历循环。Range、iterator 和自定义距离搜索暂不支持。如果 <code>external_supplement</code> 索引已建共轭图，查询时须设置 <code>use_conjugate_graph_search=false</code>，以保证完整码读取次数在精排预算内。</p>
-<p>单次查询使用一个线程展开图，即使设置 <code>parallelism&gt;1</code> 也是如此。磁盘后端可以在一个批次中发起多个候选读取。启用标签过滤时同样走图扫描。该布局使用 <code>search_no_lock=true</code> 前须调用 <code>SetImmutable()</code> 并设置 <code>parallelism=1</code>。可变索引会拒绝无锁搜索，以免一次查询读到来自两次更新的 filter 和 supplement。</p>
-<h3 id="hgraph-融合内存布局"><a class="header" href="#hgraph-融合内存布局">HGraph 融合内存布局</a></h3>
-<p>HGraph 默认的融合布局为 <code>inline</code>。底层节点的邻居、
-cluster id、label、x-bit code 和 y-bit supplement 会存入同一个 cache-line
-对齐的 record。HGraph 专用搜索循环直接读取该 record，并联合预取图邻居和
-量化码。codec 使用固定随机种子可复现训练的 16 个 residual clusters。</p>
-<p>默认情况下，fused HGraph 最多使用 65,536 个向量训练基础 RaBitQ 量化器和 fused
-KMeans codec。<code>train_sample_count</code> 小于数据集大小时，使用固定 seed 的均匀 reservoir
-sampling 选择相应数量的向量。增大该值可能提升 cluster centroid 的质量，但会增加
-构建时间和训练阶段的临时内存；将其设置为不小于数据集大小即可使用全部向量训练。</p>
-<p>对于关注单查询延迟的场景，可以使用 <code>rabitq_use_fht: true</code>，以 FHT/Kac 旋转替代
-稠密随机正交矩阵。该选项与 <code>rabitq_fused_datacell</code> 相互独立。这两个选项都必须在
-<code>Build</code> 前设置；已有的稠密旋转索引或普通 split 索引需要重建，不能通过检索参数
-切换。</p>
-<p>该选项创建支持增量修改的内存索引。完成 <code>Build</code> 或 Deserialize 后，仍支持
-<code>Add</code>、mark remove、向量/ID/属性/extra-info 更新、检索（包括过滤、iterator、
-Range Search 和并发查询）、按 ID 计算距离、内存统计以及 Serialize/Deserialize。
-force remove、Merge、
-Tune、Clone、ExportModel 和 Build Cache 导入导出仍不支持。<code>Build</code> 和 Deserialize
-默认保留 mutable 状态以及搜索锁和节点锁；确认不再修改后，可以显式调用
-<code>SetImmutable</code>，以终态切换移除搜索路径上的这些锁，之后的修改请求会被
-拒绝。</p>
-<p>每个 record 以 4-byte 邻居数量开头，随后是纯 <code>InnerIdType</code> 邻居 ID；节点不再有
-version，邻居 ID 也不编码 version。之后依次保存 cluster id、对齐后的 external
-label、filter code 和 supplement，record stride 仍向上对齐到 64-byte。存储可以在
-<code>Build</code> 以及后续 <code>Add</code> 期间按需增长。</p>
-<p>优化构建会临时使用 SQ8 scalar code 计算对称的 base-to-base 图距离，构建
-完成后立即释放；最终索引只保留 fused RaBitQ record。构建后的 <code>Add</code> 会按需
-解码 fused record 来更新图，不会常驻保存 SQ8 或原始向量副本；关注插入
-吞吐时建议使用批量 Add。</p>
-<p>当 <code>graph_type="pipnn"</code> 时，fused HGraph 并行预编码整个批次，并在发布索引时复用
-这些字节，每条输入只编码一次。临时编码缓冲区随输入批次增大；输入标签全部被接受时，
-该缓冲区会在 PiPNN 构建底层图前释放。</p>
-<p>融合布局是显式启用的，并且比普通 split storage 有更严格的约束：</p>
-<ul>
-<li><code>1 &lt;= x &lt;= 4</code>、<code>y &gt;= 1</code> 且 <code>x + y &lt;= 8</code>。</li>
-<li>metric 必须是 L2 或内积。</li>
-<li>内联布局的 graph、filter code 和 supplement code 全部使用内存 IO。</li>
-<li>必须关闭 <code>deduplicate_storage</code>、remove metadata、reverse edges 和 force remove。</li>
-<li>内联 fused 布局设置 <code>use_mci: true</code> 可启用 MCI 伴随索引，路由规则见 <a href="../indexes/hgraph.html#fused-rabitq-与-mci-按通过率路由">fused 与 MCI 按通过率路由</a>。</li>
-<li>fused 不支持 PCA；请省略 <code>rabitq_pca_dim</code> 或将其设为 <code>0</code>。</li>
-<li>不支持旧版 v0.14 序列化格式。</li>
-<li>fused slab 使用独立 wire version；当前格式会明确拒绝曾包含 node version 和
-remove flags 的开发期旧格式，不提供迁移分支。</li>
-</ul>
-<p>未启用该参数的索引保持原有布局、行为和序列化格式。</p>
-<p>使用以下搜索参数启用 filter/lower-bound 搜索路径：</p>
+<p>查询时，在 HGraph 或 Pyramid 上开启 <code>x</code> 位过滤与下界剪枝检索路径（IVF 分桶扫描会自动使用 <code>x</code> 个过滤位，并保留 <code>ivf.factor * topk</code> 个候选进入 <code>y</code> 位补充码重排）：</p>
 <pre><code class="language-json">{
     "hgraph": {
         "ef_search": 200,
-        "parallelism": 4,
         "rabitq_one_bit_search": true,
         "rabitq_error_rate": 1.9
     }
 }
 </code></pre>
-<p>Pyramid 需要把对应搜索参数放在 <code>pyramid</code> 下：</p>
 <pre><code class="language-json">{
-    "pyramid": {
-        "ef_search": 200,
-        "rabitq_one_bit_search": true,
-        "rabitq_error_rate": 1.9
+    "ivf": {
+        "scan_buckets_count": 32,
+        "factor": 10.0
     }
 }
 </code></pre>
-<p>外部搜索参数仍命名为 <code>rabitq_one_bit_search</code>，但对 split 索引，它会使用
-<code>rabitq_bits_per_dim_base</code> 配置的全部 <code>x</code> 个 filter bits。
-<code>hgraph.rabitq_error_rate</code> 和 <code>pyramid.rabitq_error_rate</code> 可以分别为对应索引的
-单次搜索覆盖默认值，且不需要重建索引。原生 HGraph fused record 保存
-乘倍率前的几何误差尺度；HNSW-compatible fused <code>1+7</code> record 保留按规范
-默认值缩放的 metadata，并在查询时按相对该默认值的倍率应用 override。</p>
-<p>IVF 桶扫描会自动使用配置的 <code>x</code> 个 filter bits，不需要
-<code>rabitq_one_bit_search</code> 开关。<code>ivf.factor</code> 控制进入 supplement 重排的
-过滤阶段候选数（<code>factor * topk</code>）。</p>
-<h2 id="搜索流程"><a class="header" href="#搜索流程">搜索流程</a></h2>
-<p>split 搜索分为四个阶段：</p>
-<ol>
-<li>query 只做一次变换和归一化。residual IVF 使用原始变换 query 构建一份
-共享的 HighAcc lookup table。</li>
-<li>IVF 桶扫描只读取 packed x-bit filter record，并输出距离估计及可复用的
-量化 filter 内积。</li>
-<li>IVF 按 filter distance 保留 <code>factor * topk</code> 个候选；candidate heap 同时携带
-source bucket、offset 和 version，用于在并发更新时校验保存的内积。</li>
-<li>正常重排只读取 y-bit supplement，并与保存的 filter contribution 合并。只有
-候选无效或过期时的正确性 fallback 才重新读取 packed x bits。</li>
-</ol>
-<h2 id="编码和-bit-plane"><a class="header" href="#编码和-bit-plane">编码和 bit-plane</a></h2>
-<p>定义：</p>
-<pre><code class="language-text">d       = 变换后的维度
-x       = 每维 filter bit 数
-y       = 每维 supplement bit 数
-B       = x + y
-P       = ceil(d / 8)，一个 bit-plane 的字节数
-q_i     = 变换并归一化后的 query 坐标
-u_i     = 无符号 B-bit 底库码，0 &lt;= u_i &lt; 2^B
-</code></pre>
-<p>完整 code 的中心化表示为：</p>
-<pre><code class="language-text">c_B = (2^B - 1) / 2
-z_i = u_i - c_B
-N_B = sqrt(sum_i z_i^2)
-</code></pre>
-<p><code>PackIntoPlanes</code> 把 <code>u_i</code> 的每一个逻辑 bit 存成独立 bit-plane。filter 和
-supplement 的划分为：</p>
-<pre><code class="language-text">f_i = floor(u_i / 2^y)    # 高 x bits
-s_i = u_i mod 2^y         # 低 y bits
-u_i = 2^y * f_i + s_i
-</code></pre>
-<p>物理布局让高位 filter planes 连续存储：</p>
-<pre><code class="language-text">filter record:     logical B-1, B-2, ..., B-x
-supplement record: logical 0, 1, ..., y-1
-</code></pre>
-<p>因此图遍历只需扫描 <code>x * P</code> 字节的 plane payload；重排只额外读取 <code>y * P</code>
-字节的 plane payload，不计元数据和对齐。</p>
-<h2 id="datacell-布局"><a class="header" href="#datacell-布局">Datacell 布局</a></h2>
-<p><code>RaBitQSplitDataCell</code> 内部维护两个 <code>RaBitQSplitCodeStorage</code>。</p>
-<h3 id="filter-record"><a class="header" href="#filter-record">Filter record</a></h3>
-<p><code>x_bit_cell_</code> 中的 filter record 包含：</p>
-<pre><code class="language-text">x 个高位 bit-plane
-base norm
-x &gt; 1 时的 filter-code norm
-可选 MRQ residual norm
-IP/cosine 使用的可选 raw norm
-lower-bound error
-filter approximation error
-</code></pre>
-<p>每条向量的 filter plane payload 为：</p>
-<pre><code class="language-text">FilterPlanesSize = x * ceil(d / 8)
-</code></pre>
-<p>filter record 是图遍历的热数据。只要 x-bit 估计有效，图搜索和预取都不需要
-访问 supplement record。</p>
-<h3 id="supplement-record"><a class="header" href="#supplement-record">Supplement record</a></h3>
-<p><code>supplement_cell_</code> 中的 supplement record 包含：</p>
-<pre><code class="language-text">y 个低位 bit-plane
-full-code norm
-full-code approximation error
-当前 metric 和 transform 所需的其他元数据
-</code></pre>
-<p>每条向量的 supplement plane payload 为：</p>
-<pre><code class="language-text">SupplementPlanesSize = y * ceil(d / 8)
-</code></pre>
-<p>完整 code 的 payload 约为每条向量 <code>(x+y) * d / 8</code> 字节，此外还有对齐后的
-norm、error 和可选 transform 元数据。</p>
-<h2 id="x-bit-filter-距离和-lower-bound"><a class="header" href="#x-bit-filter-距离和-lower-bound">X-bit filter 距离和 lower bound</a></h2>
-<p>第 <code>i</code> 维 filter code 为 <code>f_i</code>，取值范围 <code>[0, 2^x - 1]</code>。定义：</p>
-<pre><code class="language-text">c_x   = (2^x - 1) / 2
-N_x   = sqrt(sum_i (f_i - c_x)^2)
-S_x   = sum_i q_i * f_i
-Q_sum = sum_i q_i
-rho_x = (S_x - c_x * Q_sum) / N_x
-</code></pre>
-<p>构建索引时，RaBitQ 保存 filter approximation error 的绝对值 <code>E_x</code>，并计算
-几何误差尺度：</p>
-<pre><code class="language-text">E_safe    = clamp(abs(E_x), 1e-5, 1)
-epsilon_x = sqrt(max(0, 1 - E_safe^2) / max(1, d - 1))
-</code></pre>
-<p>修正后的 filter 内积估计为：</p>
-<pre><code class="language-text">rho_hat_x = rho_x / abs(E_x)
-</code></pre>
-<p>对 L2，设 base norm 为 <code>N_o</code>、query norm 为 <code>N_q</code>，x-bit 距离和 lower bound 为：</p>
-<pre><code class="language-text">D_x = N_o^2 + N_q^2 - 2 * N_o * N_q * rho_hat_x
+<h3 id="c17-示例"><a class="header" href="#c17-示例">C++17 示例</a></h3>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
-LB = D_x
-     - 2 * N_o * N_q * rabitq_error_rate * epsilon_x / abs(E_x)
-</code></pre>
-<p>实现还会从 <code>LB</code> 中减去一个很小的浮点保护量。IP 和 cosine 会按各自的 metric
-换算误差项。</p>
-<p>lower bound 只用于安全地排除候选。<code>D_x</code> 是图遍历距离，最终排序使用完整的
-<code>x+y</code> 距离。</p>
-<h2 id="ivf-1-bit2-bit-和-3-bit-的-32-vector-fastscan-布局"><a class="header" href="#ivf-1-bit2-bit-和-3-bit-的-32-vector-fastscan-布局">IVF 1-bit、2-bit 和 3-bit 的 32-vector FastScan 布局</a></h2>
-<p>IVF split storage 使用 <code>x = 1..3</code> 时，<code>RaBitQSplitBucketDataCell</code> 会把每个桶
-按 32 个候选一组打包。桶内 packed blocks 是 filter code 唯一的持久化布局，
-其中保存面向 SIMD 的 filter planes 和紧凑元数据。只有正确性 fallback 或按 ID
-读取完整 code 时，才从 block 临时 unpack 单 lane x bits；正常 supplement 重排
-只读取独立的 y-bit record。</p>
-<p>设 <code>G = ceil(d / 8) * 2</code>，即单个 bitplane 的四维分组数。每组为每个候选保存
-一个四位 mask，32 个 mask 转置为 16 bytes。低 nibble 表示候选 <code>0..15</code>，
-高 nibble 表示候选 <code>16..31</code>；两部分均采用 lane 顺序
-<code>0, 8, 1, 9, ..., 7, 15</code>。多个 bitplane 保持分离，并按 plane-major 顺序连续
-存放。</p>
-<p>对于 <code>x = 1</code>，每组构建一个 16 项子集和表：</p>
-<pre><code class="language-text">LUT_g[m] = sum(q_(4g+j) for j in [0, 3] when bit_j(m) is set)
-</code></pre>
-<p>对于 <code>x = 2</code> 或 <code>x = 3</code>，设 bitplane 0 为最高位，中心化 LUT 为：</p>
-<pre><code class="language-text">weight(x, p) = 2^(x - p - 2)
-LUT_(p,g)[m] = weight(x, p) * sum((2 * bit_j(m) - 1) * q_(4g+j))
-</code></pre>
-<p>2-bit 的 plane 权重是 <code>{1, 0.5}</code>，3-bit 是 <code>{2, 1, 0.5}</code>。超出 <code>d</code> 的坐标
-按零处理。</p>
-<p>1-bit 和 2-bit 扫描使用一个 query 级统一 uint8 quantizer。3-bit 扫描对每个
-plane 独立量化，避免低权重 plane 因最高 plane 的值域大四倍而损失有效精度：</p>
-<pre><code class="language-text">delta[p] = (v_max[p] - v_min[p]) / 255
-plane_sum[p] ~= G * v_min[p] + delta[p] * sum LUT_u8[p][code]
-centered_ip ~= plane_sum[0] + plane_sum[1] + plane_sum[2]
-</code></pre>
-<p>3-bit scanner 对三个连续 plane 分别调用一次 <code>PQFastScanLookUp32</code>。总 shuffle
-分组数和 packed-code 大小仍是 <code>3 * G</code>，与单次合并扫描相同，但可以使用独立
-反量化 scale。</p>
-<p>对于 1-bit，使用 <code>sum(q)</code> 和 <code>sqrt(d)</code> 把 lookup sum 转换为归一化二值内积。
-对于 2-bit 和 3-bit，lookup sum 已是中心化内积，再除以保存的 filter-code
-norm。随后所有路径都使用 RaBitQ norm 和 error 元数据恢复过滤阶段距离。</p>
-<p>packed filter planes 后紧跟 32 个候选的元数据。桶尾不足 32 条的 block 用零码
-补齐，扫描器只返回有效候选。运行时会分派到 generic、SSE、AVX2 或 AVX-512
-实现。byte-LUT 反量化结果会保存为 <code>S_x</code> 并在最终 <code>x+y</code> 估计中复用，因此过滤与
-重排共享同一个 LUT 量化误差。更宽的 filter 继续使用
-bit-plane batch 路径。</p>
-<p>配置示例：</p>
-<pre><code class="language-json">{
-    "rabitq_bits_per_dim_base": 1,
-    "rabitq_bits_per_dim_precise": 7,
-    "rabitq_bits_per_dim_query": 32
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+int main() {
+    constexpr int64_t dim = 128;
+    constexpr int64_t num_vectors = 512;
+    std::vector&lt;int64_t&gt; ids(num_vectors);
+    std::vector&lt;float&gt; vectors(num_vectors * dim);
+    for (int64_t i = 0; i &lt; num_vectors; ++i) {
+        ids[i] = i;
+        for (int64_t d = 0; d &lt; dim; ++d) {
+            vectors[i * dim + d] = static_cast&lt;float&gt;((i * 11 + d) % 43) * 0.02F;
+        }
+    }
+
+    const std::string build_params = R"({
+        "dtype": "float32",
+        "metric_type": "l2",
+        "dim": 128,
+        "index_param": {
+            "base_quantization_type": "rabitq",
+            "precise_quantization_type": "rabitq",
+            "use_reorder": true,
+            "rabitq_bits_per_dim_query": 32,
+            "rabitq_bits_per_dim_base": 3,
+            "rabitq_bits_per_dim_precise": 5,
+            "rabitq_use_fht": true,
+            "max_degree": 32,
+            "ef_construction": 200
+        }
+    })";
+    auto index = vsag::Factory::CreateIndex("hgraph", build_params).value();
+
+    auto base = vsag::Dataset::Make();
+    base-&gt;NumElements(num_vectors)-&gt;Dim(dim)-&gt;Ids(ids.data())
+        -&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    index-&gt;Build(base);
+
+    auto query = vsag::Dataset::Make();
+    query-&gt;NumElements(1)-&gt;Dim(dim)-&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    const std::string search_params = R"({
+        "hgraph": {
+            "ef_search": 100,
+            "rabitq_one_bit_search": true,
+            "rabitq_error_rate": 1.9
+        }
+    })";
+    auto res = index-&gt;KnnSearch(query, 5, search_params).value();
+    std::cout &lt;&lt; "top-1 id=" &lt;&lt; res-&gt;GetIds()[0] &lt;&lt; "\n";
+    return 0;
 }
 </code></pre>
-<pre><code class="language-json">{
-    "rabitq_bits_per_dim_base": 2,
-    "rabitq_bits_per_dim_precise": 6,
-    "rabitq_bits_per_dim_query": 32
-}
-</code></pre>
-<pre><code class="language-json">{
-    "rabitq_bits_per_dim_base": 3,
-    "rabitq_bits_per_dim_precise": 5,
-    "rabitq_bits_per_dim_query": 32
-}
-</code></pre>
-<h3 id="gist1m-对比实验"><a class="header" href="#gist1m-对比实验">GIST1M 对比实验</a></h3>
-<p>下表对比传统 8-bit IVF RaBitQ 与 split 布局在
-<code>gist-960-euclidean.hdf5</code> 上的结果。数据集包含 1,000,000 条 960 维 L2
-base 向量；索引使用 1,024 个桶、100,000 条训练样本、16 个构建线程，并设置
-<code>rabitq_bits_per_dim_query = 32</code>。搜索使用单线程、扫描 32 个桶、<code>factor = 10</code>、
-top-10，共计时 5,000 次查询。split 搜索结果启用了上述 32-vector FastScan 布局。</p>
+<p>从同一份快照分别以纯内存、纯磁盘与混合 IO 加载检索的完整示例参见 <code>examples/cpp/323_index_hgraph_rabitq_split.cpp</code>。</p>
+<h2 id="参数说明"><a class="header" href="#参数说明">参数说明</a></h2>
+<h3 id="构建参数index_param"><a class="header" href="#构建参数index_param">构建参数（<code>index_param</code>）</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>布局</th><th style="text-align: right">构建时间（秒）</th><th style="text-align: right">构建 TPS</th><th style="text-align: right">索引内存（bytes）</th><th style="text-align: right">搜索 QPS</th><th style="text-align: right">平均延迟（ms）</th><th style="text-align: right">Recall@10</th></tr>
+<tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td>传统 RaBitQ 8-bit</td><td style="text-align: right">150.742</td><td style="text-align: right">6,633.840</td><td style="text-align: right">1,284,595,208</td><td style="text-align: right">17.767</td><td style="text-align: right">56.280</td><td style="text-align: right">0.9197</td></tr>
-<tr><td>Split RaBitQ 1+7</td><td style="text-align: right">551.701</td><td style="text-align: right">1,812.576</td><td style="text-align: right">1,450,355,304</td><td style="text-align: right">118.333</td><td style="text-align: right">8.447</td><td style="text-align: right">0.9019</td></tr>
-<tr><td>Split RaBitQ 2+6</td><td style="text-align: right">509.431</td><td style="text-align: right">1,962.974</td><td style="text-align: right">1,582,237,512</td><td style="text-align: right">74.786</td><td style="text-align: right">13.368</td><td style="text-align: right">0.9128</td></tr>
-<tr><td>Split RaBitQ 3+5</td><td style="text-align: right">496.873</td><td style="text-align: right">2,012.589</td><td style="text-align: right">1,702,580,248</td><td style="text-align: right">67.892</td><td style="text-align: right">14.726</td><td style="text-align: right">0.9094</td></tr>
+<tr><td><code>base_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>设为 <code>"rabitq"</code> 以启用 RaBitQ 基础编码。</td></tr>
+<tr><td><code>precise_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>与 <code>rabitq_bits_per_dim_precise</code> 一同设为 <code>"rabitq"</code> 以启用 <code>x+y</code> 拆分存储。</td></tr>
+<tr><td><code>use_reorder</code></td><td>bool</td><td><code>false</code></td><td>建议设为 <code>true</code>，使最终候选排序合并全部 <code>x + y</code> 比特距离。</td></tr>
+<tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td><code>1</code></td><td>图跳变或分桶扫描阶段读取的过滤位数 <code>x</code>（<code>1 &lt;= x &lt;= 8</code>）。</td></tr>
+<tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>未设置</td><td>重排阶段按需读取的补充位数 <code>y</code>（<code>1 &lt;= y &lt;= 8</code> 且 <code>x + y &lt;= 8</code>）。</td></tr>
+<tr><td><code>rabitq_bits_per_dim_query</code></td><td>int</td><td><code>32</code></td><td>查询向量量化位宽；拆分存储必须固定为 <code>32</code>。</td></tr>
+<tr><td><code>rabitq_error_rate</code></td><td>float</td><td><code>1.9</code></td><td><code>x</code> 位下界误差项的默认正数倍率。</td></tr>
+<tr><td><code>rabitq_use_fht</code></td><td>bool</td><td><code>false</code></td><td>使用 <code>O(dim log dim)</code> 快速 Hadamard 旋转替代稠密随机正交矩阵。</td></tr>
+<tr><td><code>rabitq_pca_dim</code></td><td>int</td><td><code>0</code></td><td>可选内置 PCA 降维维度（<code>0</code> 表示禁用；Tier 3 <code>rabitq_fused_datacell</code> 不支持 PCA）。</td></tr>
+<tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td>通过 CAQ 快速编码与标量 SIMD 构图加速多比特索引构建。</td></tr>
+<tr><td><code>fast_encode_rabitq_rounds</code></td><td>int</td><td><code>6</code></td><td><code>fast_encode_rabitq: true</code> 时的 CAQ 坐标微调轮数，范围 <code>[1, 32]</code>。</td></tr>
+<tr><td><code>base_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td><code>x</code> 位过滤存储的 IO 后端（未设置 <code>base_supplement_io_type</code> 时补充存储亦共用此后端）。</td></tr>
+<tr><td><code>base_supplement_io_type</code></td><td>string</td><td>未设置</td><td>为 <code>y</code> 位补充存储单独指定的 IO 后端（例如 <code>"async_io"</code> 或 <code>"buffer_io"</code>）。</td></tr>
+<tr><td><code>base_file_path</code></td><td>string</td><td><code>""</code></td><td>落盘过滤记录与默认派生补充记录的基础文件路径前缀。</td></tr>
+<tr><td><code>base_supplement_file_path</code></td><td>string</td><td><code>""</code></td><td>为落盘 <code>y</code> 位补充记录显式指定的独立文件路径。</td></tr>
 </tbody>
 </table>
 </div>
-<p>这些数据用于单机方案对比，并非通用的性能承诺。split storage 需要构建两路编码，
-并在内存中保存一份桶级 FastScan 副本；作为交换，filter 扫描不再为每个候选读取
-完整 8-bit code。在该负载中，2+6 的召回最接近传统 8-bit RaBitQ，同时搜索吞吐
-约提升 4.2 倍；1+7 的吞吐最高，但召回损失也更明显。</p>
-<h2 id="query-lookup-table-和-simd"><a class="header" href="#query-lookup-table-和-simd">Query lookup table 和 SIMD</a></h2>
-<p>当 <code>x = 2</code> 或 <code>x = 3</code> 时，query computer 会构建 FastScan 风格的 byte lookup
-table。每一行对应八个 query 坐标，并包含 256 个表项：</p>
-<pre><code class="language-text">LUT[block][byte_value]
-    = byte_value 在该 8-D block 中置位位置对应的 q_i 之和
-</code></pre>
-<p>随后每个 filter plane 的每个字节只需要查表一次，不必逐坐标解码八次。不同
-filter plane 再按二进制权重合成为 <code>S_x</code>。</p>
-<p>AVX2 和 AVX512 kernel 会同时 gather 多个 LUT 表项，并提供 batch-of-four 路径；
-scalar 实现作为可移植 fallback。关键入口为：</p>
-<ul>
-<li><code>RaBitQFloatMultiBitIPByLookup</code></li>
-<li><code>RaBitQFloatMultiBitIPBatch4ByLookup</code></li>
-<li><code>RaBitQFloatBuildByteIPLookupTable</code></li>
-</ul>
-<p>不在专用范围内的 x-bit 宽度仍由通用 bit-plane 计算路径支持。</p>
-<h2 id="reorder-只扫描-y-个-supplement-bits"><a class="header" href="#reorder-只扫描-y-个-supplement-bits">Reorder 只扫描 y 个 supplement bits</a></h2>
-<p>完整无符号 code 满足：</p>
-<pre><code class="language-text">sum_i q_i * u_i
-    = 2^y * sum_i q_i * f_i
-      + sum_i q_i * s_i
-</code></pre>
-<p>当 <code>x &gt;= 2</code> 时，HGraph fused 检索和 Pyramid fused 根图 KNN 会把遍历阶段算出的精确
-x-bit filter inner product 传给精排，并在读取补码时复用，
-因此 full rerank 只计算 y supplement planes 对应的第二项。对使用 x-bit lookup
-filter 的 L2 搜索，HGraph、IVF 和 Pyramid 会把之前计算的 filter distance
-作为 hint 传给 reorder。<code>ComputeDistWithSplitCodeAndFilterDist</code> 从 hint 恢复第一项，
-只从 y 个 supplement planes 计算第二项：</p>
-<pre><code class="language-text">full contribution = shifted filter contribution + supplement contribution
-</code></pre>
-<p>因此 fused <code>2+y</code>、<code>3+y</code>、<code>4+y</code> 会复用精确的 x-bit filter inner product，每个
-重排候选只扫描 y 个 supplement planes。HGraph fused 和 Pyramid fused 根图共享携带过滤码内积和完整距离的候选记录。普通 split 路径使用距离和 ID 记录候选。
-fused <code>1+y</code> 的遍历使用 4-bit query bit-plane 与 popcount 近似值；精确重排会
-重新计算它的 1-bit 精确贡献，因为该近似值不能作为精确 full-distance hint。
-如果没有可用 hint，代码会直接从两个 split records 计算相同的最终距离。</p>
-<h2 id="内存磁盘和混合-io"><a class="header" href="#内存磁盘和混合-io">内存、磁盘和混合 IO</a></h2>
-<p>如果没有单独配置 supplement IO，两个 record 使用相同的 base IO 类型。</p>
-<h3 id="两个-record-都在内存"><a class="header" href="#两个-record-都在内存">两个 record 都在内存</a></h3>
+<h3 id="搜索参数"><a class="header" href="#搜索参数">搜索参数</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>参数</th><th>所属对象</th><th>类型</th><th>默认值</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rabitq_one_bit_search</code></td><td><code>hgraph</code>、<code>pyramid</code></td><td>bool</td><td><code>false</code>（<code>hgraph</code>）、<code>true</code>（<code>pyramid</code> 拆分）</td><td>启用 <code>x</code> 位过滤遍历与几何下界剪枝（实际使用配置的全部 <code>x</code> 个过滤位）。</td></tr>
+<tr><td><code>rabitq_error_rate</code></td><td><code>hgraph</code>、<code>pyramid</code></td><td>float</td><td>构建期 <code>rabitq_error_rate</code></td><td>按单次查询覆盖下界误差正数倍率，无需重建索引。</td></tr>
+<tr><td><code>factor</code></td><td><code>ivf</code></td><td>float</td><td><code>2.0</code></td><td>IVF 扫描桶后按过滤距离保留 <code>factor * topk</code> 个候选进入 <code>y</code> 位补充码重排。</td></tr>
+</tbody>
+</table>
+</div>
+<p>在 <a href="../indexes/simq.html">SIMQ</a> 多向量索引上，可通过 <code>"rerank_quantization_type": "rabitq_split"</code> 搭配 <code>rabitq_bits_per_dim_base</code>（<code>[1, 7]</code>）、<code>rabitq_bits_per_dim_precise</code>（<code>[1, 7]</code>，<code>x + y &lt;= 8</code>）与查询期 <code>"rabitq_pruning": true</code> 启用静态多向量拆分精排。</p>
+<h2 id="内存磁盘与混合-io-模式"><a class="header" href="#内存磁盘与混合-io-模式">内存、磁盘与混合 IO 模式</a></h2>
+<p>未单独指定 <code>base_supplement_io_type</code> 时，过滤记录与补充记录共用 <code>base_io_type</code>：</p>
+<ol>
+<li><strong>纯内存模式</strong>（最低检索延迟）：
 <pre><code class="language-json">{
     "base_io_type": "block_memory_io"
 }
 </code></pre>
-<h3 id="两个-record-都在磁盘普通-split"><a class="header" href="#两个-record-都在磁盘普通-split">两个 record 都在磁盘（普通 split）</a></h3>
+</li>
+<li><strong>纯磁盘模式</strong>（普通拆分存储；VSAG 自动为过滤与补充记录创建独立底层文件，环境缺少 <code>libaio</code> 时自动从 <code>async_io</code> 回退至缓冲文件 IO）：
 <pre><code class="language-json">{
     "base_io_type": "async_io",
     "base_file_path": "/data/hgraph_rabitq_split"
 }
 </code></pre>
-<p>VSAG 会为 filter 和 supplement record 创建不同的 backing path。</p>
-<h3 id="filter-在内存supplement-在磁盘"><a class="header" href="#filter-在内存supplement-在磁盘">Filter 在内存，supplement 在磁盘</a></h3>
+</li>
+<li><strong>内存过滤码 + 磁盘补充码混合模式</strong>（推荐的大规模省内存形态——<code>x</code> 位图跳变或 IVF FastScan 块常驻内存，精排阶段仅批量读取 <code>y</code> 位补充记录）：
 <pre><code class="language-json">{
     "base_io_type": "block_memory_io",
     "base_supplement_io_type": "async_io",
-    "base_file_path": "/data/hgraph_rabitq_split"
+    "base_file_path": "/data/hgraph_rabitq_split",
+    "base_supplement_file_path": "/data/hgraph_rabitq_split.supplement"
 }
 </code></pre>
-<p>当前支持的 mixed-IO 组合把 <code>x_bit_cell_</code> 保存在 block memory，把
-<code>supplement_cell_</code> 放在 async IO。批量重排时，filter record 通过直接指针读取，
-<code>MultiRead</code> 只拉取 supplement records。可以显式设置
-<code>base_supplement_file_path</code>；否则 VSAG 根据 <code>base_file_path</code> 生成 supplement path。</p>
-<h2 id="序列化和加载"><a class="header" href="#序列化和加载">序列化和加载</a></h2>
-<p>使用标准的索引级序列化接口即可，业务侧不需要分别持久化两个 record。</p>
-<pre><code class="language-cpp">std::ofstream out("/path/to/index.bin", std::ios::binary);
-auto serialized = index-&gt;Serialize(out);
-
-auto loaded = vsag::Factory::CreateIndex("hgraph", index_params).value();
-std::ifstream in("/path/to/index.bin", std::ios::binary);
-auto deserialized = loaded-&gt;Deserialize(in);
-</code></pre>
-<p>split datacell 按以下顺序序列化：</p>
-<ol>
-<li>datacell 基础状态和 supplement IO type。</li>
-<li>filter storage。</li>
-<li>supplement storage。</li>
-<li>RaBitQ quantizer 状态。</li>
+</li>
 </ol>
-<p>创建目标索引时必须使用与序列化索引兼容的参数，尤其是 <code>dim</code>、<code>metric_type</code>、
-x/y bit 数和 query bits。修改编码参数需要重建索引；只调整搜索参数
-<code>hgraph.rabitq_error_rate</code> 或 <code>pyramid.rabitq_error_rate</code> 不需要。</p>
-<p>对于 fused 索引，codec model 随 split datacell 序列化，每个节点的 code 只在
-bottom-graph slab 中序列化一次。普通和 streaming 往返都会保留该布局，
-不会再生成一份随节点数增长的 split code 副本。</p>
-<h2 id="实现位置"><a class="header" href="#实现位置">实现位置</a></h2>
+<p>使用标准索引持久化接口（<code>SerializeStreaming</code> / <code>Index::Load</code> 或 <code>Serialize</code> / <code>Deserialize</code>，见<a href="../scenarios/persistence.html">持久化与序列化</a>）即可将两段存储打包为单一快照保存与加载。向预创建的索引执行 <code>Deserialize</code> 时，保持 <code>dim</code>、<code>metric_type</code>、<code>x</code>、<code>y</code> 与 <code>rabitq_bits_per_dim_query: 32</code> 一致，即可灵活切换目标 IO 模式。</p>
+<h2 id="工作原理"><a class="header" href="#工作原理">工作原理</a></h2>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/quantization/rabitq-hyperplane.svg" alt="RaBitQ：按坐标相对随机超平面的符号进行编码"><span class="img-wrapper"><img src="../figures/quantization/rabitq-hyperplane.svg" alt="RaBitQ：按坐标相对随机超平面的符号进行编码"></span></label></p>
+<p>每个 <code>B = x + y</code> 比特无符号码字 <code>u_i = 2^y * f_i + s_i</code> 按位平面拆分为连续的高 <code>x</code> 个有效位平面（过滤记录：含 <code>x * ceil(d / 8)</code> 字节位平面及模长、下界误差标量）与低 <code>y</code> 个位平面（补充记录：含 <code>y * ceil(d / 8)</code> 字节位平面及完整码元数据）。在 HGraph 与 Pyramid（<code>rabitq_one_bit_search: true</code>）中，SIMD 字节查表或 <code>popcount</code> 内核评估 <code>x</code> 位过滤距离，并利用几何下界（<code>rabitq_error_rate</code>）安全剪枝候选；在 <code>x</code> 为 <code>1..3</code> 的 IVF 中，桶内每 32 条候选转置打包为 SIMD FastScan 块（需满足 <code>buckets_per_data: 1</code> 且 <code>graph_build_threshold: 0</code>），筛选前 <code>factor * topk</code> 个候选。进入重排后，<code>x &gt;= 2</code> 路径直接复用粗排阶段算出的 <code>x</code> 位内积项，仅读取并计算 <code>y</code> 个补充位平面即可合成完整 <code>x+y</code> 位距离。</p>
+<h2 id="约束与常见问题"><a class="header" href="#约束与常见问题">约束与常见问题</a></h2>
+<ul>
+<li><strong>位宽与查询约束</strong>：必须满足 <code>1 &lt;= x &lt;= 8</code>、<code>1 &lt;= y &lt;= 8</code>、<code>x + y &lt;= 8</code> 且 <code>rabitq_bits_per_dim_query: 32</code>。若省略 <code>rabitq_bits_per_dim_precise</code>，索引会退回单记录标准 <a href="rabitq.html">RaBitQ</a> 路径。</li>
+<li><strong>保持 <code>use_reorder: true</code></strong>：关闭重排会跳过 <code>y</code> 位补充记录读取，仅凭 <code>x</code> 位近似过滤距离返回结果。</li>
+<li><strong>重建与运行时调参边界</strong>：修改 <code>x</code>、<code>y</code>、<code>metric_type</code>、<code>rabitq_use_fht</code> 或 <code>rabitq_pca_dim</code> 必须重建索引；修改查询参数中的 <code>hgraph.rabitq_error_rate</code>、<code>pyramid.rabitq_error_rate</code> 或 <code>ivf.factor</code> 无需重建。</li>
+</ul>
+<h2 id="实验性与旧版变体tier-3"><a class="header" href="#实验性与旧版变体tier-3">实验性与旧版变体（Tier 3）</a></h2>
+<h3 id="图与拆分编码融合布局rabitq_fused_experimental"><a class="header" href="#图与拆分编码融合布局rabitq_fused_experimental">图与拆分编码融合布局（<code>rabitq_fused_*</code>）<code>[Experimental]</code></a></h3>
+<p>在 <a href="../indexes/hgraph.html">HGraph</a> 与 <a href="../indexes/pyramid.html">Pyramid</a> 上，可显式开启融合布局，将底层图（或根图）邻接表与拆分 RaBitQ 编码并入 64 字节对齐的同一记录，使单次缓存行预取同时加载邻居 ID 与过滤位：</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>模块</th><th>文件 / 入口</th></tr>
+<tr><th>参数</th><th>所在位置</th><th>类型</th><th>默认值</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td>外部 x/y 参数映射</td><td><code>hgraph_param_mapping.cpp</code>、<code>pyramid.cpp</code></td></tr>
-<tr><td>split record 和 IO</td><td><code>src/datacell/rabitq_split_datacell.h</code></td></tr>
-<tr><td>plane 布局和 code 拆分</td><td><code>RaBitQuantizer::StoredPlaneIndex</code>、<code>SplitCode</code></td></tr>
-<tr><td>filter 距离和 lower bound</td><td><code>ComputeDistWithOneBitLowerBound</code></td></tr>
-<tr><td>直接计算 split distance</td><td><code>ComputeDistWithSplitCode</code></td></tr>
-<tr><td>使用 filter distance hint 的 reorder</td><td><code>ComputeDistWithSplitCodeAndFilterDist</code>、<code>ComputeDistWithSplitCodeAndFilterIP</code></td></tr>
-<tr><td>SIMD dispatch</td><td><code>src/simd/rabitq_simd.cpp</code></td></tr>
-<tr><td>AVX2 / AVX512 lookup kernel</td><td><code>src/simd/avx2.cpp</code>、<code>src/simd/avx512.cpp</code></td></tr>
-<tr><td>内存/磁盘/混合 IO 示例</td><td><code>examples/cpp/323_index_hgraph_rabitq_split.cpp</code></td></tr>
+<tr><td><code>rabitq_fused_datacell</code></td><td><code>index_param</code></td><td>bool</td><td><code>false</code></td><td><code>[Experimental]</code> 在 <code>hgraph</code> 或 <code>pyramid</code> 上启用图与拆分 RaBitQ 融合存储。</td></tr>
+<tr><td><code>rabitq_fused_layout</code></td><td><code>index_param</code></td><td>string</td><td><code>"inline"</code>（<code>hgraph</code>）、<code>"external_supplement"</code>（<code>pyramid</code>）</td><td><code>[Experimental]</code> <code>"inline"</code> 将邻居、<code>x</code> 位与 <code>y</code> 位同存于内存（仅 <code>hgraph</code>）；<code>"external_supplement"</code> 将 <code>y</code> 位外置到内存或磁盘。</td></tr>
+<tr><td><code>rabitq_fused_train_type</code></td><td><code>index_param</code></td><td>string</td><td><code>"kmeans"</code></td><td><code>[Experimental]</code> 16 簇残差编码器训练算法（<code>"kmeans"</code> 或 <code>"e_means"</code>）。</td></tr>
+<tr><td><code>rabitq_rerank_candidates</code></td><td><code>hgraph</code> 查询参数</td><td>int</td><td>未设置</td><td><code>[Experimental]</code> <code>external_supplement</code> 模式下单次查询执行完整 <code>x+y</code> 评分的候选数硬上限（<code>&gt;= topk</code>）。</td></tr>
 </tbody>
 </table>
 </div>
-<h2 id="使用注意"><a class="header" href="#使用注意">使用注意</a></h2>
+<p>融合布局约束：</p>
 <ul>
-<li>Pyramid 增量 <code>Add</code> 会在搜图和剪枝时使用有界的操作内缓存，复用解包后的标量编码；
-模型反序列化后同样生效，无需增加参数，持久化的 split record 格式保持不变。</li>
-<li>split storage 当前可用于 HGraph、IVF 和 Pyramid，并且要求 fp32 query code。
-Pyramid 的 split 索引默认启用 one-bit split 搜索路径；如需强制使用普通
-搜索路径，
-可以在 <code>pyramid</code> 搜索参数下传 <code>rabitq_one_bit_search: false</code>。</li>
-<li>支持 <code>l2</code>、<code>ip</code> 和 <code>cosine</code>。当 <code>x &gt;= 2</code> 时，canonical 普通 split 路径和
-HGraph fused 及 Pyramid fused 根图路径会为 L2 和内积直接复用精确 filter inner product；其他情况
-会安全地计算完整 split distance。</li>
-<li>融合布局支持 L2 和内积。HGraph inline 将两段码放在内存中。HGraph 和 Pyramid 的外置补码布局也支持将补码放在磁盘上。</li>
-<li>HGraph fused 在 <code>Build</code> 和反序列化后保持可变，支持构建后 <code>Add</code>、mark remove
-以及向量/ID/属性/extra-info 更新，但不支持 force remove。需要无锁只读检索
-路径时，显式调用 <code>SetImmutable</code>。</li>
-<li>启用 <code>support_duplicate: true</code> 时，重复向量 build probe 和展开 alias 的查询使用
-HGraph canonical searcher；fused slab 仍负责保存 code 和 graph。</li>
-<li>除非已经验证仅靠 x-bit 遍历距离能满足召回要求，否则应保持
-<code>use_reorder: true</code>。</li>
-<li>修改 x、y、metric 或 transform 参数后必须重建索引；在搜索参数中覆盖
-<code>hgraph.rabitq_error_rate</code> 或 <code>pyramid.rabitq_error_rate</code> 不需要重建。</li>
-<li>RaBitQ 通用说明见 <a href="rabitq.html">RaBitQ</a>，完整 HGraph 参数见
-<a href="../indexes/hgraph.html">HGraph 索引</a> 和 <a href="../indexes/pyramid.html">Pyramid 索引</a>。</li>
+<li><strong>位宽与度量限制</strong>：要求 <code>1 &lt;= x &lt;= 4</code>、<code>y &gt;= 1</code>、<code>x + y &lt;= 8</code>、<code>metric_type</code> 为 <code>"l2"</code> 或 <code>"ip"</code>（不支持 <code>"cosine"</code> 与 <code>rabitq_pca_dim &gt; 0</code>），且图存储必须驻留内存（<code>flat</code>）。</li>
+<li><strong>HGraph <code>"inline"</code> 生命周期</strong>：图、<code>x</code> 位过滤码与 <code>y</code> 位补充码均驻留内存；支持构建后 <code>Add</code>、<code>MARK_REMOVE</code>、原地更新、范围/迭代器/过滤检索，以及可选 <a href="../indexes/hgraph_mci_companion.html">HGraph MCI 伴随索引</a>（<code>use_mci: true</code>，见 <a href="../indexes/hgraph.html#fused-rabitq-与-mci-按通过率路由">HGraph fused 与 MCI 路由</a>）。确认只读后调用 <code>SetImmutable()</code> 可移除节点锁。不支持 <code>FORCE_REMOVE</code>、<code>deduplicate_storage</code>、<code>use_reverse_edges</code>、<code>Merge</code>、<code>Tune</code> 与 <code>Clone</code>。</li>
+<li><strong><code>"external_supplement"</code> 生命周期</strong>：融合邻居与 <code>x</code> 位过滤码驻留内存，<code>y</code> 位补充码可放内存或磁盘（<code>base_supplement_io_type: "async_io"</code>）。在 HGraph 上需开启 <code>use_reorder: true</code>，单次查询以单线程展开图，不支持范围或迭代器检索；启用 <code>search_no_lock: true</code> 前须先调用 <code>SetImmutable()</code> 并设置 <code>parallelism: 1</code>（若存在共轭图需设 <code>use_conjugate_graph_search: false</code>）。Pyramid 根图融合拆分配置与 <code>examples/cpp/115_index_pyramid_fused_split.cpp</code> 详见 <a href="../indexes/pyramid.html#pyramid-fused-split">Pyramid fused split</a>。</li>
+</ul>
+<h2 id="相关页面"><a class="header" href="#相关页面">相关页面</a></h2>
+<ul>
+<li><a href="./">量化总览</a></li>
+<li><a href="rabitq.html">RaBitQ</a></li>
+<li><a href="../scenarios/disk_search.html">磁盘与低内存检索</a></li>
+<li><a href="../indexes/hgraph.html">HGraph</a> · <a href="../indexes/ivf.html">IVF</a> · <a href="../indexes/pyramid.html">Pyramid</a></li>
 </ul>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../quantization/saq.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../quantization/rabitq.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../advanced/quantization_transform.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../quantization/pq.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -758,11 +773,11 @@ HGraph canonical searcher；fused slab 仍负责保存 code 和 graph。</li>
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../quantization/saq.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../quantization/rabitq.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../advanced/quantization_transform.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../quantization/pq.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,95 +524,39 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="rabitq"><a class="header" href="#rabitq">RaBitQ</a></h1>
-<p><code>rabitq</code> is VSAG’s binary / low-bit quantizer. In its default mode each
-coordinate is encoded with <strong>1 bit</strong>, giving the highest compression ratio
-of any built-in quantizer. On HGraph, IVF, and Pyramid, an <code>x+y</code> split mode stores
-low-bit base codes as <code>x</code> filter bits plus <code>y</code> supplement bits, so graph traversal
-or IVF bucket scanning can use
-only the filter code and re-ranking can fetch only the supplement bits it needs.</p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/quantization/rabitq-hyperplane.svg" alt="RaBitQ: encode each coordinate by its sign relative to a random hyperplane"><span class="img-wrapper"><img src="../figures/quantization/rabitq-hyperplane.svg" alt="RaBitQ: encode each coordinate by its sign relative to a random hyperplane"></span></label></p>
-<blockquote>
-<p>Implementation: <code>src/quantization/rabitq_quantization/rabitq_quantizer.cpp</code>,
-parameter file <code>rabitq_quantizer_parameter.cpp</code>.
-For the complete split layout, lower-bound formula, and IO modes,
-see <a href="rabitq_split.html">RaBitQ x+y Split</a>.</p>
-</blockquote>
-<h2 id="when-to-use-it"><a class="header" href="#when-to-use-it">When to use it</a></h2>
-<ul>
-<li><strong>Maximum compression.</strong> 1-bit codes are the smallest possible storage
-for dense vectors.</li>
-<li><strong>High-dim embeddings</strong> where rotation + binarization preserves enough
-geometry for nearest-neighbor search.</li>
-<li>Combined with a precise reorder store (<code>fp16</code> / <code>fp32</code>) — the standard
-recipe is “RaBitQ + reorder”, because the binary distance is noisy on
-its own.</li>
-</ul>
-<p>For best accuracy, also enable <code>rabitq_use_fht: true</code> or wrap with a
-<a href="../advanced/quantization_transform.html">Transform Quantizer</a> chain such
-as <code>"pca, rom, rabitq"</code>.</p>
-<h2 id="memory-cost-codes-only"><a class="header" href="#memory-cost-codes-only">Memory cost (codes only)</a></h2>
-<ul>
-<li><code>rabitq_bits_per_dim_base = 1</code>: <code>ceil(dim / 8)</code> bytes per vector. With
-<code>dim = 768</code> that is 96 bytes (vs 3072 for fp32 → 32× smaller).</li>
-<li><code>rabitq_bits_per_dim_base = x</code> plus <code>rabitq_bits_per_dim_precise = y</code>
-on HGraph, IVF, or Pyramid: split mode stores roughly <code>(x + y) * dim / 8</code>
-bytes per vector
-for the RaBitQ code bytes. For example, <code>3+5</code> is about <code>dim</code> bytes per
-vector.</li>
-</ul>
-<h2 id="parameters"><a class="header" href="#parameters">Parameters</a></h2>
+                        <!-- vsag-doc
+tier: 1
+category: quantizer
+status: recommended
+languages: cpp, python
+-->
+<h1 id="rabitq"><a class="header" href="#rabitq">RaBitQ</a></h1>
+<p><code>rabitq</code> is VSAG’s randomized binary and low-bit quantizer, encoding each coordinate with <code>1</code> bit by default (<code>ceil(dim / 8)</code> code bytes per vector, a 32x code reduction relative to <a href="fp32.html"><code>fp32</code></a>) or up to <code>8</code> bits. On <a href="../indexes/hgraph.html">HGraph</a>, <a href="../indexes/ivf.html">IVF</a>, <a href="../indexes/lazy_hgraph.html">LazyHGraph</a>, and <a href="../indexes/pyramid.html">Pyramid</a>, it also supports an <a href="rabitq_split.html"><code>x+y</code> split layout</a> that scans <code>x</code> filter bits during traversal and fetches <code>y</code> supplement bits only during reranking.</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Key</th><th>Type</th><th>Default</th><th>Meaning</th></tr>
+<tr><th>Capability</th><th>Value</th></tr>
 </thead>
 <tbody>
-<tr><td><code>pca_dim</code></td><td>int</td><td><code>0</code> (= input dim)</td><td>Optional PCA preprocessing dimension applied inside RaBitQ. <code>0</code> means no PCA reduction (<code>rabitq_quantizer_parameter.cpp:30-32</code>).</td></tr>
-<tr><td><code>rabitq_bits_per_dim_query</code></td><td>int</td><td><code>32</code></td><td>Bits per dimension used to encode the <strong>query</strong> during search. Allowed values: <code>4</code> or <code>32</code> (<code>rabitq_quantizer_parameter.cpp:38-43</code>).</td></tr>
-<tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td><code>1</code></td><td>In standard RaBitQ, bits per dimension for the stored base code. In HGraph/IVF/Pyramid <code>x+y</code> split mode, this external key means <code>x</code>, the filter bits used during filtering. Allowed range <code>[1, 8]</code>.</td></tr>
-<tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>unset</td><td>HGraph/IVF/Pyramid split-mode key. When present with <code>base_quantization_type: "rabitq"</code> and <code>precise_quantization_type: "rabitq"</code>, this means <code>y</code>, the supplement bits used for reorder/full-distance refinement. The sum <code>x + y</code> must be <code>&lt;= 8</code>.</td></tr>
-<tr><td><code>rabitq_error_rate</code></td><td>float</td><td><code>1.9</code></td><td>Default lower-bound error multiplier for HGraph/IVF/Pyramid split search; must be finite and positive. It can be overridden per search under the <code>hgraph</code> or <code>pyramid</code> object.</td></tr>
-<tr><td><code>use_fht</code></td><td>bool</td><td><code>false</code></td><td>If <code>true</code>, applies a Fast Hadamard Transform rotation before binarization. Improves accuracy on anisotropic data with cheap O(dim log dim) cost (<code>rabitq_quantizer_parameter.cpp:76-78</code>).</td></tr>
-<tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td>For stored codes wider than one bit, use CAQ-based fast encoding. Set to <code>false</code> to retain the exact RaBitQ encoder. The setting is ignored for one-bit codes.</td></tr>
-<tr><td><code>fast_encode_rabitq_rounds</code></td><td>int</td><td><code>6</code></td><td>Number of CAQ coordinate-adjustment rounds. Allowed range: <code>[1, 32]</code>. Each coordinate moves by at most one level per round.</td></tr>
+<tr><td><code>base_quantization_type</code></td><td><code>"rabitq"</code> (set <code>precise_quantization_type: "rabitq"</code> with <code>rabitq_bits_per_dim_precise</code> for <a href="rabitq_split.html"><code>x+y</code> split</a>)</td></tr>
+<tr><td>Tier / Status</td><td>Tier 1 — Recommended default (extreme compression and <code>x+y</code> split search)</td></tr>
+<tr><td>Bits per dim</td><td><code>1</code> default (<code>[1, 8]</code> configurable; <code>x + y &lt;= 8</code> in split mode)</td></tr>
+<tr><td>Needs training</td><td>Yes (<code>NEED_TRAIN</code> is <code>true</code>)</td></tr>
+<tr><td>Supported metrics</td><td><code>l2</code>, <code>ip</code>, <code>cosine</code></td></tr>
+<tr><td>Supported indexes</td><td><code>hgraph</code>, <code>ivf</code>, <code>lazy_hgraph</code>, <code>pyramid</code>, <code>brute_force</code> (split mode on <code>hgraph</code>, <code>ivf</code>, <code>lazy_hgraph</code>, <code>pyramid</code>, and <code>simq</code>)</td></tr>
+<tr><td>Recommended reorder pairing</td><td><code>use_reorder: true</code> with <code>precise_quantization_type: "fp16"</code> / <code>"fp32"</code> (1-bit mode) or <code>"rabitq"</code> (<code>x+y</code> split mode)</td></tr>
 </tbody>
 </table>
 </div>
-<p>Multi-bit RaBitQ uses an LVQ initialization followed by fixed-round coordinate
-adjustment when <code>fast_encode_rabitq</code> is enabled. This reduces code selection
-from approximately <code>O(2^B * dim * log(dim))</code> to <code>O(rounds * dim)</code> while keeping
-the existing code layout and query estimator. The implementation follows the
-CAQ component of <a href="https://arxiv.org/abs/2509.12086">SAQ</a>; use the exact fallback
-when measuring the quality/speed trade-off on a new dataset. These build-only
-settings do not affect index loading compatibility. VSAG uses a clean-room
-implementation and does not depend on the Apache-2.0 licensed
-<a href="https://github.com/howarlii/saq/">SAQ reference repository</a>.</p>
-<p>Index pages expose RaBitQ settings as top-level <code>index_param</code> keys:
-HGraph exposes <code>rabitq_pca_dim</code>, <code>rabitq_bits_per_dim_query</code>,
-<code>rabitq_bits_per_dim_base</code>, <code>rabitq_bits_per_dim_precise</code>,
-<code>rabitq_error_rate</code>, and <code>rabitq_use_fht</code>; IVF exposes
-<code>rabitq_pca_dim</code>, <code>rabitq_bits_per_dim_query</code>, <code>rabitq_bits_per_dim_base</code>,
-<code>rabitq_bits_per_dim_precise</code>,
-<code>rabitq_version</code>, <code>rabitq_error_rate</code>, and <code>rabitq_use_fht</code>; Pyramid exposes
-the PCA, base/query bit, and FHT keys for its base quantizer. The
-<code>rabitq_use_fht</code> key is an index-level alias for the quantizer’s internal
-<code>use_fht</code> key and is rewritten by the index layer.
-<code>fast_encode_rabitq</code> and <code>fast_encode_rabitq_rounds</code> are available on HGraph,
-IVF, and Pyramid and are propagated to both base and precise RaBitQ quantizers.</p>
-<p>For a normal first HGraph or Pyramid build with split RaBitQ and <code>fast_encode_rabitq=true</code>,
-the index first encodes all vectors into one unsigned-byte scalar code per dimension, together
-with the standard RaBitQ metadata and a separate 8-byte code sum per vector. It waits for
-the encoding phase before starting graph tasks. Those tasks use scalar SIMD kernels
-for code-code distances; the raw inner-product kernels are independent of the configured
-<code>x+y</code> bit count, while the quantizer still applies the matching quantization range and
-center. After construction, the scalar codes are packed
-once into bit planes and written to the persistent filter and supplement stores without
-rerunning PCA, ROM/FHT, or RaBitQ quantization. The temporary scalar records and code sums
-are released before <code>Build</code> returns. For an 8-bit total code the scalar and packed
-payloads have the same size; lower total bit counts trade extra build memory for faster
-graph-distance evaluation.</p>
-<p>Pyramid also uses the scalar SIMD build path described above for ordinary initial <code>Build</code> calls (NSW and ODescent), including <code>3+5</code> split configurations. Construction uses symmetric distances from the full <code>x+y</code>-bit codes, then packs filter/supplement records once and releases temporary storage. Setting <code>fast_encode_rabitq=false</code> selects the existing build path. Builds that use an imported Build Cache and subsequent <code>Add</code> calls do not enable this temporary build mode. Pyramid encodes in parallel when storage is preallocated and the IO supports it, and sequentially otherwise; both cases use scalar SIMD graph distances. For the optional fused root layout, see <a href="../indexes/pyramid.html#pyramid-fused-split">Pyramid fused split</a>.</p>
+<h2 id="when-to-choose"><a class="header" href="#when-to-choose">When to choose</a></h2>
+<ul>
+<li><strong>Choose 1-bit <code>rabitq</code> + <code>fp16</code> / <code>fp32</code> reorder</strong> when in-memory graph or bucket codes must be compressed as aggressively as possible (~96 code bytes at <code>dim = 768</code>) while precise vectors sit in RAM or on SSD (<a href="../scenarios/disk_search.html">Disk-Backed and Low-Memory Search</a>).</li>
+<li><strong>Choose <a href="rabitq_split.html">RaBitQ <code>x+y</code> Split</a></strong> (such as <code>3+5</code> or <code>2+6</code>) when you want ~1 byte per dimension total without maintaining a separate <code>fp16</code> or <code>fp32</code> copy, optionally placing the <code>y</code>-bit supplement on disk.</li>
+<li><strong>Choose <a href="sq_uniform.html">SQ8 Uniform</a> or <a href="sq.html">SQ8</a></strong> when RAM fits 1 byte per dimension for single-stage traversal with faster build throughput and minimal quantization variance.</li>
+<li><strong>Choose <a href="pqfs.html">PQ FastScan</a> or <a href="saq.html">SAQ</a></strong> when benchmarking alternative codebook or variance-segmented multi-bit encodings at 2–8 bits per dimension.</li>
+</ul>
+<h2 id="canonical-json-example"><a class="header" href="#canonical-json-example">Canonical JSON example</a></h2>
+<p>Standard 1-bit <code>rabitq</code> traversal with Fast Hadamard rotation (<code>rabitq_use_fht: true</code>) and <code>fp16</code> precise reranking on <a href="../indexes/hgraph.html">HGraph</a>:</p>
 <pre><code class="language-json">{
     "dtype": "float32",
     "metric_type": "l2",
@@ -400,65 +564,130 @@ graph-distance evaluation.</p>
     "index_param": {
         "base_quantization_type": "rabitq",
         "rabitq_use_fht": true,
-        "rabitq_pca_dim": 0,
         "rabitq_bits_per_dim_base": 1,
         "rabitq_bits_per_dim_query": 32,
-        "max_degree": 32,
-        "ef_construction": 300,
         "use_reorder": true,
-        "precise_quantization_type": "fp32"
+        "precise_quantization_type": "fp16",
+        "max_degree": 32,
+        "ef_construction": 300
     }
 }
 </code></pre>
-<p>Swap to the higher-accuracy <code>x+y</code> split mode by setting both base and precise
-quantization to RaBitQ and providing <code>rabitq_bits_per_dim_precise</code>. HGraph, IVF, and
-Pyramid then automatically select the split datacell. In the example below, filtering uses
-<code>x = 3</code> filter bits and reorder reads only <code>y = 5</code> supplement bits:</p>
+<p>Switch to <code>3+5</code> <a href="rabitq_split.html"><code>x+y</code> split mode</a> by setting both <code>base_quantization_type</code> and <code>precise_quantization_type</code> to <code>"rabitq"</code> and adding <code>rabitq_bits_per_dim_precise</code>:</p>
 <pre><code class="language-json">{
-    "base_quantization_type": "rabitq",
-    "precise_quantization_type": "rabitq",
-    "rabitq_bits_per_dim_base": 3,
-    "rabitq_bits_per_dim_precise": 5,
-    "rabitq_use_fht": true
+    "dtype": "float32",
+    "metric_type": "l2",
+    "dim": 768,
+    "index_param": {
+        "base_quantization_type": "rabitq",
+        "precise_quantization_type": "rabitq",
+        "use_reorder": true,
+        "rabitq_bits_per_dim_base": 3,
+        "rabitq_bits_per_dim_precise": 5,
+        "rabitq_bits_per_dim_query": 32,
+        "rabitq_use_fht": true,
+        "max_degree": 32,
+        "ef_construction": 300
+    }
 }
 </code></pre>
-<h2 id="training"><a class="header" href="#training">Training</a></h2>
-<p><code>NEED_TRAIN</code> is set. Training learns the rotation and per-dimension
-statistics that make the 1-bit encoding well-balanced. The optional FHT
-rotation is fixed (not learned), so it adds no extra training cost; PCA
-preprocessing (when <code>pca_dim &gt; 0</code>) trains a projection matrix.</p>
-<h2 id="metric-compatibility"><a class="header" href="#metric-compatibility">Metric compatibility</a></h2>
-<p><code>l2</code>, <code>ip</code>, <code>cosine</code> — all supported. The binary distance kernel is a
-popcount over XORed code words; for <code>ip</code> / <code>cosine</code> the implementation
-also tracks a residual norm so the inner-product estimate is unbiased.</p>
-<h2 id="tips"><a class="header" href="#tips">Tips</a></h2>
+<h3 id="c17-snippet"><a class="header" href="#c17-snippet">C++17 snippet</a></h3>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+int main() {
+    constexpr int64_t dim = 128;
+    constexpr int64_t num_vectors = 512;
+    std::vector&lt;int64_t&gt; ids(num_vectors);
+    std::vector&lt;float&gt; vectors(num_vectors * dim);
+    for (int64_t i = 0; i &lt; num_vectors; ++i) {
+        ids[i] = i;
+        for (int64_t d = 0; d &lt; dim; ++d) {
+            vectors[i * dim + d] = static_cast&lt;float&gt;((i * 13 + d) % 41) * 0.02F;
+        }
+    }
+
+    const std::string params = R"({
+        "dtype": "float32",
+        "metric_type": "l2",
+        "dim": 128,
+        "index_param": {
+            "base_quantization_type": "rabitq",
+            "rabitq_use_fht": true,
+            "rabitq_bits_per_dim_base": 1,
+            "rabitq_bits_per_dim_query": 32,
+            "use_reorder": true,
+            "precise_quantization_type": "fp16",
+            "max_degree": 32,
+            "ef_construction": 200
+        }
+    })";
+    auto index = vsag::Factory::CreateIndex("hgraph", params).value();
+
+    auto base = vsag::Dataset::Make();
+    base-&gt;NumElements(num_vectors)-&gt;Dim(dim)-&gt;Ids(ids.data())
+        -&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    index-&gt;Build(base);
+
+    auto query = vsag::Dataset::Make();
+    query-&gt;NumElements(1)-&gt;Dim(dim)-&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    auto res = index-&gt;KnnSearch(query, 5, R"({"hgraph": {"ef_search": 100}})").value();
+    std::cout &lt;&lt; "top-1 id=" &lt;&lt; res-&gt;GetIds()[0] &lt;&lt; "\n";
+    return 0;
+}
+</code></pre>
+<p>See <code>examples/cpp/323_index_hgraph_rabitq_split.cpp</code> for a complete runnable split-mode example.</p>
+<h2 id="parameters"><a class="header" href="#parameters">Parameters</a></h2>
+<p>Pass RaBitQ configuration keys at the top level of <code>index_param</code> on <code>hgraph</code>, <code>ivf</code>, <code>lazy_hgraph</code> (<code>hgraph</code> sub-object), and <code>pyramid</code>:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td><code>1</code></td><td>Stored bits per dimension in <code>[1, 8]</code> for standard mode, or filter bits <code>x</code> in <a href="rabitq_split.html"><code>x+y</code> split mode</a>.</td></tr>
+<tr><td><code>rabitq_bits_per_dim_query</code></td><td>int</td><td><code>32</code></td><td>Query quantization width (<code>4</code> or <code>32</code>; split mode requires <code>32</code>).</td></tr>
+<tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>unset</td><td>Supplement bits <code>y</code> (<code>1 &lt;= y &lt;= 8</code>, <code>x + y &lt;= 8</code>) when both base and precise types are <code>"rabitq"</code>.</td></tr>
+<tr><td><code>rabitq_error_rate</code></td><td>float</td><td><code>1.9</code></td><td>Positive lower-bound error multiplier for split search; overridable per query on <code>hgraph</code> and <code>pyramid</code>.</td></tr>
+<tr><td><code>rabitq_use_fht</code></td><td>bool</td><td><code>false</code></td><td>Replace the dense orthogonal matrix with an <code>O(dim log dim)</code> Fast Hadamard rotation before quantization.</td></tr>
+<tr><td><code>rabitq_pca_dim</code></td><td>int</td><td><code>0</code></td><td>Optional internal PCA target dimension (<code>0</code> keeps the original input dimension without PCA).</td></tr>
+<tr><td><code>rabitq_version</code></td><td>string</td><td><code>"standard"</code></td><td>IVF mode selector (<code>"standard"</code> or <code>"split"</code>; set automatically when <code>rabitq_bits_per_dim_precise</code> is provided).</td></tr>
+<tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td>Enable <code>O(rounds * dim)</code> CAQ fast encoding for multi-bit codes (<code>&gt; 1</code> bit); ignored for 1-bit codes.</td></tr>
+<tr><td><code>fast_encode_rabitq_rounds</code></td><td>int</td><td><code>6</code></td><td>Number of CAQ coordinate-adjustment rounds in <code>[1, 32]</code> when <code>fast_encode_rabitq</code> is <code>true</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<p>On <a href="../indexes/brute_force.html">BruteForce</a>, <code>"base_quantization_type": "rabitq"</code> uses the built-in 1-bit defaults without exposing <code>rabitq_*</code> tuning keys.</p>
+<h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/quantization/rabitq-hyperplane.svg" alt="RaBitQ: encode each coordinate by its sign relative to a random hyperplane"><span class="img-wrapper"><img src="../figures/quantization/rabitq-hyperplane.svg" alt="RaBitQ: encode each coordinate by its sign relative to a random hyperplane"></span></label></p>
+<p>During training, RaBitQ prepares a random orthogonal rotation (or a fixed Fast Hadamard Transform when <code>rabitq_use_fht: true</code>, optionally preceded by PCA when <code>rabitq_pca_dim &gt; 0</code>) so coordinate energy is distributed evenly across axes. Each rotated vector is quantized into 1-bit hyperplane signs (<code>ceil(dim / 8)</code> code bytes) or <code>[2, 8]</code>-bit grid levels alongside compact norm and error-correction scalars. Multi-bit builds (<code>fast_encode_rabitq: true</code>) initialize codes with lattice quantization and refine them in fixed CAQ rounds, accelerating HGraph and Pyramid graph construction with temporary scalar SIMD distances before packing final bit planes. At query time, bitwise popcount or byte lookup-table SIMD kernels compute unbiased inner-product and distance estimates, while <code>use_reorder: true</code> removes binary quantization noise on the final top-k candidates.</p>
+<h2 id="constraints-and-pitfalls"><a class="header" href="#constraints-and-pitfalls">Constraints and pitfalls</a></h2>
 <ul>
-<li><strong>Always enable reorder</strong> unless you have validated that 1-bit recall
-is acceptable on your data. <code>use_reorder: true</code> +
-<code>precise_quantization_type: "fp32"</code> is the safe default.</li>
-<li><strong>Rotate first.</strong> For un-normalized data, set <code>rabitq_use_fht: true</code> or
-use a <code>tq</code> chain that includes <code>rom</code> / <code>fht</code>.</li>
-<li><strong>Split mode for accuracy.</strong> HGraph/IVF/Pyramid <code>x+y</code> split keeps an
-<code>x</code>-bit fast path for filtering and adds <code>y</code> supplement bits for re-ranking; expect
-significantly higher recall than pure 1-bit when using more total bits.</li>
+<li><strong>Always pair 1-bit codes with reranking:</strong> standalone 1-bit distances carry high variance; enable <code>use_reorder: true</code> with <code>"fp16"</code>, <code>"fp32"</code>, or <a href="rabitq_split.html"><code>x+y</code> split</a> supplement bits unless 1-bit recall has been validated on your dataset.</li>
+<li><strong>Decorrelate anisotropic data:</strong> enable <code>rabitq_use_fht: true</code> (especially for latency-sensitive single-query workloads) or wrap RaBitQ in a <a href="quantization_transform.html">Transform Quantizer</a> chain such as <code>"pca, rom, rabitq"</code>.</li>
+<li><strong>Snapshot compatibility of fast encoding:</strong> <code>fast_encode_rabitq</code> and <code>fast_encode_rabitq_rounds</code> are build-only controls; serialized snapshots load identically regardless of which encoder built them.</li>
 </ul>
 <h2 id="related-pages"><a class="header" href="#related-pages">Related pages</a></h2>
 <ul>
-<li><a href="../advanced/quantization_transform.html">Transform Quantizer</a></li>
-<li><a href="../indexes/hgraph.html">HGraph index</a></li>
-<li><a href="rabitq_split.html">RaBitQ x+y Split</a></li>
 <li><a href="./">Quantization overview</a></li>
+<li><a href="rabitq_split.html">RaBitQ x+y Split</a></li>
+<li><a href="quantization_transform.html">Transform Quantizer (TQ)</a></li>
+<li><a href="../indexes/hgraph.html">HGraph</a></li>
 </ul>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../quantization/pqfs.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../quantization/sq_uniform.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../quantization/saq.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../quantization/rabitq_split.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -468,11 +697,11 @@ significantly higher recall than pure 1-bit when using more total bits.</li>
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../quantization/pqfs.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../quantization/sq_uniform.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../quantization/saq.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../quantization/rabitq_split.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

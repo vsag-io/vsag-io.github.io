@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-74594e1f.js";
+            window.path_to_searchindex_js = "../searchindex-3c07eac1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba16e64.js"></script>
+        <script src="../toc-1a5699f5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,15 +524,15 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="离线--内网环境构建"><a class="header" href="#离线--内网环境构建">离线 / 内网环境构建</a></h1>
-<p>VSAG 在 CMake <strong>配置 / 构建阶段</strong>会下载一批第三方库（通过 <code>ExternalProject_Add</code>
-与 <code>FetchContent</code>）。在没有外网访问、或网络较慢 / 受限的机器上，这些下载可能失败或
-超时。本文介绍如何把每个依赖指向<strong>本地路径</strong>或<strong>内网镜像</strong>（内网 HTTP 服务、对象
-存储、Artifactory 等），从而在完全离线的环境中完成编译。</p>
+                        <!-- vsag-doc
+tier: 3
+category: project
+status: specialized
+-->
+<h1 id="离线--内网环境构建"><a class="header" href="#离线--内网环境构建">离线 / 内网环境构建</a></h1>
+<p>VSAG 在 CMake 配置与构建阶段通过 <code>ExternalProject_Add</code> 和 <code>FetchContent</code> 下载第三方依赖。在无外网或受限网络环境中，可将各依赖指向本地压缩包或内网镜像（内网 HTTP 服务、对象存储、Artifactory 等）以离线完成编译。</p>
 <h2 id="第三方下载的解析顺序"><a class="header" href="#第三方下载的解析顺序">第三方下载的解析顺序</a></h2>
-<p>对每一个需要下载的依赖，VSAG 会构造一个候选 URL <em>列表</em>，由 CMake <strong>按顺序</strong>依次尝试，
-命中第一个成功的即停止。以 <code>antlr4</code> 为代表
-（<a href="https://github.com/antgroup/vsag/blob/main/extern/antlr4/antlr4.cmake"><code>extern/antlr4/antlr4.cmake</code></a>）：</p>
+<p>对每个需下载的依赖，VSAG 会构造有序候选 URL 列表，由 CMake 依次尝试并使用第一个成功的来源。以 <code>antlr4</code>（<a href="https://github.com/antgroup/vsag/blob/main/extern/antlr4/antlr4.cmake"><code>extern/antlr4/antlr4.cmake</code></a>）为例：</p>
 <pre><code class="language-cmake">set (antlr4_urls
     https://github.com/antlr/antlr4/archive/refs/tags/4.13.2.tar.gz
 )
@@ -323,48 +543,29 @@ ExternalProject_Add (antlr4
     URL_HASH MD5=3b75610fc8a827119258cba09a068be5
     ...)
 </code></pre>
-<p>因此解析顺序为：</p>
+<p>解析优先级如下：</p>
 <ol>
-<li>当前分支确切依赖标识符对应的<strong>固定版本变量（pinned variable）</strong>
-<code>VSAG_THIRDPARTY_&lt;LIB&gt;_&lt;PIN_SUFFIX&gt;</code>。</li>
-<li>未带版本的 <code>VSAG_THIRDPARTY_&lt;LIB&gt;</code>，作为已弃用的兼容兜底。如果两者都设置，固定版本变量优先。</li>
-<li>权威的<strong>上游</strong> URL（一个或多个，来自 GitHub / 项目发布页）。</li>
+<li><strong>固定版本变量</strong> <code>VSAG_THIRDPARTY_&lt;LIB&gt;_&lt;PIN_SUFFIX&gt;</code>（对应当前分支的确切依赖版本）。</li>
+<li><strong>未带版本的旧变量</strong> <code>VSAG_THIRDPARTY_&lt;LIB&gt;</code>（已弃用的兼容兜底；设置固定版本变量时忽略）。</li>
+<li><strong>上游默认 URL</strong>（定义在 <code>extern/&lt;lib&gt;/&lt;lib&gt;.cmake</code> 中）。</li>
 </ol>
-<p>VSAG 不提供项目控制的压缩包镜像。如需使用本地或内网镜像，请设置固定版本变量（推荐），
-或临时使用已弃用的旧变量。</p>
-<p>只会读取当前分支确切 pin 对应的固定版本变量。其他版本的变量可以一直保留在环境中，它们会被
-忽略，因此同一个 CI 镜像或 shell 配置可以安全地支持多个 VSAG 分支。</p>
+<p>VSAG 不维护官方镜像源。CMake 只读取当前分支确切 pin 对应的变量，其余版本的变量会被忽略，因此同一套 CI 镜像或 shell 环境可以同时配置多个 VSAG 分支的依赖变量。</p>
 <h2 id="固定版本变量命名"><a class="header" href="#固定版本变量命名">固定版本变量命名</a></h2>
-<p>后缀由确切的固定标识符生成：</p>
+<p>后缀 <code>&lt;PIN_SUFFIX&gt;</code> 由依赖的固定版本标识符派生：</p>
 <ul>
-<li>数字版本会去掉一个开头的 <code>v</code>/<code>V</code>，以及紧挨数字之前的依赖名装饰；ASCII 字母转为大写，
-其他字符的连续段替换为一个下划线。因此 <code>10.2.1</code> 和 <code>v10.2.1</code> 得到 <code>10_2_1</code>，
-<code>hdf5_1.14.4</code> 得到 <code>1_14_4</code>，<code>yaml-cpp-0.9.0</code> 得到 <code>0_9_0</code>。</li>
-<li>完整提交哈希得到 <code>COMMIT_&lt;12_HEX&gt;</code>，例如
-<code>VSAG_THIRDPARTY_CPUINFO_COMMIT_CA678952A9A8</code>。</li>
-<li>其他标签或 ref 得到 <code>TAG_&lt;NORMALIZED&gt;_H&lt;12_HEX&gt;</code>。十六进制部分是对大小写敏感的确切
-标识符计算 SHA-256 后的大写前缀，所以规范化后相同的不同拼写仍可区分。</li>
-<li>同一依赖的两个 pin 若在 12 个十六进制字符处冲突，两边会确定性地逐字符扩展。如果完整哈希
-或摘要仍无法区分，配置会失败，而不会接受有歧义的名称。</li>
+<li><strong>数字版本号</strong>去掉开头单个 <code>v</code>/<code>V</code> 及紧邻数字前的库名前缀，ASCII 字母转大写，其余连续字符合并为 <code>_</code>。例如 <code>10.2.1</code> 和 <code>v10.2.1</code> 得到 <code>10_2_1</code>，<code>hdf5_1.14.4</code> 得到 <code>1_14_4</code>，<code>yaml-cpp-0.9.0</code> 得到 <code>0_9_0</code>。</li>
+<li><strong>完整提交哈希</strong>生成 <code>COMMIT_&lt;12_HEX&gt;</code>，例如 <code>VSAG_THIRDPARTY_CPUINFO_COMMIT_CA678952A9A8</code>。</li>
+<li><strong>其他标签或 ref</strong> 生成 <code>TAG_&lt;NORMALIZED&gt;_H&lt;12_HEX&gt;</code>，其中 <code>&lt;12_HEX&gt;</code> 为对大小写敏感的原始标识符取 SHA-256 后的大写前缀。</li>
+<li>同一依赖若在 12 位十六进制处冲突，变量名会逐字符确定性扩展；完整摘要仍无法区分时，CMake 配置直接报错。</li>
 </ul>
 <h2 id="开始前的关键事项"><a class="header" href="#开始前的关键事项">开始前的关键事项</a></h2>
 <ul>
-<li><strong>取值可以是本地路径，也可以是 URL。</strong> 支持绝对文件路径
-（<code>/data/deps/fmt-10.2.1.tar.gz</code>）、<code>file://</code> URL，或任意 <code>http(s)://</code> URL——
-包括内网 HTTP 服务或对象存储。</li>
-<li><strong>依然会校验压缩包哈希。</strong> 每个依赖都声明了 <code>URL_HASH</code>（MD5 或 SHA256）。你镜像 /
-本地的压缩包必须与<strong>上游压缩包逐字节一致</strong>，否则 CMake 会因哈希不匹配而中止。最稳妥的
-做法是把上游原始文件下载一次，原封不动地重新托管。</li>
-<li><strong>覆盖项在配置阶段读取。</strong> 如果你在上一次配置之后修改了变量，请重新执行 CMake 配置或
-先运行 <code>make clean</code>，新值才会生效。</li>
-<li><strong>请使用非空值，否则就不要设置。</strong> CMake 把“已 export 但为空”的变量视为<em>已定义</em>，因此
-<code>export VSAG_THIRDPARTY_FMT_10_2_1=</code> 会把一个空项 prepend 到 URL 列表里，导致下载失败。若要停用
-某个覆盖项，请 <code>unset</code> 它，而不要把它设为空字符串。</li>
-<li><strong>每个依赖相互独立。</strong> 没有单一的全局镜像变量；每个需要的依赖各自设置一个固定版本变量。
-你只需为本次构建实际拉取的依赖设置变量（见
-<a href="#我需要哪些依赖">我需要哪些依赖？</a>）。</li>
-<li><strong>日志中的确认信息。</strong> CMake 会报告依赖、pin、选中的来源类别与变量，以及兜底 / 弃用行为。
-由于 URL 可能包含凭据，日志不会打印变量值。</li>
+<li><strong>支持本地路径或 URL：</strong> 可传绝对路径（<code>/data/deps/fmt-10.2.1.tar.gz</code>）、<code>file://</code> URL 或任意 <code>http(s)://</code> URL。</li>
+<li><strong>保留哈希校验：</strong> 每个依赖都会校验 <code>URL_HASH</code>（MD5 或 SHA-256），镜像或本地压缩包必须与上游文件逐字节一致。</li>
+<li><strong>配置阶段读取：</strong> 修改环境变量后需重新运行 CMake 配置或先执行 <code>make clean</code>。</li>
+<li><strong>切勿设为空字符串：</strong> <code>export VSAG_THIRDPARTY_FMT_10_2_1=</code> 会被 CMake 视为已定义并插入空 URL。停用覆盖请使用 <code>unset</code>。</li>
+<li><strong>按依赖独立配置：</strong> 没有单一的全局镜像变量，只需配置当前构建实际拉取的依赖（见<a href="#我需要哪些依赖">我需要哪些依赖？</a>）。</li>
+<li><strong>日志脱敏：</strong> CMake 日志会打印命中的依赖、pin 与变量名，但不会输出可能含凭据的变量值。</li>
 </ul>
 <h2 id="环境变量"><a class="header" href="#环境变量">环境变量</a></h2>
 <div class="table-wrapper">
@@ -375,45 +576,31 @@ ExternalProject_Add (antlr4
 <tbody>
 <tr><td><code>VSAG_THIRDPARTY_JSON_3_11_3</code></td><td>nlohmann/json 3.11.3</td><td><code>github.com/nlohmann/json/.../v3.11.3.tar.gz</code></td><td>始终</td></tr>
 <tr><td><code>VSAG_THIRDPARTY_ANTLR4_4_13_2</code></td><td>ANTLR4 runtime 4.13.2</td><td><code>github.com/antlr/antlr4/.../4.13.2.tar.gz</code></td><td>始终</td></tr>
-<tr><td><code>VSAG_THIRDPARTY_OPENBLAS_0_3_34</code></td><td>OpenBLAS 0.3.34</td><td><code>github.com/OpenMathLib/OpenBLAS/.../OpenBLAS-0.3.34.tar.gz</code></td><td>默认 BLAS 后端（未使用系统库 / MKL 时）</td></tr>
+<tr><td><code>VSAG_THIRDPARTY_OPENBLAS_0_3_34</code></td><td>OpenBLAS 0.3.34</td><td><code>github.com/OpenMathLib/OpenBLAS/.../OpenBLAS-0.3.34.tar.gz</code></td><td>默认 BLAS（未使用系统 OpenBLAS 或 MKL 时）</td></tr>
 <tr><td><code>VSAG_THIRDPARTY_CPUINFO_COMMIT_CA678952A9A8</code></td><td>pytorch/cpuinfo</td><td><code>github.com/pytorch/cpuinfo/archive/ca678952...tar.gz</code></td><td>始终</td></tr>
-<tr><td><code>VSAG_THIRDPARTY_FMT_10_2_1</code></td><td>fmt 10.2.1</td><td><code>github.com/fmtlib/fmt/.../10.2.1.tar.gz</code></td><td>始终（除非使用系统 fmt）</td></tr>
+<tr><td><code>VSAG_THIRDPARTY_FMT_10_2_1</code></td><td>fmt 10.2.1</td><td><code>github.com/fmtlib/fmt/.../10.2.1.tar.gz</code></td><td>始终（未使用系统 <code>fmt</code> 时）</td></tr>
 <tr><td><code>VSAG_THIRDPARTY_THREAD_POOL_COMMIT_3507796E172D</code></td><td>log4cplus/ThreadPool</td><td><code>github.com/log4cplus/ThreadPool/archive/3507796e...tar.gz</code></td><td>始终</td></tr>
 <tr><td><code>VSAG_THIRDPARTY_TSL_1_4_0</code></td><td>Tessil/robin-map 1.4.0</td><td><code>github.com/Tessil/robin-map/.../v1.4.0.tar.gz</code></td><td>始终</td></tr>
 <tr><td><code>VSAG_THIRDPARTY_ROARINGBITMAP_3_0_1</code></td><td>CRoaring 3.0.1</td><td><code>github.com/RoaringBitmap/CRoaring/.../v3.0.1.tar.gz</code></td><td>始终</td></tr>
 <tr><td><code>VSAG_THIRDPARTY_CATCH2_3_7_1</code></td><td>Catch2 3.7.1</td><td><code>github.com/catchorg/Catch2/.../v3.7.1.tar.gz</code></td><td><code>ENABLE_TESTS=ON</code></td></tr>
-<tr><td><code>VSAG_THIRDPARTY_HDF5_1_14_4</code></td><td>HDF5 1.14.4</td><td><code>github.com/HDFGroup/hdf5/.../hdf5_1.14.4.tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code>（且 C++11 ABI）</td></tr>
-<tr><td><code>VSAG_THIRDPARTY_ARGPARSE_3_1</code></td><td>p-ranav/argparse 3.1</td><td><code>github.com/p-ranav/argparse/.../v3.1.tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code>（且 C++11 ABI）</td></tr>
-<tr><td><code>VSAG_THIRDPARTY_YAML_CPP_0_9_0</code></td><td>yaml-cpp 0.9.0</td><td><code>github.com/jbeder/yaml-cpp/.../yaml-cpp-0.9.0.tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code>（且 C++11 ABI）</td></tr>
-<tr><td><code>VSAG_THIRDPARTY_TABULATE_COMMIT_3A58301067BB</code></td><td>p-ranav/tabulate</td><td><code>github.com/p-ranav/tabulate/archive/3a583010...tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code>（且 C++11 ABI）</td></tr>
-<tr><td><code>VSAG_THIRDPARTY_HTTPLIB_0_35_0</code></td><td>cpp-httplib 0.35.0</td><td><code>github.com/yhirose/cpp-httplib/.../v0.35.0.tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code>（且 C++11 ABI）</td></tr>
+<tr><td><code>VSAG_THIRDPARTY_HDF5_1_14_4</code></td><td>HDF5 1.14.4</td><td><code>github.com/HDFGroup/hdf5/.../hdf5_1.14.4.tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code> 且 <code>ENABLE_CXX11_ABI=ON</code></td></tr>
+<tr><td><code>VSAG_THIRDPARTY_ARGPARSE_3_1</code></td><td>p-ranav/argparse 3.1</td><td><code>github.com/p-ranav/argparse/.../v3.1.tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code> 且 <code>ENABLE_CXX11_ABI=ON</code></td></tr>
+<tr><td><code>VSAG_THIRDPARTY_YAML_CPP_0_9_0</code></td><td>yaml-cpp 0.9.0</td><td><code>github.com/jbeder/yaml-cpp/.../yaml-cpp-0.9.0.tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code> 且 <code>ENABLE_CXX11_ABI=ON</code></td></tr>
+<tr><td><code>VSAG_THIRDPARTY_TABULATE_COMMIT_3A58301067BB</code></td><td>p-ranav/tabulate</td><td><code>github.com/p-ranav/tabulate/archive/3a583010...tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code> 且 <code>ENABLE_CXX11_ABI=ON</code></td></tr>
+<tr><td><code>VSAG_THIRDPARTY_HTTPLIB_0_35_0</code></td><td>cpp-httplib 0.35.0</td><td><code>github.com/yhirose/cpp-httplib/.../v0.35.0.tar.gz</code></td><td><code>ENABLE_TOOLS=ON</code> 且 <code>ENABLE_CXX11_ABI=ON</code></td></tr>
 </tbody>
 </table>
 </div>
-<blockquote>
-<p>每个依赖确切的上游 URL <strong>以及</strong>期望的 <code>URL_HASH</code>，其唯一权威来源是对应的
-<a href="https://github.com/antgroup/vsag/tree/main/extern"><code>extern/&lt;lib&gt;/&lt;lib&gt;.cmake</code></a>
-文件。镜像时（尤其是版本升级后）请以该文件为准。</p>
-</blockquote>
-<p>此处未列出的（不下载，因此无需覆盖）：<strong>Intel MKL</strong>（通过 <code>find_path</code> 在主机上查找）。</p>
+<p>每个依赖的上游 URL 与 <code>URL_HASH</code> 以对应的 <a href="https://github.com/antgroup/vsag/tree/main/extern"><code>extern/&lt;lib&gt;/&lt;lib&gt;.cmake</code></a> 为准。Intel MKL 不会下载，由 CMake 通过 <code>find_path</code> 在本机查找。</p>
 <h2 id="我需要哪些依赖"><a class="header" href="#我需要哪些依赖">我需要哪些依赖？</a></h2>
-<p>你只需镜像本次构建实际会下载的依赖：</p>
 <ul>
-<li><strong>核心库</strong>（<code>make debug</code> / <code>make release</code>）：<code>JSON</code>、<code>ANTLR4</code>、
-<code>OPENBLAS</code>、<code>CPUINFO</code>、<code>FMT</code>、<code>THREAD_POOL</code>、<code>TSL</code>、<code>ROARINGBITMAP</code>。
-其中两个是条件依赖：当 BLAS 由 Intel MKL（x86_64 且 <code>ENABLE_INTEL_MKL=ON</code>）或系统
-OpenBLAS 提供时，<code>OPENBLAS</code> <strong>不会</strong>下载；当找到系统 <code>fmt</code> 时，<code>FMT</code> 会被跳过。</li>
-<li><strong>+ 测试</strong>（<code>make test</code>，<code>ENABLE_TESTS=ON</code>）：另加 <code>CATCH2</code>。</li>
-<li><strong>+ 工具</strong>（<code>ENABLE_TOOLS=ON</code> <strong>且</strong> <code>ENABLE_CXX11_ABI=ON</code>）：另加 <code>HDF5</code>、
-<code>ARGPARSE</code>、<code>YAML_CPP</code>、<code>TABULATE</code>、<code>HTTPLIB</code>——仅当两个选项同时开启时才会下载
-（见 <a href="https://github.com/antgroup/vsag/blob/main/cmake/VSAGThirdParty.cmake"><code>cmake/VSAGThirdParty.cmake</code></a>）。</li>
+<li><strong>核心库</strong>（<code>make debug</code> / <code>make release</code>）：<code>JSON</code>、<code>ANTLR4</code>、<code>OPENBLAS</code>、<code>CPUINFO</code>、<code>FMT</code>、<code>THREAD_POOL</code>、<code>TSL</code>、<code>ROARINGBITMAP</code>。使用 Intel MKL（x86_64 下 <code>ENABLE_INTEL_MKL=ON</code>）或系统 OpenBLAS 时不下载 <code>OPENBLAS</code>；使用系统 <code>fmt</code> 时不下载 <code>FMT</code>。</li>
+<li><strong>测试</strong>（<code>make test</code> 或 <code>ENABLE_TESTS=ON</code>）：额外需要 <code>CATCH2</code>。</li>
+<li><strong>工具</strong>（<code>ENABLE_TOOLS=ON</code> <strong>且</strong> <code>ENABLE_CXX11_ABI=ON</code>）：额外需要 <code>HDF5</code>、<code>ARGPARSE</code>、<code>YAML_CPP</code>、<code>TABULATE</code>、<code>HTTPLIB</code>（见 <a href="https://github.com/antgroup/vsag/blob/main/cmake/VSAGThirdParty.cmake"><code>cmake/VSAGThirdParty.cmake</code></a>）。</li>
 </ul>
 <h2 id="示例"><a class="header" href="#示例">示例</a></h2>
 <h3 id="a-内网-http-服务或对象存储推荐"><a class="header" href="#a-内网-http-服务或对象存储推荐">A. 内网 HTTP 服务或对象存储（推荐）</a></h3>
-<p>将上游压缩包原封不动地重新托管到内网地址，再让每个变量指向它。用一个基础 URL 的 shell
-变量可以让配置更简洁：</p>
-<pre><code class="language-bash"># 内网镜像，逐字节提供上游压缩包
-export VSAG_MIRROR=https://mirror.corp.example.com/vsag-thirdparty
+<pre><code class="language-bash">export VSAG_MIRROR=https://mirror.corp.example.com/vsag-thirdparty
 
 export VSAG_THIRDPARTY_JSON_3_11_3=$VSAG_MIRROR/v3.11.3.tar.gz
 export VSAG_THIRDPARTY_ANTLR4_4_13_2=$VSAG_MIRROR/antlr4-4.13.2.tar.gz
@@ -426,10 +613,8 @@ export VSAG_THIRDPARTY_ROARINGBITMAP_3_0_1=$VSAG_MIRROR/CRoaring-3.0.1.tar.gz
 
 make release
 </code></pre>
-<p>对象存储端点的用法完全相同：使用其网络可达的对象 URL 即可。</p>
 <h3 id="b-预先下载的本地文件完全离线"><a class="header" href="#b-预先下载的本地文件完全离线">B. 预先下载的本地文件（完全离线）</a></h3>
-<p>在完全没有网络的机器上，先把压缩包拷贝到本机（例如 <code>/data/vsag-deps</code>），再让变量指向本地
-文件：</p>
+<p>先将上游压缩包拷入本机目录（如 <code>/data/vsag-deps</code>），再把变量指向绝对路径或 <code>file://</code> URL：</p>
 <pre><code class="language-bash">export VSAG_THIRDPARTY_JSON_3_11_3=/data/vsag-deps/v3.11.3.tar.gz
 export VSAG_THIRDPARTY_ANTLR4_4_13_2=/data/vsag-deps/antlr4-4.13.2.tar.gz
 export VSAG_THIRDPARTY_OPENBLAS_0_3_34=/data/vsag-deps/OpenBLAS-0.3.34.tar.gz
@@ -441,16 +626,12 @@ export VSAG_THIRDPARTY_ROARINGBITMAP_3_0_1=/data/vsag-deps/CRoaring-3.0.1.tar.gz
 
 make release
 </code></pre>
-<p>使用 <code>file://</code> URL（<code>export VSAG_THIRDPARTY_FMT_10_2_1=file:///data/vsag-deps/fmt-10.2.1.tar.gz</code>）
-同样有效。</p>
 <h3 id="c-只覆盖单个依赖"><a class="header" href="#c-只覆盖单个依赖">C. 只覆盖单个依赖</a></h3>
-<p>如果只有某一个下载不稳定，只覆盖它即可，其余继续使用默认地址：</p>
 <pre><code class="language-bash">export VSAG_THIRDPARTY_OPENBLAS_0_3_34=https://mirror.example.com/OpenBLAS-0.3.34.tar.gz
 make release
 </code></pre>
 <h3 id="d-同时保留多个分支的-pin"><a class="header" href="#d-同时保留多个分支的-pin">D. 同时保留多个分支的 pin</a></h3>
-<p>这些变量可以共存。后续各发布分支独立回移后，切换分支时会自动选择该分支自己的 pin，
-无需修改环境：</p>
+<p>不同分支的固定版本变量可以共存，切换分支时自动选用对应版本：</p>
 <pre><code class="language-bash">export VSAG_THIRDPARTY_OPENBLAS_0_3_23=/data/vsag-deps/OpenBLAS-0.3.23.tar.gz
 export VSAG_THIRDPARTY_OPENBLAS_0_3_34=/data/vsag-deps/OpenBLAS-0.3.34.tar.gz
 export VSAG_THIRDPARTY_YAML_CPP_0_8_0=/data/vsag-deps/yaml-cpp-0.8.0.tar.gz
@@ -460,28 +641,15 @@ git switch main   # 选择 OpenBLAS 0.3.34 与 yaml-cpp 0.9.0
 make release
 </code></pre>
 <h2 id="备选方案复用系统库"><a class="header" href="#备选方案复用系统库">备选方案：复用系统库</a></h2>
-<p>对于主机上已安装的依赖，你可以直接跳过下载，而不必镜像。设置
-<code>VSAG_USE_SYSTEM_DEPS=ON</code>（或按依赖设置 <code>VSAG_USE_SYSTEM_&lt;DEP&gt;=ON</code>）。当前支持系统复用的
-依赖列表见
-<a href="https://github.com/antgroup/vsag/blob/main/DEVELOPMENT.md#system-third-party-dependencies"><code>DEVELOPMENT.md</code></a>。</p>
+<p>对于本机已安装的依赖，可设置 <code>VSAG_USE_SYSTEM_DEPS=ON</code> 或按依赖设置 <code>VSAG_USE_SYSTEM_&lt;DEP&gt;=ON</code> 直接跳过下载。支持复用的依赖列表见 <a href="https://github.com/antgroup/vsag/blob/main/DEVELOPMENT.md#system-third-party-dependencies"><code>DEVELOPMENT.md</code></a>。</p>
 <h2 id="常见问题"><a class="header" href="#常见问题">常见问题</a></h2>
 <ul>
-<li><strong>哈希不匹配 / 出现 “HASH mismatch” 错误</strong> —— 你镜像或本地的压缩包与上游文件不是逐字节
-一致。请重新下载确切的上游压缩包并原样托管，或在 <code>extern/&lt;lib&gt;/&lt;lib&gt;.cmake</code> 中核对期望的
-<code>URL_HASH</code>。</li>
-<li><strong>覆盖项似乎未生效</strong> —— 确认变量是在运行 <code>make</code> / <code>cmake</code> 的同一个 shell 中 <code>export</code> 的，
-然后重新执行配置（或 <code>make clean</code>），因为取值是在 CMake 配置阶段读取的。确认配置输出中的
-<code>Third-party override</code> 诊断包含预期的 pin 与变量。</li>
-<li><strong>仍然在访问网络</strong> —— 多半是漏掉了本次构建会拉取的某个依赖。请对照
-<a href="#我需要哪些依赖">我需要哪些依赖？</a> 与你启用的选项（<code>ENABLE_TESTS</code>、<code>ENABLE_TOOLS</code>、
-Python 绑定）逐项核对。</li>
+<li><strong><code>HASH mismatch</code> 错误：</strong> 本地或镜像文件与上游不一致。请重新下载原始压缩包，并核对 <code>extern/&lt;lib&gt;/&lt;lib&gt;.cmake</code> 中的 <code>URL_HASH</code>。</li>
+<li><strong>覆盖项未生效：</strong> 确认在执行 <code>make</code> 或 <code>cmake</code> 的同一 shell 中 <code>export</code> 了变量，并重新配置或执行 <code>make clean</code>；查看配置日志中的 <code>Third-party override</code> 输出。</li>
+<li><strong>仍在访问外网：</strong> 对照<a href="#我需要哪些依赖">我需要哪些依赖？</a>检查已开启的选项（<code>ENABLE_TESTS</code>、<code>ENABLE_TOOLS</code>、Python 绑定）是否引入了未配置的依赖。</li>
 </ul>
 <h2 id="版本可用性"><a class="header" href="#版本可用性">版本可用性</a></h2>
-<p>固定版本变量目前在 <code>main</code> 上实现；<code>1.0</code>、<code>0.18</code>、<code>0.17</code> 与 <code>0.16</code> 的回移需要独立完成，
-因为每个分支拥有自己的 pin。已弃用的未带版本覆盖仍保持兼容。它最初由
-<a href="https://github.com/antgroup/vsag/pull/1606">#1606</a> 在 <code>main</code> 引入，并通过
-<a href="https://github.com/antgroup/vsag/issues/2308">#2308</a> 回移到发布线。内置 URL 兜底与
-<a href="#备选方案复用系统库">复用系统库</a>的行为不变。</p>
+<p>固定版本变量已在 <code>main</code> 提供；各发布分支各自维护对应的 pin。已弃用的无版本号覆盖项 <code>VSAG_THIRDPARTY_&lt;LIB&gt;</code>（PR #1606 引入，<a href="https://github.com/antgroup/vsag/issues/2308">#2308</a> 回移）、上游默认 URL 兜底与<a href="#备选方案复用系统库">复用系统库</a>保持兼容。</p>
 
                     </main>
 
@@ -491,7 +659,7 @@ Python 绑定）逐项核对。</li>
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../development/testing.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../development/code_structure.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -505,7 +673,7 @@ Python 绑定）逐项核对。</li>
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../development/testing.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../development/code_structure.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

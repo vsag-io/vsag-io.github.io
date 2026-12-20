@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,8 +524,13 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="code-structure"><a class="header" href="#code-structure">Code Structure</a></h1>
-<p>This page gives a quick tour of the VSAG repository layout.</p>
+                        <!-- vsag-doc
+tier: 3
+category: project
+status: specialized
+-->
+<h1 id="code-structure"><a class="header" href="#code-structure">Code Structure</a></h1>
+<p>This page maps the top-level directories, internal C++ subsystems, and default build trees in the VSAG repository.</p>
 <h2 id="top-level-directories"><a class="header" href="#top-level-directories">Top-Level Directories</a></h2>
 <div class="table-wrapper">
 <table>
@@ -313,53 +538,53 @@
 <tr><th>Path</th><th>Contents</th></tr>
 </thead>
 <tbody>
-<tr><td><code>include/vsag/</code></td><td>Public C++ headers (<code>index.h</code>, <code>engine.h</code>, <code>resource.h</code>, <code>constants.h</code>, …)</td></tr>
-<tr><td><code>src/</code></td><td>Core implementation and unit tests</td></tr>
-<tr><td><code>tests/</code></td><td>Functional tests (Catch2)</td></tr>
-<tr><td><code>examples/cpp/</code></td><td>C++ end-to-end examples</td></tr>
-<tr><td><code>examples/python/</code></td><td>Python examples</td></tr>
-<tr><td><code>python/</code></td><td><code>pyvsag</code>: the pure-Python cffi layer and wheel packaging</td></tr>
-<tr><td><code>typescript/</code></td><td>Node.js / TypeScript bindings (npm package <code>vsag</code>)</td></tr>
-<tr><td><code>tools/</code></td><td>Utilities such as <code>eval_performance</code>, <code>analyze_index</code> (deprecated; use the HGraph-only pip CLI <code>pyvsag-analyze-index</code> for HGraph indexes, and the C++ tool for other index types until removal), <code>check_compatibility</code></td></tr>
-<tr><td><code>extern/</code></td><td>Third-party dependencies (do not modify unless necessary)</td></tr>
-<tr><td><code>docs/</code></td><td>Documentation (this site) and blog posts</td></tr>
-<tr><td><code>cmake/</code></td><td>CMake modules</td></tr>
+<tr><td><code>include/vsag/</code></td><td>Public C++17 and C ABI headers (<code>index.h</code>, <code>engine.h</code>, <code>dataset.h</code>, <code>resource.h</code>, <code>constants.h</code>, <code>vsag_c_api.h</code>)</td></tr>
+<tr><td><code>src/</code></td><td>Core C++ implementation and colocated unit tests (<code>*_test.cpp</code>)</td></tr>
+<tr><td><code>tests/</code></td><td>Catch2 functional, regression, compatibility, C client, Python, and Node.js test suites</td></tr>
+<tr><td><code>examples/cpp/</code></td><td>Runnable C++ examples</td></tr>
+<tr><td><code>examples/python/</code></td><td>Runnable Python examples</td></tr>
+<tr><td><code>python/</code></td><td><code>pyvsag</code> Python package (cffi bindings and wheel packaging)</td></tr>
+<tr><td><code>typescript/</code>, <code>node_bindings/</code></td><td>Node.js and TypeScript bindings (npm package <code>vsag</code>)</td></tr>
+<tr><td><code>lite/</code></td><td>Standalone C++17 <code>VSAG Lite</code> subset</td></tr>
+<tr><td><code>tools/</code></td><td>Evaluation and compatibility utilities (<code>eval_performance</code>, <code>check_compatibility</code>)</td></tr>
+<tr><td><code>extern/</code></td><td>Third-party CMake dependency recipes (do not modify unless updating dependencies)</td></tr>
+<tr><td><code>cmake/</code>, <code>scripts/</code>, <code>docker/</code></td><td>CMake modules, build/test/release helper scripts, and container images</td></tr>
+<tr><td><code>docs/</code></td><td>Website documentation (<code>docs/docs/{en,zh}/src/</code>), blog posts, JSON schemas, and agent guides</td></tr>
 </tbody>
 </table>
 </div>
-<h2 id="core-subsystems-inside-src"><a class="header" href="#core-subsystems-inside-src">Core Subsystems (inside <code>src/</code>)</a></h2>
+<h2 id="core-subsystems-src"><a class="header" href="#core-subsystems-src">Core Subsystems (<code>src/</code>)</a></h2>
 <ul>
-<li><strong>index</strong>: concrete index implementations (HGraph, IVF, Pyramid, SINDI, and others).</li>
-<li><strong>quantization</strong>: FP32 / FP16 / BF16 / SQ4 / SQ8 / PQ quantizers with SIMD dispatch.</li>
-<li><strong>graph</strong>: shared graph data structures used by HGraph and other graph-based indexes.</li>
-<li><strong>storage</strong>: binary/reader sets, streaming serialization.</li>
-<li><strong>allocator / thread pool</strong>: user-pluggable resource management.</li>
-<li><strong>simd</strong>: cascaded SIMD dispatch for x86_64 and AArch64.</li>
+<li><strong><code>src/index/</code> and <code>src/algorithm/</code></strong>: public <code>Index</code> adapter (<code>IndexImpl&lt;T&gt;</code>) and concrete index algorithms (<code>hgraph</code>, <code>ivf</code>, <code>sindi_v2</code>, <code>simq</code>, <code>pyramid</code>, <code>lazy_hgraph</code>, <code>brute_force</code>, <code>warp</code>, and legacy <code>sindi</code>).</li>
+<li><strong><code>src/datacell/</code></strong>: modular storage cells for graph topology, inverted lists, vector codes, attributes, and extra info.</li>
+<li><strong><code>src/quantization/</code></strong>: dense and sparse quantizers (<code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8</code>, <code>sq8_uniform</code>, <code>sq4_uniform</code>, <code>rabitq</code>, <code>pq</code>, <code>pqfs</code>, <code>saq</code>) and vector transforms.</li>
+<li><strong><code>src/simd/</code></strong>: runtime-dispatched SIMD distance and quantization kernels for x86_64 and AArch64.</li>
+<li><strong><code>src/attr/</code> and <code>src/impl/</code></strong>: attribute inverted indexes, filter evaluation, allocators, thread pools, clustering, and graph utilities.</li>
+<li><strong><code>src/io/</code> and <code>src/storage/</code></strong>: memory and disk I/O backends (<code>memory_io</code>, <code>buffer_io</code>, <code>async_io</code>, <code>uring_io</code>) plus serialization readers and writers.</li>
+<li><strong><code>src/factory/</code></strong>: index registry, common parameter parsing, and factory creators.</li>
 </ul>
 <h2 id="naming-conventions"><a class="header" href="#naming-conventions">Naming Conventions</a></h2>
 <ul>
-<li>Public API: <code>vsag</code> namespace, in <code>include/vsag/</code>.</li>
-<li>Implementation: <code>src/</code>, same namespace unless the file explicitly needs otherwise.</li>
-<li>File extension: <code>.cpp</code> (not <code>.cc</code>).</li>
+<li>Public C++ APIs live in <code>include/vsag/</code> under the <code>vsag</code> namespace.</li>
+<li>Implementation files live in <code>src/</code> under <code>vsag</code> unless an isolated module requires otherwise, and always use <code>.cpp</code> (never <code>.cc</code>).</li>
+<li>See <a href="coding_style.html">C++ Coding Guide</a> for formatting, naming, and <code>clang-tidy</code> rules.</li>
 </ul>
 <h2 id="build-artifacts"><a class="header" href="#build-artifacts">Build Artifacts</a></h2>
-<p><code>make debug</code> / <code>make release</code> / <code>make dev</code> produce build trees:</p>
 <ul>
-<li><code>build-debug/</code></li>
-<li><code>build-release/</code></li>
-<li><code>build-dev/</code></li>
+<li><code>make debug</code>, <code>make dev</code>, <code>make test</code>, <code>make asan</code>, and <code>make tsan</code> write debug build trees to <code>build/</code> (<code>DEBUG_BUILD_DIR</code>).</li>
+<li><code>make release</code> writes optimized binaries and libraries to <code>build-release/</code> (<code>RELEASE_BUILD_DIR</code>).</li>
+<li><code>make pyvsag</code> writes Python wheels to <code>wheelhouse/</code>.</li>
 </ul>
-<p>Each contains the test binaries, example executables, and libraries.</p>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../advanced/quantization_transform.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../development/offline_build.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../development/lite_first.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../development/coding_style.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -369,11 +594,11 @@
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../advanced/quantization_transform.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../development/offline_build.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../development/lite_first.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../development/coding_style.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

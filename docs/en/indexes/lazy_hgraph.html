@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,129 +524,201 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="lazyhgraph"><a class="header" href="#lazyhgraph">LazyHGraph</a></h1>
-<p>LazyHGraph is an adaptive dense-vector index that starts as an exact
-BruteForce index and automatically converts to HGraph after the collection
-reaches a configurable <code>transition_threshold</code>. It is useful when a dataset
-starts small but is expected to grow: early searches stay exact and avoid graph
-build overhead, while larger collections get HGraph’s approximate-search
-latency and quantization options.</p>
+                        <!-- vsag-doc
+tier: 2
+category: index
+status: specialized
+languages: cpp, python
+-->
+<h1 id="lazyhgraph"><a class="header" href="#lazyhgraph">LazyHGraph</a></h1>
+<p>LazyHGraph is an adaptive dense-vector index that starts as an exact flat store and converts in place to <a href="hgraph.html">HGraph</a> once the collection reaches <code>transition_threshold</code>. It keeps tiny tables exact without paying graph construction overhead until growth justifies approximate graph routing.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Capability</th><th>Value</th></tr>
+</thead>
+<tbody>
+<tr><td>Factory name</td><td><code>"lazy_hgraph"</code></td></tr>
+<tr><td>Tier / Status</td><td>Tier 2 — Specialized</td></tr>
+<tr><td>Supported <code>dtype</code></td><td><code>float32</code>, <code>float16</code>, <code>bfloat16</code></td></tr>
+<tr><td>Supported <code>metric_type</code></td><td><code>l2</code>, <code>ip</code>, <code>cosine</code></td></tr>
+<tr><td>Base quantizers</td><td>Flat phase: exact storage matching <code>dtype</code>; Graph phase: all <a href="hgraph.html">HGraph</a> quantizers</td></tr>
+<tr><td>Operations</td><td><code>Build</code>, <code>Add</code>, <code>Remove</code>, <code>UpdateVector</code>, <code>UpdateExtraInfo</code>, <code>KnnSearch</code>, <code>RangeSearch</code>, <code>CalcDistanceById</code>, <code>Clone</code></td></tr>
+<tr><td>Persistence</td><td><code>Serialize</code> / <code>Deserialize</code> (<code>pyvsag</code> <code>save</code> / <code>load</code>); <code>SerializeStreaming</code> / <code>Index::Load</code> unsupported</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="when-to-choose"><a class="header" href="#when-to-choose">When to choose</a></h2>
 <ul>
-<li>Source: <code>src/algorithm/lazy_hgraph/</code> and <code>src/algorithm/lazy_index/</code></li>
-<li>Example:
-<a href="https://github.com/antgroup/vsag/blob/main/examples/cpp/111_index_lazy_hgraph.cpp"><code>examples/cpp/111_index_lazy_hgraph.cpp</code></a></li>
+<li><strong>Choose LazyHGraph</strong> for multi-table workloads where many dense floating-point tables start with dozens or hundreds of rows and only a subset grows past <code>transition_threshold</code>.</li>
+<li><strong>Choose <a href="hgraph.html">HGraph</a></strong> directly when initial collections already exceed a few thousand vectors, or when you need <code>dtype: "int8"</code>, <code>SerializeStreaming</code> / <code>Index::Load</code>, <code>Merge</code>, or <code>use_attribute_filter</code>.</li>
+<li><strong>Choose <a href="brute_force.html">BruteForce</a></strong> when a collection stays permanently small or requires 100% exact recall regardless of size.</li>
 </ul>
-<h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
-<ol>
-<li><strong>Flat phase.</strong> Before the threshold is reached, data is stored in an
-internal BruteForce index using the input floating-point precision. Search is exhaustive.</li>
-<li><strong>Transition.</strong> When <code>Build</code> receives at least <code>transition_threshold</code>
-vectors, or <code>Add</code> grows the flat phase to that size, LazyHGraph builds an
-internal HGraph from the flat data.</li>
-<li><strong>Graph phase.</strong> After transition, new data and search requests are handled
-by the internal HGraph. Search parameters keep using the <code>hgraph</code> search
-object.</li>
-</ol>
 <h2 id="quick-start"><a class="header" href="#quick-start">Quick start</a></h2>
+<p>Queries use the <code>"hgraph"</code> search parameter object across both phases. Always supply <code>ef_search</code> so search calls keep working without code changes after the index transitions from flat scan to HGraph.</p>
+<h3 id="c"><a class="header" href="#c">C++</a></h3>
 <pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
-std::string params = R"({
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+int main() {
+    constexpr int64_t dim = 128;
+    constexpr int64_t batch_size = 600;
+    std::vector&lt;int64_t&gt; ids_a(batch_size);
+    std::vector&lt;int64_t&gt; ids_b(batch_size);
+    std::vector&lt;float&gt; vectors(batch_size * dim, 0.2F);
+    for (int64_t i = 0; i &lt; batch_size; ++i) {
+        ids_a[i] = i;
+        ids_b[i] = batch_size + i;
+    }
+
+    const std::string build_params = R"({
+        "dtype": "float32",
+        "metric_type": "l2",
+        "dim": 128,
+        "lazy_hgraph": {
+            "transition_threshold": 1000,
+            "hgraph": {
+                "base_quantization_type": "sq8",
+                "use_reorder": true,
+                "precise_quantization_type": "fp16",
+                "max_degree": 32,
+                "ef_construction": 200,
+                "build_thread_count": 4
+            }
+        }
+    })";
+    auto index_res = vsag::Factory::CreateIndex("lazy_hgraph", build_params);
+    if (!index_res.has_value()) {
+        std::cerr &lt;&lt; index_res.error().message &lt;&lt; "\n";
+        return 1;
+    }
+    auto index = index_res.value();
+
+    // 600 vectors &lt; 1000: stays in the exact flat phase.
+    auto batch1 = vsag::Dataset::Make();
+    batch1-&gt;NumElements(batch_size)-&gt;Dim(dim)-&gt;Ids(ids_a.data())
+        -&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    if (auto res = index-&gt;Add(batch1); !res.has_value()) {
+        std::cerr &lt;&lt; res.error().message &lt;&lt; "\n";
+        return 1;
+    }
+
+    // 1200 vectors &gt;= 1000: automatically promotes in place to HGraph.
+    auto batch2 = vsag::Dataset::Make();
+    batch2-&gt;NumElements(batch_size)-&gt;Dim(dim)-&gt;Ids(ids_b.data())
+        -&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    if (auto res = index-&gt;Add(batch2); !res.has_value()) {
+        std::cerr &lt;&lt; res.error().message &lt;&lt; "\n";
+        return 1;
+    }
+
+    auto query = vsag::Dataset::Make();
+    query-&gt;NumElements(1)-&gt;Dim(dim)-&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    auto result = index-&gt;KnnSearch(
+        query, /*topk=*/10, R"({"hgraph": {"ef_search": 100}})").value();
+    std::cout &lt;&lt; "top-1 id=" &lt;&lt; result-&gt;GetIds()[0]
+              &lt;&lt; " dist=" &lt;&lt; result-&gt;GetDistances()[0] &lt;&lt; "\n";
+    return 0;
+}
+</code></pre>
+<h3 id="python-pyvsag"><a class="header" href="#python-pyvsag">Python (<code>pyvsag</code>)</a></h3>
+<pre><code class="language-python">import json
+import numpy as np
+import pyvsag
+
+dim = 128
+rng = np.random.default_rng(42)
+batch_a = rng.random((600, dim), dtype=np.float32)
+batch_b = rng.random((600, dim), dtype=np.float32)
+
+build_params = json.dumps({
     "dtype": "float32",
     "metric_type": "l2",
-    "dim": 128,
+    "dim": dim,
     "lazy_hgraph": {
         "transition_threshold": 1000,
         "hgraph": {
             "base_quantization_type": "sq8",
-            "max_degree": 26,
-            "ef_construction": 100,
-            "build_thread_count": 4
-        }
-    }
-})";
-auto index = vsag::Factory::CreateIndex("lazy_hgraph", params).value();
+            "use_reorder": True,
+            "precise_quantization_type": "fp16",
+            "max_degree": 32,
+            "ef_construction": 200,
+        },
+    },
+})
 
-auto base = vsag::Dataset::Make();
-base-&gt;NumElements(n)-&gt;Dim(128)-&gt;Ids(ids)-&gt;Float32Vectors(data)-&gt;Owner(false);
-index-&gt;Add(base);
+index = pyvsag.Index("lazy_hgraph", build_params)
+index.add(vectors=batch_a, ids=np.arange(0, 600, dtype=np.int64), num_elements=600, dim=dim)
+index.add(vectors=batch_b, ids=np.arange(600, 1200, dtype=np.int64), num_elements=600, dim=dim)
 
-auto query = vsag::Dataset::Make();
-query-&gt;NumElements(1)-&gt;Dim(128)-&gt;Float32Vectors(q)-&gt;Owner(false);
-auto result = index-&gt;KnnSearch(
-    query, /*topk=*/10, R"({"hgraph": {"ef_search": 100}})").value();
+hit_ids, hit_dists = index.knn_search(
+    vector=batch_a[0],
+    k=10,
+    parameters=json.dumps({"hgraph": {"ef_search": 100}}),
+)
+print(hit_ids, hit_dists)
 </code></pre>
+<h3 id="runnable-examples"><a class="header" href="#runnable-examples">Runnable examples</a></h3>
+<ul>
+<li>Flat-to-graph promotion workflow: <code>examples/cpp/111_index_lazy_hgraph.cpp</code>.</li>
+<li>Per-vector <code>extra_info</code> filtering across flat and graph phases: <code>examples/cpp/324_feature_lazy_hgraph_extra_info.cpp</code>.</li>
+</ul>
 <h2 id="build-parameters"><a class="header" href="#build-parameters">Build parameters</a></h2>
-<p>LazyHGraph accepts its build parameters in a top-level <code>lazy_hgraph</code> object.
-For compatibility with the generic factory shape, the same object may also be
-provided as <code>index_param</code>.</p>
+<p>Place LazyHGraph options inside a top-level <code>"lazy_hgraph"</code> object (or <code>"index_param"</code> for generic factory compatibility; when both are present, <code>"lazy_hgraph"</code> takes precedence). Common fields (<code>dtype</code>, <code>metric_type</code>, <code>dim</code>, and optional <code>extra_info_size</code>) stay at the root level.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>transition_threshold</code></td><td>uint64</td><td><code>1000</code></td><td>Number of vectors at which LazyHGraph converts from the flat phase to HGraph. Must be positive.</td></tr>
-<tr><td><code>hgraph</code></td><td>object</td><td><code>{}</code></td><td>HGraph build parameters used after transition. See <a href="hgraph.html#build-parameters">HGraph</a>.</td></tr>
+<tr><td><code>transition_threshold</code></td><td>uint64</td><td><code>1000</code></td><td>Positive live-vector count (<code>&gt;= 1</code>) at which the index promotes from flat storage to HGraph.</td></tr>
+<tr><td><code>hgraph</code></td><td>object</td><td><code>{}</code></td><td>Target <a href="hgraph.html#build-parameters">HGraph build parameters</a> applied upon transition (<code>precise_io_type: "user_defined_io"</code> is unsupported).</td></tr>
 </tbody>
 </table>
 </div>
-<p>LazyHGraph supports dense <code>float32</code>, <code>fp16</code> and <code>bf16</code> inputs. The flat phase
-uses BruteForce storage selected from the input dtype and does not accept
-separate flat quantization parameters.</p>
+<ul>
+<li><strong>Fixed flat-phase storage</strong>: the flat phase selects exact storage automatically from <code>dtype</code> (<code>float32</code>, <code>float16</code>, or <code>bfloat16</code>; half-precision <code>cosine</code> retains unrounded values so graph promotion replays clean vectors). Keys named <code>brute_force</code>, <code>bruteforce</code>, <code>flat</code>, <code>flat_quantization_type</code>, or <code>flat_base_quantization_type</code> are rejected.</li>
+<li><strong>Nest all HGraph keys inside <code>"hgraph"</code></strong>: HGraph settings placed directly under <code>"lazy_hgraph"</code> (such as <code>"max_degree"</code>) are ignored by the wrapper, except <code>"precise_io_type": "user_defined_io"</code>, which is rejected at both levels.</li>
+</ul>
 <h2 id="search-parameters"><a class="header" href="#search-parameters">Search parameters</a></h2>
-<p>Search parameters use the same <code>hgraph</code> object as HGraph:</p>
-<pre><code class="language-json">{"hgraph": {"ef_search": 100}}
+<p>Pass runtime options inside <code>"hgraph"</code> (plus an optional root-level <code>"threshold"</code> distance ceiling for <code>KnnSearch</code>), matching <a href="hgraph.html#search-parameters">HGraph search parameters</a>:</p>
+<pre><code class="language-json">{"hgraph": {"ef_search": 100, "parallelism": 2}}
 </code></pre>
-<p>In the flat phase, search is exact. In the graph phase, the internal HGraph uses
-the supplied HGraph search parameters such as <code>ef_search</code>.</p>
-<p><code>hgraph</code> inherits every HGraph build key with one exception: <code>precise_io_type: "user_defined_io"</code>
-is rejected at both the outer level and inside <code>hgraph</code>, because the temporary flat and graph
-instances would share one Reader/Writer pair and truncate the backing store. The wrapper itself
-only understands <code>transition_threshold</code> and <code>hgraph</code>; other HGraph-shaped keys placed at the top
-level (for example a top-level <code>max_degree</code>) are ignored, so put them inside <code>hgraph</code>.</p>
-<p>Two phases behave differently at search time. In the flat phase the request is handled by the
-BruteForce parameter parser, which only understands <code>parallelism</code>, <code>factor</code>, <code>enable_reorder</code>,
-<code>timeout_ms</code> and <code>use_extra_info_filter</code> inside the <code>hgraph</code> object, consumes just
-<code>parallelism</code>, <code>use_extra_info_filter</code> and the root-level <code>threshold</code>, and never requires
-<code>ef_search</code>. In the graph phase the full HGraph parser applies and <code>ef_search</code> is mandatory.</p>
-<h2 id="lifecycle-notes"><a class="header" href="#lifecycle-notes">Lifecycle notes</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Phase</th><th>Active condition</th><th>Consumed search keys</th></tr>
+</thead>
+<tbody>
+<tr><td>Flat phase</td><td>Before promotion (<code>GetNumElements() &lt; transition_threshold</code>)</td><td>Exact linear scan; consumes <code>parallelism</code>, <code>use_extra_info_filter</code>, and root <code>threshold</code>. <code>ef_search</code> is optional and ignored; <code>enable_reorder</code>, <code>factor</code>, and <code>timeout_ms</code> are accepted as no-ops.</td></tr>
+<tr><td>Graph phase</td><td>At or after promotion (<code>GetNumElements() &gt;= transition_threshold</code>)</td><td>Approximate HGraph traversal; <code>ef_search</code> is mandatory and all <a href="hgraph.html#search-parameters">HGraph search parameters</a> take effect.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
+<p>Before reaching <code>transition_threshold</code>, LazyHGraph holds vectors in an internal flat store at input precision and answers <code>KnnSearch</code> and <code>RangeSearch</code> by exhaustive linear scan without graph memory overhead. If <code>Build</code> receives at least <code>transition_threshold</code> vectors, LazyHGraph constructs the configured HGraph directly and skips the flat phase. Otherwise, incremental <code>Add</code> calls append to the flat store until the live element count reaches <code>transition_threshold</code>, triggering a one-way in-place HGraph build over all stored vectors and <code>extra_info</code> records. Once promoted, the index stays in the graph phase permanently even if subsequent <code>Remove</code> calls drop the count below <code>transition_threshold</code>.</p>
+<h2 id="constraints-and-pitfalls"><a class="header" href="#constraints-and-pitfalls">Constraints and pitfalls</a></h2>
 <ul>
-<li><code>Build</code> chooses the initial phase from the input size: below
-<code>transition_threshold</code> stays flat; at or above the threshold builds HGraph
-directly.</li>
-<li><code>Add</code> can trigger the one-way transition from flat to graph.</li>
-<li>Flat-phase <code>Remove</code> always performs physical removal, even if the caller
-passes <code>RemoveMode::MARK_REMOVE</code>, so graph transition does not carry
-tombstones.</li>
-<li><code>GetExtraInfoByIds</code>, <code>UpdateExtraInfo</code>, and extra-info filtering are
-supported in both phases. See <a href="../advanced/extra_info.html">Extra Info</a>.</li>
-</ul>
-<h2 id="when-to-use-lazyhgraph"><a class="header" href="#when-to-use-lazyhgraph">When to use LazyHGraph</a></h2>
-<ul>
-<li>A dense floating-point collection starts small and grows over time.</li>
-<li>Exact results are preferred while the collection is small.</li>
-<li>The same index should automatically switch to HGraph once approximate graph
-search becomes worthwhile.</li>
-</ul>
-<p>Use <a href="hgraph.html">HGraph</a> directly when the dataset is already large at build
-time, or when you want graph behavior from
-the first insertion.</p>
-<h2 id="see-also"><a class="header" href="#see-also">See also</a></h2>
-<ul>
-<li><a href="hgraph.html">HGraph</a></li>
-<li><a href="../advanced/extra_info.html">Extra Info</a></li>
-<li><a href="../guide/quickstart.html">5-Minute Quickstart</a></li>
+<li><strong>Always pass <code>ef_search</code> in <code>"hgraph"</code></strong>: although the flat phase does not require <code>ef_search</code>, omitting it causes queries to fail as soon as an <code>Add</code> call promotes the index to HGraph.</li>
+<li><strong>Phase-dependent deletion behavior</strong>: flat-phase <code>Remove</code> always performs physical removal (even when <code>RemoveMode::MARK_REMOVE</code> is requested) so graph promotion starts without tombstones. After promotion, standard <a href="hgraph.html#constraints-and-pitfalls">HGraph deletion rules</a> (<code>support_remove</code> and <code>support_force_remove</code>) apply.</li>
+<li><strong>Footer serialization only</strong>: LazyHGraph supports <code>Serialize</code> / <code>Deserialize</code> (and <code>save</code> / <code>load</code> in <code>pyvsag</code>), preserving the active phase (<code>flat</code> or <code>graph</code>), but does not support <code>SerializeStreaming</code> or <code>Index::Load</code>; see <a href="../scenarios/persistence.html">Persistence and Loading</a>.</li>
+<li><strong>Half-precision distance by ID</strong>: on <code>float16</code> and <code>bfloat16</code> indexes, <code>CalcDistanceById</code> and <code>CalcDistancesById</code> require the <code>DatasetPtr</code> overload with matching 16-bit buffers (<code>Float16Vectors</code>) rather than <code>const float*</code>.</li>
+<li><strong>Unsupported HGraph features on the wrapper</strong>: <code>dtype: "int8"</code>, <code>precise_io_type: "user_defined_io"</code>, <code>use_attribute_filter</code>, <code>Merge</code>, and <code>Tune</code> are not available on <code>"lazy_hgraph"</code>; use <a href="hgraph.html">HGraph</a> directly when you need them. Fixed-width <a href="../advanced/extra_info.html">Extra Info</a> (<code>extra_info_size</code> &gt; 0) works across both phases.</li>
 </ul>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../indexes/adaptive_pruning.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../indexes/simq.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../indexes/ivf.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../indexes/pyramid.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -436,11 +728,11 @@ the first insertion.</p>
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../indexes/adaptive_pruning.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../indexes/simq.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../indexes/ivf.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../indexes/pyramid.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

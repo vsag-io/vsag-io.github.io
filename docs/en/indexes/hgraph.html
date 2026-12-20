@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -467,7 +687,7 @@ print(hit_ids, hit_dists)
 <tr><td><code>store_raw_vector</code></td><td>bool</td><td><code>false</code></td><td>Retain raw unquantized input vectors alongside quantized storage.</td></tr>
 <tr><td><code>train_sample_count</code></td><td>int</td><td><code>65536</code></td><td>Maximum vectors sampled for quantizer training (<code>&gt;= 512</code> when set explicitly).</td></tr>
 <tr><td><code>base_io_type</code>, <code>precise_io_type</code>, <code>graph_io_type</code>, <code>raw_vector_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>Storage backend per component: <code>block_memory_io</code>, <code>memory_io</code>, <code>buffer_io</code>, <code>async_io</code>, <code>uring_io</code>, or <code>mmap_io</code> (<code>precise_io_type</code> also accepts <code>user_defined_io</code>).</td></tr>
-<tr><td><code>base_file_path</code>, <code>precise_file_path</code>, <code>graph_file_path</code>, <code>raw_vector_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>Backing file path when the matching <code>*_io_type</code> uses disk storage; see <a href="../resources/disk_index.html">Disk-Backed Index Guide</a>.</td></tr>
+<tr><td><code>base_file_path</code>, <code>precise_file_path</code>, <code>graph_file_path</code>, <code>raw_vector_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>Backing file path when the matching <code>*_io_type</code> uses disk storage; see <a href="../scenarios/disk_search.html">Disk-Backed Search</a>.</td></tr>
 <tr><td><code>base_direct_read</code>, <code>precise_direct_read</code></td><td>bool</td><td><code>false</code></td><td>Open <code>uring_io</code> backing files with direct I/O instead of the OS page cache.</td></tr>
 <tr><td><code>base_enable_read_cache</code>, <code>precise_enable_read_cache</code>, <code>graph_enable_read_cache</code>, <code>raw_vector_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>Enable the in-memory block read cache for block-based disk backends on the matching component.</td></tr>
 <tr><td><code>base_cache_total_size</code>, <code>precise_cache_total_size</code>, <code>graph_cache_total_size</code>, <code>raw_vector_cache_total_size</code></td><td>uint64</td><td><code>268435456</code></td><td>Block read-cache byte budget (default 256 MiB) for the matching component.</td></tr>
@@ -515,9 +735,9 @@ print(hit_ids, hit_dists)
 <tr><td><code>support_duplicate</code></td><td>bool</td><td><code>false</code></td><td>Group identical or near-duplicate vectors under one graph node while preserving distinct IDs.</td></tr>
 <tr><td><code>deduplicate_storage</code></td><td>bool</td><td><code>false</code></td><td>Share one physical vector slot per duplicate group (<code>nsw</code> or <code>pipnn</code> only; requires <code>support_duplicate: true</code>).</td></tr>
 <tr><td><code>duplicate_distance_threshold</code></td><td>float</td><td><code>0.0</code></td><td>Distance cutoff for duplicate grouping (<code>0.0</code> matches identical encoded vectors).</td></tr>
-<tr><td><code>use_elp_optimizer</code></td><td>bool</td><td><code>false</code></td><td>Run runtime prefetch auto-tuning after build; see <a href="../advanced/optimizer.html">Optimizer</a>.</td></tr>
-<tr><td><code>use_conjugate_graph</code></td><td>bool</td><td><code>false</code></td><td>Enable <code>Feedback</code> and <code>Pretrain</code> conjugate-graph enhancement; see <a href="../advanced/enhance_graph.html">Graph Enhancement</a>.</td></tr>
-<tr><td><code>persist_source_id</code></td><td>bool</td><td><code>false</code></td><td>Persist <code>Dataset::SourceID</code> metadata across serialization for <a href="../advanced/build_cache.html">Build Cache</a> export.</td></tr>
+<tr><td><code>use_elp_optimizer</code></td><td>bool</td><td><code>false</code></td><td>Run runtime prefetch auto-tuning after build; see <a href="../tuning/diagnostics.html#online-tuning">Online tuning</a>.</td></tr>
+<tr><td><code>use_conjugate_graph</code></td><td>bool</td><td><code>false</code></td><td>Enable <code>Feedback</code> and <code>Pretrain</code> conjugate-graph enhancement; see <a href="enhance_graph.html">Graph Enhancement</a>.</td></tr>
+<tr><td><code>persist_source_id</code></td><td>bool</td><td><code>false</code></td><td>Persist <code>Dataset::SourceID</code> metadata across serialization for <a href="../scenarios/index_lifecycle.html#build-cache">Build Cache</a> export.</td></tr>
 <tr><td><code>label_remap_type</code></td><td>string</td><td><code>"pg"</code></td><td>Internal ID-map structure: <code>"pg"</code> or <code>"robin"</code>; must match when restoring snapshots.</td></tr>
 <tr><td><code>merge_strategy</code></td><td>string</td><td><code>"odescent"</code></td><td><code>Index::Merge</code> algorithm: <code>"odescent"</code> or <code>"fgim"</code> (homogeneous <code>float32</code>/<code>l2</code>/<code>fp32</code> graphs without deletions or attributes).</td></tr>
 <tr><td><code>fgim_refinement_iterations</code></td><td>uint64</td><td><code>4</code></td><td>Refinement iteration budget when <code>merge_strategy: "fgim"</code> (<code>0</code> skips refinement).</td></tr>
@@ -555,7 +775,7 @@ print(hit_ids, hit_dists)
 </tbody>
 </table>
 </div>
-<p>For experimental filtered-traversal and MCI routing keys (<code>use_pathseer</code>, <code>use_mci</code>, <code>hgraph_valid_ratio_threshold</code>, <code>use_hybrid_traversal</code>, <code>hybrid_*</code>, and <code>mci_*</code>), see <a href="#fused-rabitq-with-mci-selectivity-routing">Fused RaBitQ with MCI selectivity routing</a> and <a href="../advanced/hgraph_mci_companion.html">HGraph MCI Companion</a>.</p>
+<p>For experimental filtered-traversal and MCI routing keys (<code>use_pathseer</code>, <code>use_mci</code>, <code>hgraph_valid_ratio_threshold</code>, <code>use_hybrid_traversal</code>, <code>hybrid_*</code>, and <code>mci_*</code>), see <a href="#fused-rabitq-with-mci-selectivity-routing">Fused RaBitQ with MCI selectivity routing</a> and <a href="hgraph_mci_companion.html">HGraph MCI Companion</a>.</p>
 <h3 id="distance-based-early-termination"><a class="header" href="#distance-based-early-termination">Distance-based early termination</a></h3>
 <p>When <code>ef_search</code> is sized for hard queries, easy queries waste hops after finding all true neighbors. Adding <code>early_stop</code> ends traversal once <code>k</code> eligible results exist and the nearest unexpanded candidate is at least <code>alpha</code> times as far as the current <code>k</code>-th result:</p>
 <pre><code class="language-json">{"hgraph": {"ef_search": 400, "early_stop": {"type": "distance", "alpha": 1.15}}}
@@ -632,7 +852,7 @@ print(hit_ids, hit_dists)
 </table>
 </div>
 <h3 id="fused-rabitq-with-mci-selectivity-routing"><a class="header" href="#fused-rabitq-with-mci-selectivity-routing">Fused RaBitQ with MCI selectivity routing</a></h3>
-<p><strong>[Experimental]</strong> <code>rabitq_fused_datacell: true</code> packs the flat in-memory bottom graph and RaBitQ <code>x+y</code> split codes (<code>x</code> in <code>[1, 4]</code>, <code>x + y &lt;= 8</code>, <code>rabitq_pca_dim: 0</code>, <code>l2</code> or <code>ip</code> only) into cache-aligned records for read-only indexes (post-build mutations and <code>Tune</code> are unsupported). Pairing inline fused HGraph (or standard HGraph) with <code>use_mci: true</code> builds a Maximal Clique Index companion: ID-filtered KNN queries with <code>ValidRatio() &lt; hgraph_valid_ratio_threshold</code> route to MCI, whereas wider predicates stay on HGraph or the <code>0.02</code> fused scan fallback. See <a href="../quantization/rabitq_split.html">RaBitQ x+y Split</a> and <a href="../advanced/hgraph_mci_companion.html">HGraph MCI Companion</a>.</p>
+<p><strong>[Experimental]</strong> <code>rabitq_fused_datacell: true</code> packs the flat in-memory bottom graph and RaBitQ <code>x+y</code> split codes (<code>x</code> in <code>[1, 4]</code>, <code>x + y &lt;= 8</code>, <code>rabitq_pca_dim: 0</code>, <code>l2</code> or <code>ip</code> only) into cache-aligned records for read-only indexes (post-build mutations and <code>Tune</code> are unsupported). Pairing inline fused HGraph (or standard HGraph) with <code>use_mci: true</code> builds a Maximal Clique Index companion: ID-filtered KNN queries with <code>ValidRatio() &lt; hgraph_valid_ratio_threshold</code> route to MCI, whereas wider predicates stay on HGraph or the <code>0.02</code> fused scan fallback. See <a href="../quantization/rabitq_split.html">RaBitQ x+y Split</a> and <a href="hgraph_mci_companion.html">HGraph MCI Companion</a>.</p>
 <h4 id="fused-rabitq-and-mci-build-parameters-index_param"><a class="header" href="#fused-rabitq-and-mci-build-parameters-index_param">Fused RaBitQ and MCI build parameters (<code>index_param</code>)</a></h4>
 <div class="table-wrapper">
 <table>
@@ -691,11 +911,11 @@ print(hit_ids, hit_dists)
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../resources/index_parameters.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../indexes/index.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../indexes/adaptive_pruning.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../indexes/ivf.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -705,11 +925,11 @@ print(hit_ids, hit_dists)
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../resources/index_parameters.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../indexes/index.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../indexes/adaptive_pruning.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../indexes/ivf.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

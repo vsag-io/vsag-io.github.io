@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,21 +524,29 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="factory--engine"><a class="header" href="#factory--engine">Factory &amp; Engine</a></h1>
-<p>Every VSAG workflow begins by obtaining an <code>Index</code>. There are two entry points:</p>
+                        <!-- vsag-doc
+tier: 1
+category: api
+status: recommended
+languages: cpp
+-->
+<h1 id="factory--engine"><a class="header" href="#factory--engine">Factory &amp; Engine</a></h1>
+<p>Every C++ workflow obtains an <code>Index</code> instance through one of two entry points:</p>
 <ul>
-<li><a href="#factory"><code>Factory</code></a> — the simplest way to create an index or a file reader. It uses a default
-(or caller-supplied) allocator and manages resources internally.</li>
-<li><a href="#engine"><code>Engine</code></a> — an explicit owner of shared resources (allocator + thread pool). Use it
-when you want several indexes to share one memory allocator / thread pool, or when you need
-deterministic control over resource lifetime.</li>
+<li><a href="#factory"><code>Factory</code></a> — stateless static helpers for creating an index, local-file or callback readers, and user-defined IO adapters with a default or caller-supplied allocator.</li>
+<li><a href="#engine"><code>Engine</code></a> — explicit resource coordinator that binds a <a href="resource.html#resource"><code>Resource</code></a> (or <a href="resource.html#searchresource"><code>SearchResource</code></a>) so multiple indexes share one allocator and thread-pool configuration.</li>
 </ul>
-<p>This page also documents the process-level <a href="#library-initialization">initialization helpers</a>.</p>
+<p>This page also covers the process-level <a href="#library-initialization">initialization helpers</a>.</p>
 <h2 id="library-initialization"><a class="header" href="#library-initialization">Library initialization</a></h2>
-<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+<pre><code class="language-cpp">#include &lt;string&gt;
+#include &lt;vsag/vsag.h&gt;
 
-vsag::init();                       // call once, before any other API
-std::string ver = vsag::version();  // e.g. the git-derived build string
+void
+init_vsag() {
+    vsag::init();                       // call once before other VSAG APIs
+    std::string ver = vsag::version();  // git-derived build string
+    (void)ver;
+}
 </code></pre>
 <div class="table-wrapper">
 <table>
@@ -326,67 +554,120 @@ std::string ver = vsag::version();  // e.g. the git-derived build string
 <tr><th>Function</th><th>Signature</th><th>Notes</th></tr>
 </thead>
 <tbody>
-<tr><td><code>vsag::init</code></td><td><code>bool init()</code></td><td>One-time process initialization. Returns <code>true</code>.</td></tr>
-<tr><td><code>vsag::version</code></td><td><code>std::string version()</code></td><td>Build version derived from the git revision.</td></tr>
+<tr><td><code>vsag::init</code></td><td><code>bool init()</code></td><td>Performs one-time process initialization and returns <code>true</code>.</td></tr>
+<tr><td><code>vsag::version</code></td><td><code>std::string version()</code></td><td>Returns the build version string derived from the git revision.</td></tr>
 </tbody>
 </table>
 </div>
 <h2 id="factory"><a class="header" href="#factory">Factory</a></h2>
-<p>Declared in <code>vsag/factory.h</code>. <code>Factory</code> is a stateless utility class with only static methods; it
-cannot be instantiated.</p>
+<p>Declared in <code>include/vsag/factory.h</code>. <code>Factory</code> exposes static factory functions only and cannot be instantiated.</p>
 <h3 id="createindex"><a class="header" href="#createindex"><code>CreateIndex</code></a></h3>
 <pre><code class="language-cpp">static tl::expected&lt;std::shared_ptr&lt;Index&gt;, Error&gt;
 CreateIndex(const std::string&amp; name,
             const std::string&amp; parameters,
             Allocator* allocator = nullptr);
+
+static tl::expected&lt;std::shared_ptr&lt;Index&gt;, Error&gt;
+CreateIndex(const std::string&amp; name,
+            const std::string&amp; parameters,
+            const UserDefinedIOSet&amp; user_defined_ios,
+            Allocator* allocator = nullptr);
 </code></pre>
-<p>Creates an index of the given type.</p>
+<p>Creates an index configured by <code>name</code> and JSON <code>parameters</code>.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Parameter</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>name</code></td><td>Index type name, e.g. <code>"hgraph"</code>, <code>"ivf"</code>, <code>"brute_force"</code>, <code>"sindi"</code>, <code>"pyramid"</code>. Removed names such as <code>"hnsw"</code>, <code>"fresh_hnsw"</code>, and <code>"diskann"</code> return <code>UNSUPPORTED_INDEX</code>.</td></tr>
-<tr><td><code>parameters</code></td><td>A JSON string describing the index configuration (dtype, dim, metric, index-specific keys). See <a href="../resources/index_parameters.html">Index Parameters</a>.</td></tr>
-<tr><td><code>allocator</code></td><td>Optional custom <a href="resource.html#allocator"><code>Allocator</code></a>. When <code>nullptr</code>, VSAG uses a built-in default allocator. The caller must keep the allocator alive for the whole lifetime of the returned index.</td></tr>
+<tr><td><code>name</code></td><td>Factory name such as <code>"hgraph"</code>, <code>"ivf"</code>, <code>"sindi_v2"</code>, <code>"simq"</code>, <code>"lazy_hgraph"</code>, <code>"pyramid"</code>, <code>"brute_force"</code>, <code>"warp"</code>, or legacy <code>"sindi"</code>.</td></tr>
+<tr><td><code>parameters</code></td><td>JSON configuration string specifying <code>dtype</code>, <code>metric_type</code>, <code>dim</code>, and <code>index_param</code>. See <a href="../indexes/">Indexes</a> and <a href="../resources/index_parameters.html">Index Parameters</a>.</td></tr>
+<tr><td><code>user_defined_ios</code></td><td>Optional <a href="serialization.html#userdefinedioset"><code>UserDefinedIOSet</code></a> binding named external <code>Reader</code> + <code>Writer</code> pairs for <code>"user_defined_io"</code> storage.</td></tr>
+<tr><td><code>allocator</code></td><td>Optional <a href="resource.html#allocator"><code>Allocator</code></a>. Pass <code>nullptr</code> for the built-in allocator; external allocators must outlive the returned index.</td></tr>
 </tbody>
 </table>
 </div>
-<p>Returns a <code>std::shared_ptr&lt;Index&gt;</code> on success, or an <code>Error</code> (typically <code>UNSUPPORTED_INDEX</code> for an
-unknown <code>name</code>, or <code>INVALID_ARGUMENT</code> for malformed <code>parameters</code>).</p>
-<pre><code class="language-cpp">auto index = vsag::Factory::CreateIndex("hgraph", R"(
-{
-    "dtype": "float32",
-    "metric_type": "l2",
-    "dim": 128,
-    "index_param": { "base_quantization_type": "sq8" }
-})");
-if (not index.has_value()) {
-    std::cerr &lt;&lt; index.error().message &lt;&lt; std::endl;
-    return;
+<ul>
+<li>Retired factory names (<code>"hnsw"</code>, <code>"fresh_hnsw"</code>, <code>"diskann"</code>) return <code>ErrorType::UNSUPPORTED_INDEX</code>; malformed JSON parameters return <code>ErrorType::INVALID_ARGUMENT</code>.</li>
+</ul>
+<pre><code class="language-cpp">#include &lt;iostream&gt;
+#include &lt;memory&gt;
+#include &lt;vsag/vsag.h&gt;
+
+std::shared_ptr&lt;vsag::Index&gt;
+make_hgraph() {
+    auto index = vsag::Factory::CreateIndex("hgraph", R"({
+        "dtype": "float32",
+        "metric_type": "l2",
+        "dim": 128,
+        "index_param": {
+            "base_quantization_type": "sq8",
+            "precise_quantization_type": "fp32",
+            "use_reorder": true
+        }
+    })");
+    if (not index.has_value()) {
+        std::cerr &lt;&lt; index.error().message &lt;&lt; '\n';
+        return nullptr;
+    }
+    return index.value();
 }
-std::shared_ptr&lt;vsag::Index&gt; hgraph = index.value();
 </code></pre>
 <h3 id="createlocalfilereader"><a class="header" href="#createlocalfilereader"><code>CreateLocalFileReader</code></a></h3>
 <pre><code class="language-cpp">static std::shared_ptr&lt;Reader&gt;
 CreateLocalFileReader(const std::string&amp; filename, int64_t base_offset, int64_t size);
 </code></pre>
-<p>Creates a <a href="serialization.html#reader"><code>Reader</code></a> that reads a window of a local file starting at
-<code>base_offset</code> for <code>size</code> bytes. This is most often used to build a <a href="serialization.html#readerset"><code>ReaderSet</code></a>
-for streaming deserialization of on-disk indexes. Unlike the methods above, it returns a plain
-<code>std::shared_ptr</code> (there is no fallible <code>Error</code> channel).</p>
+<p>Creates a <a href="serialization.html#reader"><code>Reader</code></a> over a byte window <code>[base_offset, base_offset + size)</code> of a local file. Callers use it to populate a <a href="serialization.html#readerset"><code>ReaderSet</code></a> or <a href="serialization.html#loadparameters"><code>LoadParameters</code></a> for on-demand disk reads without loading the entire file into memory.</p>
+<h3 id="createreadfuncreader-and-createuserdefinedio"><a class="header" href="#createreadfuncreader-and-createuserdefinedio"><code>CreateReadFuncReader</code> and <code>CreateUserDefinedIO</code></a></h3>
+<p>Declared in <code>include/vsag/factory.h</code> alongside three callback type aliases:</p>
+<pre><code class="language-cpp">using ReadFunc = std::function&lt;void(uint64_t, uint64_t, void*)&gt;;
+using WriteFunc = std::function&lt;void(uint64_t, uint64_t, const void*)&gt;;
+using ResizeFunc = std::function&lt;void(uint64_t)&gt;;
+
+static std::shared_ptr&lt;Reader&gt;
+CreateReadFuncReader(ReadFunc read_func, uint64_t size);
+
+static std::shared_ptr&lt;Reader&gt;
+CreateReadFuncReader(ReadFunc read_func, uint64_t base_offset, uint64_t size);
+
+static UserDefinedIOPair
+CreateUserDefinedIO(ReadFunc read_func,
+                    WriteFunc write_func,
+                    ResizeFunc resize_func,
+                    uint64_t initial_size);
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Helper</th><th>Return type</th><th>Purpose</th></tr>
+</thead>
+<tbody>
+<tr><td><code>CreateReadFuncReader(read_func, size)</code></td><td><code>std::shared_ptr&lt;Reader&gt;</code></td><td>Wraps a synchronous <code>(offset, len, dest)</code> callback as a <code>Reader</code> of <code>size</code> bytes.</td></tr>
+<tr><td><code>CreateReadFuncReader(read_func, base_offset, size)</code></td><td><code>std::shared_ptr&lt;Reader&gt;</code></td><td>Adds <code>base_offset</code> to every read offset before invoking <code>read_func</code>.</td></tr>
+<tr><td><code>CreateUserDefinedIO(read_func, write_func, resize_func, initial_size)</code></td><td><a href="serialization.html#userdefinedioset"><code>UserDefinedIOPair</code></a></td><td>Creates a paired <code>Reader</code> and <code>Writer</code> sharing one synchronized storage adapter.</td></tr>
+</tbody>
+</table>
+</div>
+<ul>
+<li><code>CreateUserDefinedIO</code> invokes <code>read_func</code>, <code>write_func</code>, and <code>resize_func</code> under an internal mutex; those callbacks must not re-enter the returned <code>Reader</code> or <code>Writer</code> (including <code>Reader::Size()</code>) and must throw on storage failure.</li>
+<li>Register the returned pair in a <a href="serialization.html#userdefinedioset"><code>UserDefinedIOSet</code></a> and pass it to <code>CreateIndex</code>. See <a href="../tuning/runtime_integration.html#user-defined-io">User-defined IO and custom Reader</a> and <code>examples/cpp/200_user_defined_io.cpp</code>.</li>
+</ul>
 <h2 id="engine"><a class="header" href="#engine">Engine</a></h2>
-<p>Declared in <code>vsag/engine.h</code>. An <code>Engine</code> binds a <a href="resource.html#resource"><code>Resource</code></a> (allocator +
-thread pool) and lets you create indexes that share it. The engine never takes ownership of a
-<code>Resource*</code> passed to it; you control its lifetime.</p>
-<pre><code class="language-cpp">vsag::Resource resource(vsag::Engine::CreateDefaultAllocator().get(), nullptr);
-vsag::Engine engine(&amp;resource);
+<p>Declared in <code>include/vsag/engine.h</code>. <code>Engine</code> binds a caller-managed <a href="resource.html#resource"><code>Resource</code></a> (or <a href="resource.html#searchresource"><code>SearchResource</code></a>) so all indexes created through the engine share the same allocator, thread pool, and optional query execution context. <code>Engine</code> borrows the <code>Resource*</code> pointer and never deletes it; keep the <code>Resource</code> object alive while the <code>Engine</code> is in use.</p>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
-auto index = engine.CreateIndex("hgraph", params);
-// ... use index ...
+void
+engine_example(const char* params) {
+    auto allocator = vsag::Engine::CreateDefaultAllocator();
+    auto pool = vsag::Engine::CreateThreadPool(4).value();
+    vsag::Resource resource(allocator, pool);
+    vsag::Engine engine(&amp;resource);
 
-engine.Shutdown();   // release engine-held state; warns on dangling references
+    auto index = engine.CreateIndex("hgraph", params);
+    (void)index;
+
+    engine.Shutdown();  // release engine references; warns if external handles outlive shutdown
+}
 </code></pre>
 <h3 id="constructor--lifecycle"><a class="header" href="#constructor--lifecycle">Constructor &amp; lifecycle</a></h3>
 <div class="table-wrapper">
@@ -395,17 +676,21 @@ engine.Shutdown();   // release engine-held state; warns on dangling references
 <tr><th>Member</th><th>Signature</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td>Constructor</td><td><code>explicit Engine(Resource* resource)</code></td><td>Binds an externally-owned <code>Resource</code>. The <code>Resource</code> is <strong>not</strong> managed by the engine.</td></tr>
-<tr><td><code>Shutdown</code></td><td><code>void Shutdown()</code></td><td>Gracefully tears down engine-held state. Warns if external references to engine resources still exist, guarding against dangling references.</td></tr>
+<tr><td>Constructor</td><td><code>explicit Engine(Resource* resource)</code></td><td>Binds an externally owned <code>Resource</code> (or <code>nullptr</code> to allocate a default internal resource).</td></tr>
+<tr><td><code>Shutdown</code></td><td><code>void Shutdown()</code></td><td>Releases engine-held resource references and logs a warning if external references remain active.</td></tr>
 </tbody>
 </table>
 </div>
 <h3 id="createindex-1"><a class="header" href="#createindex-1"><code>CreateIndex</code></a></h3>
 <pre><code class="language-cpp">[[nodiscard]] tl::expected&lt;std::shared_ptr&lt;Index&gt;, Error&gt;
 CreateIndex(const std::string&amp; name, const std::string&amp; parameters);
+
+[[nodiscard]] tl::expected&lt;std::shared_ptr&lt;Index&gt;, Error&gt;
+CreateIndex(const std::string&amp; name,
+            const std::string&amp; parameters,
+            const UserDefinedIOSet&amp; user_defined_ios);
 </code></pre>
-<p>Same semantics as <a href="#createindex"><code>Factory::CreateIndex</code></a>, except the index is created against the
-engine’s shared <code>Resource</code> (allocator and thread pool) instead of a per-call allocator.</p>
+<p>Matches <a href="#createindex"><code>Factory::CreateIndex</code></a>, except the created index binds the engine’s shared <code>Resource</code> (allocator, thread pool, and optional <code>SearchResource</code> query pools) instead of a standalone allocator pointer.</p>
 <h3 id="static-resource-helpers"><a class="header" href="#static-resource-helpers">Static resource helpers</a></h3>
 <div class="table-wrapper">
 <table>
@@ -413,19 +698,18 @@ engine’s shared <code>Resource</code> (allocator and thread pool) instead of a
 <tr><th>Member</th><th>Signature</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>CreateDefaultAllocator</code></td><td><code>static std::shared_ptr&lt;Allocator&gt; CreateDefaultAllocator()</code></td><td>Creates VSAG’s built-in allocator. Returns an empty pointer on failure — check for null.</td></tr>
-<tr><td><code>CreateThreadPool</code></td><td><code>static tl::expected&lt;std::shared_ptr&lt;ThreadPool&gt;, Error&gt; CreateThreadPool(uint32_t num_threads)</code></td><td>Creates a thread pool with <code>num_threads</code> workers. Returns an <code>Error</code> for an invalid count.</td></tr>
+<tr><td><code>CreateDefaultAllocator</code></td><td><code>static std::shared_ptr&lt;Allocator&gt; CreateDefaultAllocator()</code></td><td>Creates VSAG’s default allocator; returns an empty <code>std::shared_ptr</code> on failure, so check for null.</td></tr>
+<tr><td><code>CreateThreadPool</code></td><td><code>static tl::expected&lt;std::shared_ptr&lt;ThreadPool&gt;, Error&gt; CreateThreadPool(uint32_t num_threads)</code></td><td>Creates a worker pool with <code>num_threads</code> threads, or returns <code>Error</code> when <code>num_threads</code> is invalid.</td></tr>
 </tbody>
 </table>
 </div>
-<p>See <a href="resource.html">Resource Management</a> for how <code>Resource</code>, <code>Allocator</code>, and <code>ThreadPool</code> fit
-together, and <code>examples/cpp/201_custom_allocator.cpp</code> / <code>203_custom_thread_pool.cpp</code> for runnable
-samples.</p>
+<p>See <a href="resource.html">Resource Management</a> for <code>Resource</code>, <code>SearchResource</code>, <code>Allocator</code>, and <code>ThreadPool</code> details, plus runnable samples in <code>examples/cpp/201_custom_allocator.cpp</code> and <code>examples/cpp/203_custom_thread_pool.cpp</code>.</p>
 <h2 id="see-also"><a class="header" href="#see-also">See also</a></h2>
 <ul>
-<li><a href="index_class.html">Index</a> — what you can do with the index once it is created.</li>
-<li><a href="resource.html">Resource Management</a> — allocator, thread pool, and <code>Resource</code> details.</li>
-<li><a href="../resources/index_parameters.html">Index Parameters</a> — the JSON schema accepted by <code>CreateIndex</code>.</li>
+<li><a href="index_class.html">Index</a> — lifecycle, search, persistence, and diagnostic methods on <code>vsag::Index</code>.</li>
+<li><a href="resource.html">Resource Management</a> — <code>Allocator</code>, <code>ThreadPool</code>, <code>Resource</code>, and <code>SearchResource</code>.</li>
+<li><a href="serialization.html">Serialization Types</a> — <code>Reader</code>, <code>ReaderSet</code>, <code>Writer</code>, and <code>UserDefinedIOSet</code>.</li>
+<li><a href="../resources/index_parameters.html">Index Parameters</a> — JSON configuration keys accepted by <code>CreateIndex</code>.</li>
 </ul>
 
                     </main>

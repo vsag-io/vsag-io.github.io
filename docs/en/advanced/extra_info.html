@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,44 +524,70 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="extra-info"><a class="header" href="#extra-info">Extra Info</a></h1>
-<p><code>extra_info</code> is a fixed-size, opaque per-vector byte payload stored alongside vectors inside
-the index. It lets you keep small pieces of non-vector metadata, such as timestamps, category ids,
-permission tags, or application-specific fields, right next to the vectors, so you can:</p>
-<ul>
-<li>Retrieve metadata by vector id without a separate KV store.</li>
-<li>Update a vector’s metadata in place without re-inserting the vector.</li>
-<li>Filter candidates during search using your own metadata instead of post-filtering results.</li>
-</ul>
-<p>The library treats the payload as raw bytes. You fully own its layout, serialization, and
-interpretation.</p>
-<h2 id="index-support"><a class="header" href="#index-support">Index Support</a></h2>
-<p>Supported operations by index:</p>
-<ul>
-<li><strong>HGraph</strong>: store on Build/Add, <code>GetExtraInfoByIds</code>, <code>UpdateExtraInfo</code>,
-<code>use_extra_info_filter</code>, and search-result extra info.</li>
-<li><strong>LazyHGraph</strong>: the same support as HGraph in both phases. The flat phase is served by
-BruteForce, and after transition the graph phase is served by HGraph.</li>
-<li><strong>BruteForce</strong>: store on Build/Add, <code>GetExtraInfoByIds</code>, <code>UpdateExtraInfo</code>,
-<code>use_extra_info_filter</code>, and search-result extra info.</li>
-<li><strong>SINDI_V2</strong>: store on Build/Add (serialized with the index) and <code>GetExtraInfoByIds</code>; no
-update, extra-info filtering, or search-result extra info.</li>
-<li><strong>IVF</strong>: stores extra info on Build/Add, but does not expose retrieval, update, extra-info
-filtering, or search-result extra info.</li>
-<li><strong>SINDI</strong>: does not support extra info; creating it with <code>extra_info_size &gt; 0</code> fails with
-<code>INVALID_ARGUMENT</code>. Use SINDI_V2 when sparse vectors need extra info.</li>
-</ul>
-<p>HGraph, LazyHGraph, and BruteForce advertise the related capability flags when
-<code>extra_info_size &gt; 0</code>; SINDI_V2 advertises <code>SUPPORT_GET_EXTRA_INFO_BY_ID</code>. You can always check at runtime with <code>index-&gt;CheckFeature(...)</code>.</p>
-<h2 id="enabling-extra-info"><a class="header" href="#enabling-extra-info">Enabling Extra Info</a></h2>
-<p>Add the top-level integer field <code>extra_info_size</code> to the build parameters. The value is the size
-in bytes of the payload reserved per vector. Once an index is built, the size is fixed and is
-serialized together with the index.</p>
+                        <!-- vsag-doc
+tier: 2
+category: guide
+status: specialized
+languages: cpp
+-->
+<h1 id="extra-info"><a class="header" href="#extra-info">Extra Info</a></h1>
+<p><code>extra_info</code> stores a fixed-size byte payload next to each vector inside the index. Use it to keep small per-vector metadata such as category ids, timestamps, or permission tags, read it back by id or with search results, update it in place, and filter on it during search.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>At a glance</th><th>Summary</th></tr>
+</thead>
+<tbody>
+<tr><td>Enable with</td><td>Top-level build key <code>extra_info_size</code>: payload bytes per vector, fixed when the index is created</td></tr>
+<tr><td>Full support</td><td><a href="../indexes/hgraph.html">HGraph</a>, <a href="../indexes/lazy_hgraph.html">LazyHGraph</a>, and <a href="../indexes/brute_force.html">BruteForce</a></td></tr>
+<tr><td>Languages</td><td>C++17 and later only; <code>pyvsag</code> does not expose <code>extra_info</code></td></tr>
+<tr><td>Public headers</td><td><code>include/vsag/dataset.h</code>, <code>include/vsag/index.h</code>, <code>include/vsag/filter.h</code>, <code>include/vsag/index_features.h</code></td></tr>
+<tr><td>Examples</td><td><code>examples/cpp/320_feature_extra_info.cpp</code>, <code>examples/cpp/324_feature_lazy_hgraph_extra_info.cpp</code></td></tr>
+<tr><td>Related</td><td><a href="filtered_search.html">Filtering and Hybrid Search</a>, <a href="../scenarios/persistence.html">Persistence and Loading</a></td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="index-support"><a class="header" href="#index-support">Index support</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Index</th><th style="text-align: center">Store on <code>Build</code> / <code>Add</code></th><th style="text-align: center"><code>GetExtraInfoByIds</code></th><th style="text-align: center"><code>UpdateExtraInfo</code></th><th style="text-align: center">Payload in search results</th><th style="text-align: center"><code>use_extra_info_filter</code></th></tr>
+</thead>
+<tbody>
+<tr><td><a href="../indexes/hgraph.html">HGraph</a> (<code>"hgraph"</code>)</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td></tr>
+<tr><td><a href="../indexes/lazy_hgraph.html">LazyHGraph</a> (<code>"lazy_hgraph"</code>)</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td></tr>
+<tr><td><a href="../indexes/brute_force.html">BruteForce</a> (<code>"brute_force"</code>)</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td></tr>
+<tr><td><a href="../indexes/pyramid.html">Pyramid</a> (<code>"pyramid"</code>)</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td><td style="text-align: center">No (1)</td></tr>
+<tr><td><a href="../indexes/sindi_v2.html">SINDI_V2</a> (<code>"sindi_v2"</code>)</td><td style="text-align: center">Yes</td><td style="text-align: center">Yes</td><td style="text-align: center">No</td><td style="text-align: center">No</td><td style="text-align: center">No</td></tr>
+<tr><td><a href="../indexes/ivf.html">IVF</a> (<code>"ivf"</code>)</td><td style="text-align: center">Yes</td><td style="text-align: center">No</td><td style="text-align: center">No</td><td style="text-align: center">No</td><td style="text-align: center">No</td></tr>
+<tr><td><a href="../indexes/sindi.html">SINDI</a> (<code>"sindi"</code>) <code>[Legacy]</code></td><td style="text-align: center">No (2)</td><td style="text-align: center">No</td><td style="text-align: center">No</td><td style="text-align: center">No</td><td style="text-align: center">No</td></tr>
+</tbody>
+</table>
+</div>
+<ol>
+<li>Pyramid sets <code>SUPPORT_KNN_SEARCH_WITH_EX_FILTER</code>, but its search does not read <code>use_extra_info_filter</code>. A <code>vsag::Filter</code> passed to Pyramid receives ids through <code>CheckValid(int64_t)</code>.</li>
+<li>Creating a <code>sindi</code> index with <code>extra_info_size &gt; 0</code> fails with <code>INVALID_ARGUMENT</code>. Use <code>sindi_v2</code> when sparse vectors need a payload.</li>
+</ol>
+<p>Indexes that support an operation set the matching capability flag when <code>extra_info_size &gt; 0</code>. Check the flag with <code>index-&gt;CheckFeature(...)</code> before you call the operation:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Capability flag</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>vsag::SUPPORT_GET_EXTRA_INFO_BY_ID</code></td><td><code>GetExtraInfoByIds</code> returns stored payloads.</td></tr>
+<tr><td><code>vsag::SUPPORT_UPDATE_EXTRA_INFO_CONCURRENT</code></td><td><code>UpdateExtraInfo</code> replaces one payload and is thread-safe.</td></tr>
+<tr><td><code>vsag::SUPPORT_KNN_SEARCH_WITH_EX_FILTER</code></td><td>The index accepts <code>use_extra_info_filter</code> (see note 1 for Pyramid).</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="enable-extra-info"><a class="header" href="#enable-extra-info">Enable extra info</a></h2>
+<p>Add the top-level integer key <code>extra_info_size</code> to the build parameters. Omitting it or setting it to <code>0</code> disables the feature. The size cannot change after the index is created; see <a href="#persistence-and-memory">Persistence and memory</a> for index and format persistence rules.</p>
 <pre><code class="language-json">{
     "dtype": "float32",
     "metric_type": "l2",
     "dim": 128,
-    "extra_info_size": 12,
+    "extra_info_size": 8,
     "index_param": {
         "base_quantization_type": "sq8",
         "max_degree": 26,
@@ -349,13 +595,12 @@ serialized together with the index.</p>
     }
 }
 </code></pre>
-<p>For LazyHGraph, <code>extra_info_size</code> is still a top-level field; the LazyHGraph-specific parameters
-stay in the <code>lazy_hgraph</code> object:</p>
+<p>LazyHGraph also reads <code>extra_info_size</code> from the top level. Do not nest it under <code>lazy_hgraph</code> or <code>hgraph</code>:</p>
 <pre><code class="language-json">{
     "dtype": "float32",
     "metric_type": "l2",
     "dim": 128,
-    "extra_info_size": 12,
+    "extra_info_size": 8,
     "lazy_hgraph": {
         "transition_threshold": 1000,
         "hgraph": {
@@ -366,132 +611,207 @@ stay in the <code>lazy_hgraph</code> object:</p>
     }
 }
 </code></pre>
-<p>If <code>extra_info_size</code> is omitted or set to <code>0</code>, the feature is disabled.</p>
-<h2 id="providing-extra-info-on-build--add"><a class="header" href="#providing-extra-info-on-build--add">Providing Extra Info on Build / Add</a></h2>
-<p>Use the <code>Dataset</code> builder API to attach the payload. The buffer must be contiguous, with vector
-<code>i</code>’s payload at byte offset <code>i * extra_info_size</code>.</p>
-<pre><code class="language-cpp">auto base = vsag::Dataset::Make();
-base-&gt;NumElements(num_vectors)
-    -&gt;Dim(dim)
-    -&gt;Ids(ids.data())
-    -&gt;Float32Vectors(vectors.data())
-    -&gt;ExtraInfos(extra_infos.data())   // num_vectors * extra_info_size bytes
-    -&gt;ExtraInfoSize(extra_info_size)   // must match the index's extra_info_size
-    -&gt;Owner(false);
+<h2 id="minimal-working-example"><a class="header" href="#minimal-working-example">Minimal working example</a></h2>
+<p>The following C++17 program builds an HGraph index with an 8-byte payload (<code>uint32_t</code> category id followed by a <code>uint32_t</code> timestamp), reads payloads by id, updates one payload, and runs a search that filters on the category id. <code>examples/cpp/320_feature_extra_info.cpp</code> is the full runnable version.</p>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
-index-&gt;Build(base);   // or index-&gt;Add(base)
-</code></pre>
-<p><code>ExtraInfoSize</code> must equal the index’s <code>extra_info_size</code>; otherwise the call is rejected.</p>
-<h2 id="retrieving-extra-info"><a class="header" href="#retrieving-extra-info">Retrieving Extra Info</a></h2>
-<h3 id="from-search-results"><a class="header" href="#from-search-results">From Search Results</a></h3>
-<p>When <code>extra_info_size &gt; 0</code>, supported indexes populate the result <code>Dataset</code> with the matching
-extra_info bytes for every returned id:</p>
-<pre><code class="language-cpp">auto result = index-&gt;KnnSearch(query, k, search_params).value();
-const char* infos = result-&gt;GetExtraInfos();
-auto info_size = result-&gt;GetExtraInfoSize();
-</code></pre>
-<p>Use <code>info_size</code> to compute offsets in the returned buffer.</p>
-<h3 id="by-ids-getextrainfobyids"><a class="header" href="#by-ids-getextrainfobyids">By Ids (<code>GetExtraInfoByIds</code>)</a></h3>
-<p>Allocate a <code>count * extra_info_size</code> byte buffer and call:</p>
-<pre><code class="language-cpp">if (index-&gt;CheckFeature(vsag::SUPPORT_GET_EXTRA_INFO_BY_ID)) {
-    std::vector&lt;char&gt; out(count * extra_info_size);
-    index-&gt;GetExtraInfoByIds(ids, count, out.data());
-}
-</code></pre>
-<p>If the feature is not enabled, the call returns <code>UNSUPPORTED_INDEX_OPERATION</code>.</p>
-<h2 id="updating-extra-info-in-place"><a class="header" href="#updating-extra-info-in-place">Updating Extra Info In Place</a></h2>
-<p>Update a single vector’s payload without touching the vector itself:</p>
-<pre><code class="language-cpp">if (index-&gt;CheckFeature(vsag::SUPPORT_UPDATE_EXTRA_INFO_CONCURRENT)) {
-    auto upd = vsag::Dataset::Make();
-    upd-&gt;NumElements(1)
-       -&gt;Ids(&amp;id)
-       -&gt;ExtraInfos(buffer.data())
-       -&gt;ExtraInfoSize(extra_info_size)
-       -&gt;Owner(false);
-    index-&gt;UpdateExtraInfo(upd);
-}
-</code></pre>
-<p>The dataset must contain exactly one element and the size must match.</p>
-<h2 id="filtering-with-extra-info"><a class="header" href="#filtering-with-extra-info">Filtering with Extra Info</a></h2>
-<p>Post-filtering can be wasteful when the filter prunes many candidates. HGraph and LazyHGraph can
-call your filter on each candidate’s extra_info bytes during graph traversal, so disqualified
-candidates never enter the result set. LazyHGraph also supports the same byte-payload filter before
-transition, where the flat phase runs an exact scan.</p>
-<ol>
-<li>
-<p>Override the byte-buffer overload of <code>vsag::Filter</code>:</p>
-<pre><code class="language-cpp">class CategoryFilter : public vsag::Filter {
+#include &lt;cstdint&gt;
+#include &lt;cstring&gt;
+#include &lt;iostream&gt;
+#include &lt;memory&gt;
+#include &lt;random&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+// Caller-defined layout: bytes 0-3 hold the category id, bytes 4-7 hold a timestamp.
+constexpr int64_t kExtraInfoSize = 8;
+
+class CategoryFilter : public vsag::Filter {
 public:
-    CategoryFilter(uint32_t lo, uint32_t hi) : lo_(lo), hi_(hi) {}
-    bool CheckValid(int64_t /*id*/) const override { return true; }
-    bool CheckValid(const char* data) const override {
-        uint32_t category_id;
+    CategoryFilter(uint32_t lo, uint32_t hi) : lo_(lo), hi_(hi) {
+    }
+
+    // Not called when use_extra_info_filter is true.
+    [[nodiscard]] bool
+    CheckValid(int64_t /*id*/) const override {
+        return true;
+    }
+
+    // Receives the candidate's payload; return true to keep the candidate.
+    [[nodiscard]] bool
+    CheckValid(const char* data) const override {
+        uint32_t category_id = 0;
         std::memcpy(&amp;category_id, data, sizeof(category_id));
         return category_id &gt;= lo_ &amp;&amp; category_id &lt;= hi_;
     }
-    float ValidRatio() const override { return 0.5F; }
-private:
-    uint32_t lo_, hi_;
-};
-</code></pre>
-</li>
-<li>
-<p>Enable <code>use_extra_info_filter</code> inside the <code>hgraph</code> block of the search parameters and pass the
-filter to <code>KnnSearch</code>:</p>
-<pre><code class="language-cpp">std::string search_params = R"({
-    "hgraph": {
-        "ef_search": 100,
-        "use_extra_info_filter": true
+
+    [[nodiscard]] float
+    ValidRatio() const override {
+        return 0.5F;
     }
-})";
-auto filter = std::make_shared&lt;CategoryFilter&gt;(3, 7);
-auto result = index-&gt;KnnSearch(query, k, search_params, filter).value();
+
+private:
+    uint32_t lo_;
+    uint32_t hi_;
+};
+
+int
+main() {
+    vsag::init();
+    const int64_t num_vectors = 1000;
+    const int64_t dim = 128;
+
+    std::vector&lt;int64_t&gt; ids(num_vectors);
+    std::vector&lt;float&gt; vectors(num_vectors * dim);
+    std::vector&lt;char&gt; extra_infos(num_vectors * kExtraInfoSize);
+    std::mt19937 rng(47);
+    std::uniform_real_distribution&lt;float&gt; dist;
+    for (int64_t i = 0; i &lt; num_vectors; ++i) {
+        ids[i] = i;
+        const uint32_t category_id = static_cast&lt;uint32_t&gt;(i % 10) + 1;
+        const uint32_t timestamp = 1700000000U + static_cast&lt;uint32_t&gt;(i);
+        char* payload = extra_infos.data() + i * kExtraInfoSize;
+        std::memcpy(payload, &amp;category_id, sizeof(category_id));
+        std::memcpy(payload + sizeof(category_id), &amp;timestamp, sizeof(timestamp));
+    }
+    for (auto&amp; value : vectors) {
+        value = dist(rng);
+    }
+
+    // Vector i's payload starts at byte offset i * kExtraInfoSize.
+    auto base = vsag::Dataset::Make();
+    base-&gt;NumElements(num_vectors)
+        -&gt;Dim(dim)
+        -&gt;Ids(ids.data())
+        -&gt;Float32Vectors(vectors.data())
+        -&gt;ExtraInfos(extra_infos.data())
+        -&gt;ExtraInfoSize(kExtraInfoSize)
+        -&gt;Owner(false);
+
+    const std::string build_params = R"({
+        "dtype": "float32",
+        "metric_type": "l2",
+        "dim": 128,
+        "extra_info_size": 8,
+        "index_param": {
+            "base_quantization_type": "sq8",
+            "max_degree": 26,
+            "ef_construction": 100
+        }
+    })";
+    auto index = vsag::Factory::CreateIndex("hgraph", build_params).value();
+    if (!index-&gt;Build(base).has_value()) {
+        return 1;
+    }
+
+    // Read payloads by id into a caller-owned buffer of count * kExtraInfoSize bytes.
+    if (index-&gt;CheckFeature(vsag::SUPPORT_GET_EXTRA_INFO_BY_ID)) {
+        const std::vector&lt;int64_t&gt; lookup_ids = {0, 1, 2};
+        const auto count = static_cast&lt;int64_t&gt;(lookup_ids.size());
+        std::vector&lt;char&gt; out(count * kExtraInfoSize);
+        if (!index-&gt;GetExtraInfoByIds(lookup_ids.data(), count, out.data()).has_value()) {
+            return 1;
+        }
+    }
+
+    // Replace the payload of one vector without touching the vector itself.
+    if (index-&gt;CheckFeature(vsag::SUPPORT_UPDATE_EXTRA_INFO_CONCURRENT)) {
+        int64_t id = 0;
+        std::vector&lt;char&gt; payload(kExtraInfoSize, 0);
+        const uint32_t new_category = 5;
+        std::memcpy(payload.data(), &amp;new_category, sizeof(new_category));
+        auto update = vsag::Dataset::Make();
+        update-&gt;NumElements(1)
+            -&gt;Ids(&amp;id)
+            -&gt;ExtraInfos(payload.data())
+            -&gt;ExtraInfoSize(kExtraInfoSize)
+            -&gt;Owner(false);
+        auto updated = index-&gt;UpdateExtraInfo(update);
+        if (!updated.has_value() || !updated.value()) {
+            return 1;
+        }
+    }
+
+    // Filter on payload bytes during traversal and read payloads from the result.
+    auto query = vsag::Dataset::Make();
+    query-&gt;NumElements(1)-&gt;Dim(dim)-&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    const std::string search_params = R"({
+        "hgraph": {"ef_search": 100, "use_extra_info_filter": true}
+    })";
+    vsag::FilterPtr filter = std::make_shared&lt;CategoryFilter&gt;(3, 7);
+    auto result = index-&gt;KnnSearch(query, 10, search_params, filter);
+    if (!result.has_value()) {
+        return 1;
+    }
+    const char* infos = result.value()-&gt;GetExtraInfos();
+    const int64_t info_size = result.value()-&gt;GetExtraInfoSize();
+    for (int64_t i = 0; infos != nullptr &amp;&amp; i &lt; result.value()-&gt;GetDim(); ++i) {
+        uint32_t category_id = 0;
+        std::memcpy(&amp;category_id, infos + i * info_size, sizeof(category_id));
+        std::cout &lt;&lt; result.value()-&gt;GetIds()[i] &lt;&lt; " category=" &lt;&lt; category_id &lt;&lt; "\n";
+    }
+    return 0;
+}
 </code></pre>
-</li>
-</ol>
-<p>When <code>use_extra_info_filter</code> is true, the search path calls <code>CheckValid(const char*)</code> instead of
-<code>CheckValid(int64_t)</code>. You can guard with
-<code>index-&gt;CheckFeature(vsag::SUPPORT_KNN_SEARCH_WITH_EX_FILTER)</code>.</p>
-<h2 id="lazyhgraph-notes"><a class="header" href="#lazyhgraph-notes">LazyHGraph Notes</a></h2>
+<h2 id="key-concepts"><a class="header" href="#key-concepts">Key concepts</a></h2>
+<h3 id="payload-layout-and-ownership"><a class="header" href="#payload-layout-and-ownership">Payload layout and ownership</a></h3>
 <ul>
-<li><code>extra_info_size</code> must be configured when the LazyHGraph index is created; it is not nested under
-<code>lazy_hgraph</code> or <code>hgraph</code>.</li>
-<li>Extra info supplied while the index is still in the flat phase is migrated into the internal
-HGraph during transition.</li>
-<li><code>GetExtraInfoByIds</code>, <code>UpdateExtraInfo</code>, search-result extra info, and
-<code>use_extra_info_filter</code> work before and after transition.</li>
-<li>Serialized LazyHGraph indexes preserve both the current phase and the stored extra info.</li>
+<li>VSAG treats the payload as opaque bytes and copies it by offset. You define the layout, byte order, and encoding.</li>
+<li>The <code>ExtraInfos</code> buffer must be contiguous and hold <code>NumElements * extra_info_size</code> bytes. Vector <code>i</code> starts at byte offset <code>i * extra_info_size</code>.</li>
+<li>Set <code>ExtraInfoSize</code> on the dataset to the index’s <code>extra_info_size</code>. HGraph, SINDI_V2, and <code>UpdateExtraInfo</code> reject a mismatch.</li>
+<li>With <code>Owner(false)</code>, the caller keeps ownership of the buffer. VSAG copies the bytes during the call.</li>
 </ul>
-<h2 id="capability-flags"><a class="header" href="#capability-flags">Capability Flags</a></h2>
+<h3 id="reading-payloads"><a class="header" href="#reading-payloads">Reading payloads</a></h3>
 <ul>
-<li><code>vsag::SUPPORT_GET_EXTRA_INFO_BY_ID</code>: <code>GetExtraInfoByIds</code> is available.</li>
-<li><code>vsag::SUPPORT_UPDATE_EXTRA_INFO_CONCURRENT</code>: <code>UpdateExtraInfo</code> is available and thread-safe.</li>
-<li><code>vsag::SUPPORT_KNN_SEARCH_WITH_EX_FILTER</code>: <code>use_extra_info_filter</code> is available in search.</li>
+<li><strong>From search results:</strong> supported indexes fill the result <code>Dataset</code> with one payload per returned id. Read it with <code>GetExtraInfos()</code> and use <code>GetExtraInfoSize()</code> as the stride.</li>
+<li><strong>By id:</strong> <code>GetExtraInfoByIds(ids, count, out)</code> writes <code>count * extra_info_size</code> bytes into a caller-owned buffer. Indexes without the feature return <code>UNSUPPORTED_INDEX_OPERATION</code>.</li>
 </ul>
-<h2 id="notes-and-limitations"><a class="header" href="#notes-and-limitations">Notes and Limitations</a></h2>
+<h3 id="updating-payloads"><a class="header" href="#updating-payloads">Updating payloads</a></h3>
+<p><code>UpdateExtraInfo</code> takes a dataset with exactly one element (<code>NumElements(1)</code>), its id, and a payload of <code>extra_info_size</code> bytes. It returns <code>false</code> when the id is not in the index. The vector and graph structure stay unchanged.</p>
+<h3 id="filtering-on-payloads"><a class="header" href="#filtering-on-payloads">Filtering on payloads</a></h3>
 <ul>
-<li>The payload is opaque bytes; you are responsible for serialization/deserialization. The library
-only copies by offset.</li>
-<li><code>extra_info_size</code> is fixed at build time and persisted in the serialized index.</li>
-<li>Storage cost is <code>extra_info_size * num_elements</code> bytes, accounted into <code>EstimateMemory</code> by
-indexes that support memory estimation for this storage.</li>
-<li>Keep the payload compact because it is read during extra-info filtering.</li>
-<li>The feature is currently C++ only; there is no Python binding for <code>extra_info</code>.</li>
+<li>Set <code>"use_extra_info_filter": true</code> in the <code>hgraph</code> block of the search parameters and pass a <code>vsag::FilterPtr</code> to <code>KnnSearch</code>. BruteForce also reads the key from a <code>brute_force</code> block or from the top level.</li>
+<li>With the key enabled, the search calls <code>CheckValid(const char* data)</code> with each candidate’s payload instead of <code>CheckValid(int64_t id)</code>. Return <code>true</code> to keep the candidate.</li>
+<li>Rejected candidates never enter the result set, so you avoid the recall loss of post-filtering top-<code>k</code> results.</li>
+<li>Keep the fields you filter on near the start of the payload and keep the payload small, because the search reads it for every candidate it checks.</li>
 </ul>
-<h2 id="example"><a class="header" href="#example">Example</a></h2>
-<p>A complete, runnable example is available at
-<code>examples/cpp/320_feature_extra_info.cpp</code>. It demonstrates building an HGraph index with
-<code>extra_info</code>, retrieval by id, extra-info filtering, and in-place updates.</p>
+<h3 id="lazyhgraph"><a class="header" href="#lazyhgraph">LazyHGraph</a></h3>
+<ul>
+<li>Payloads written during the flat phase move into the internal HGraph when the index transitions.</li>
+<li><code>GetExtraInfoByIds</code>, <code>UpdateExtraInfo</code>, payloads in search results, and <code>use_extra_info_filter</code> work before and after the transition. Before the transition, the filter runs during an exact scan.</li>
+<li>A serialized LazyHGraph index keeps its current phase and all stored payloads. See <code>examples/cpp/324_feature_lazy_hgraph_extra_info.cpp</code>.</li>
+</ul>
+<h3 id="persistence-and-memory"><a class="header" href="#persistence-and-memory">Persistence and memory</a></h3>
+<ul>
+<li><strong>Footer-based <code>Serialize</code> / <code>Deserialize</code>:</strong> HGraph, LazyHGraph, BruteForce, Pyramid, and SINDI_V2 persist <code>extra_info_size</code> and all stored payloads; recreate the target index with a matching <code>extra_info_size</code> before calling <code>Deserialize</code>. IVF holds payloads only in memory and writes <code>extra_info_size</code> as <code>0</code>.</li>
+<li><strong>Streaming <code>SerializeStreaming</code> / <code>Index::Load</code> (and <code>DeserializeStreaming</code>):</strong> HGraph, Pyramid, and SINDI_V2 persist <code>extra_info_size</code> and the payload block in streaming snapshots. <strong>BruteForce does not persist <code>extra_info_size</code> or payloads in <code>SerializeStreaming</code></strong>: restoring a streaming BruteForce snapshot via <code>Index::Load</code> or <code>DeserializeStreaming</code> yields <code>extra_info_size == 0</code>, loses all payloads, and causes <code>use_extra_info_filter</code> searches to fall back to ID filtering (<code>CheckValid(int64_t)</code>). Always use footer-based <code>Serialize</code> / <code>Deserialize</code> when BruteForce carries <code>extra_info</code> (especially for permission or access-control tags). LazyHGraph does not support streaming serialization (<code>UNSUPPORTED_INDEX_OPERATION</code>).</li>
+<li>Payload storage costs <code>extra_info_size * num_elements</code> bytes. Indexes that support memory estimation include it in <code>EstimateMemory</code>.</li>
+</ul>
+<h2 id="common-pitfalls"><a class="header" href="#common-pitfalls">Common pitfalls</a></h2>
+<ul>
+<li>VSAG reads <code>extra_info_size</code> only from the top level of the build parameters, not from <code>index_param</code>, <code>lazy_hgraph</code>, or <code>hgraph</code>.</li>
+<li>Saving a BruteForce index with <code>extra_info_size &gt; 0</code> via <code>SerializeStreaming</code> drops its payloads on restore and falls back from payload filtering to ID filtering; use footer-based <code>Serialize</code> / <code>Deserialize</code> instead.</li>
+<li>A dataset whose <code>ExtraInfoSize</code> differs from the index’s <code>extra_info_size</code> is rejected by HGraph, SINDI_V2, and <code>UpdateExtraInfo</code>. Keep both values identical for every index.</li>
+<li>Enabling <code>use_extra_info_filter</code> without overriding <code>CheckValid(const char*)</code> keeps every candidate, because the default implementation returns <code>true</code>.</li>
+<li>Calling <code>UpdateExtraInfo</code> with more than one element fails. Update payloads one id at a time.</li>
+<li>Expecting <code>extra_info</code> in <code>pyvsag</code> fails: the feature is C++ only.</li>
+</ul>
+<h2 id="next-steps"><a class="header" href="#next-steps">Next steps</a></h2>
+<ul>
+<li><a href="filtered_search.html">Filtering and Hybrid Search</a>: compare <code>extra_info</code> filters with ID filters and attribute filters.</li>
+<li><a href="../indexes/hgraph.html">HGraph</a> and <a href="../indexes/lazy_hgraph.html">LazyHGraph</a>: build and search parameters for the indexes with full support.</li>
+<li><a href="../scenarios/persistence.html">Persistence and Loading</a>: save and restore indexes that carry payloads.</li>
+</ul>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../advanced/enhance_graph.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../advanced/filtered_search.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../advanced/index_lifecycle.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../scenarios/query_modes.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -501,11 +821,11 @@ indexes that support memory estimation for this storage.</li>
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../advanced/enhance_graph.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../advanced/filtered_search.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../advanced/index_lifecycle.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../scenarios/query_modes.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

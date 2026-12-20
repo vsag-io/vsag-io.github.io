@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,68 +524,140 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="installation"><a class="header" href="#installation">Installation</a></h1>
-<p>VSAG can be installed as a C++ library, a Python package (<code>pyvsag</code>), or a Node.js/TypeScript
-package (<code>vsag</code>).</p>
-<h2 id="using-docker-recommended-for-development"><a class="header" href="#using-docker-recommended-for-development">Using Docker (Recommended for Development)</a></h2>
-<p>The official development image includes the full toolchain (GCC 13, CMake 3.18+,
-<code>clang-format</code>/<code>clang-tidy</code> 20, HDF5, etc.):</p>
-<pre><code class="language-bash">docker pull vsaglib/vsag:ubuntu
-docker run -it --rm -v $(pwd):/work -w /work vsaglib/vsag:ubuntu bash
+                        <!-- vsag-doc
+tier: 1
+category: guide
+status: recommended
+languages: cpp, python, c, typescript
+-->
+<h1 id="installation"><a class="header" href="#installation">Installation</a></h1>
+<p>Install VSAG from prebuilt packages for Python (<code>pyvsag</code>), Node.js (<code>vsag</code>), or Linux <code>x86_64</code> C++ and C applications, or compile the library from source on Linux and Apple Silicon macOS. Prebuilt C++ archives and installed headers support C++17 client applications without requiring a C++20 consumer toolchain.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Path</th><th>Best for</th><th>Supported platforms</th><th>Entry point</th></tr>
+</thead>
+<tbody>
+<tr><td>Prebuilt packages</td><td>Application development in Python, C++17+, C11+, or Node.js without compiling VSAG</td><td>Python wheels on Linux (<code>x86_64</code>, <code>aarch64</code>) and macOS 15+ (<code>arm64</code>); C++/C archives on Linux <code>x86_64</code>; npm package on Node.js 16+</td><td><code>pip install pyvsag</code>, <code>npm install vsag</code>, or <a href="https://github.com/antgroup/vsag/releases">GitHub Releases</a></td></tr>
+<tr><td>Docker dev container</td><td>Contributing to VSAG or running tests with a pre-configured toolchain</td><td>Linux container hosts</td><td><code>docker pull vsaglib/vsag:ubuntu</code></td></tr>
+<tr><td>Building from source</td><td>Custom CMake flags (<code>ENABLE_INTEL_MKL</code>, <code>ENABLE_LIBURING</code>, <code>ENABLE_CUDA</code>), static linking, or custom Linux baselines</td><td>Linux (<code>x86_64</code>, <code>aarch64</code>) and macOS 15+ (<code>arm64</code> on Apple Silicon)</td><td><code>./scripts/deps/install_deps.sh</code> and <code>make release</code></td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="prebuilt-packages"><a class="header" href="#prebuilt-packages">Prebuilt packages</a></h2>
+<h3 id="python-pyvsag"><a class="header" href="#python-pyvsag">Python (<code>pyvsag</code>)</a></h3>
+<pre><code class="language-bash">pip install pyvsag
 </code></pre>
-<h2 id="building-from-source"><a class="header" href="#building-from-source">Building from Source</a></h2>
-<h3 id="requirements"><a class="header" href="#requirements">Requirements</a></h3>
+<p><code>pyvsag</code> calls the VSAG C ABI (<code>libvsag_c</code>) through <code>cffi</code>, so a single <code>py3-none</code> wheel per CPU architecture serves every supported CPython version without depending on the CPython or NumPy C ABI:</p>
 <ul>
-<li><strong>Operating System</strong>: Ubuntu 20.04+, CentOS 7+, or macOS 15+ on Apple Silicon</li>
-<li><strong>Compiler</strong>: GCC 10.5.0+, Clang 13.0.0+, or Apple Clang from Xcode Command Line Tools</li>
-<li><strong>CMake</strong>: 3.18.0+</li>
-<li><strong>clang-format / clang-tidy</strong>: exactly version <strong>20</strong> (enforced by <code>make fmt</code> / <code>make lint</code>)</li>
+<li><strong>Platforms</strong>: Linux <code>x86_64</code> and <code>aarch64</code> with glibc 2.28+ (<code>manylinux_2_28_x86_64</code>, <code>manylinux_2_28_aarch64</code>), and macOS 15+ <code>arm64</code> on Apple Silicon (<code>macosx_15_0_arm64</code>). Earlier stable PyPI releases shipped Linux <code>manylinux_2_28</code> wheels only, whereas the current release and weekly development workflows (plus nightly <a href="pyvsag.html#nightly-builds-testpypi">TestPyPI</a> builds and local <code>make pyvsag</code>) also build <code>macosx_15_0_arm64</code> wheels. Windows and musl-based distributions (such as Alpine) have no prebuilt wheels.</li>
+<li><strong>Python</strong>: CPython 3.10+ (tested on 3.10–3.14). <code>numpy</code> and <code>cffi</code> install automatically, and the wheel bundles its OpenMP runtime.</li>
 </ul>
-<h3 id="build"><a class="header" href="#build">Build</a></h3>
+<p>See <a href="pyvsag.html">Python (pyvsag)</a> for TestPyPI installation, local wheel builds, and Python API details.</p>
+<h3 id="nodejs--typescript-vsag"><a class="header" href="#nodejs--typescript-vsag">Node.js / TypeScript (<code>vsag</code>)</a></h3>
+<pre><code class="language-bash">npm install vsag
+</code></pre>
+<p>The <code>vsag</code> npm package targets Node.js 16.0.0+ (Node-API v8) and includes TypeScript type definitions (<code>dist/index.d.ts</code>). The binding source lives under <code>typescript/</code>. See <a href="../api/typescript.html">Node.js / TypeScript (vsag)</a> for exported classes, source build steps, and API details.</p>
+<h3 id="standalone-c-and-c-archives"><a class="header" href="#standalone-c-and-c-archives">Standalone C++ and C archives</a></h3>
+<p><a href="https://github.com/antgroup/vsag/releases">GitHub Releases</a> provides three prebuilt archives for <strong>Linux <code>x86_64</code></strong>:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Archive</th><th>Target ABI and glibc baseline</th><th>Contents</th></tr>
+</thead>
+<tbody>
+<tr><td><code>vsag-vX.Y.Z-cxx11-abi.tar.gz</code></td><td>C++ <code>libstdc++</code> ABI 1 (<code>-D_GLIBCXX_USE_CXX11_ABI=1</code>), glibc 2.28+ (<code>manylinux_2_28</code>)</td><td><code>include/vsag/</code>, <code>lib/libvsag.so</code>, <code>lib/libvsag_static.a</code>, and CMake package <code>vsag::vsag</code></td></tr>
+<tr><td><code>vsag-vX.Y.Z-pre-cxx11-abi.tar.gz</code></td><td>C++ <code>libstdc++</code> ABI 0 (<code>-D_GLIBCXX_USE_CXX11_ABI=0</code>), glibc 2.17+ (<code>manylinux2014</code>)</td><td>Same headers, libraries, and <code>vsag::vsag</code> CMake package for pre-C++11 ABI toolchains</td></tr>
+<tr><td><code>vsag-c-vX.Y.Z-linux-x86_64.tar.gz</code></td><td>Pure C ABI, glibc 2.28+ (<code>manylinux_2_28</code>)</td><td><code>include/vsag/vsag_c_api.h</code>, <code>include/vsag/vsag_eval_c_api.h</code>, and <code>lib/libvsag_c.so</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>Client integration requirements:</p>
+<ul>
+<li><strong>Installed public C++ headers support C++17 clients</strong>: Although VSAG compiles its internal implementation as C++20, all public headers under <code>include/vsag/</code> and the exported <code>vsag::vsag</code> CMake target require only C++17 (<code>-std=c++17</code> or newer).</li>
+<li><strong>Match <code>_GLIBCXX_USE_CXX11_ABI</code></strong>: Compile C++ clients with <code>-D_GLIBCXX_USE_CXX11_ABI=1</code> or <code>0</code> matching the extracted C++ archive; mismatched <code>std::string</code> ABI symbols fail at link time.</li>
+<li><strong>Runtime libraries</strong>: <code>libvsag.so</code> links <code>libstdc++</code> statically and requires <code>glibc</code> (2.17+ or 2.28+ per archive), <code>libgomp.so.1</code>, and <code>libaio.so.1</code> at runtime (on Ubuntu 24.04+, <code>libaio1t64</code> installs <code>libaio.so.1t64</code>; create a <code>libaio.so.1</code> symlink if missing). The standalone C archive links both <code>libstdc++</code> and <code>libgcc</code> statically, requiring only <code>glibc</code> 2.28+ and <code>libgomp.so.1</code> — see <a href="c_api.html">C API</a>.</li>
+</ul>
+<p>After extracting a C++ archive (or running <code>make install</code>), link via CMake with <code>CMAKE_PREFIX_PATH</code> pointed at the install prefix:</p>
+<pre><code class="language-cmake">find_package(vsag CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE vsag::vsag)
+</code></pre>
+<h2 id="building-from-source"><a class="header" href="#building-from-source">Building from source</a></h2>
+<h3 id="official-docker-image"><a class="header" href="#official-docker-image">Official Docker image</a></h3>
+<p>The development container ships with GCC 13, Clang/LLVM 20 (including <code>clang-format</code> 20 and <code>clang-tidy</code> 20), CMake 3.18+, Ninja, and HDF5 pre-installed:</p>
+<pre><code class="language-bash">docker pull vsaglib/vsag:ubuntu
+docker run -it --rm -v "$(pwd)":/work -w /work vsaglib/vsag:ubuntu bash
+</code></pre>
+<h3 id="host-requirements"><a class="header" href="#host-requirements">Host requirements</a></h3>
+<ul>
+<li><strong>Language standards</strong>: Full VSAG CPU builds compile internally as <strong>C++20</strong>. Installed public headers (<code>include/vsag/</code>) and <code>vsag::vsag</code> remain <strong>C++17-compatible</strong>. Optional CUDA targets (<code>ENABLE_CUDA=ON</code>, CUDA Toolkit 11.8+), Node.js bindings (<code>ENABLE_NODE_BINDS=ON</code>), and standalone <a href="../development/lite_first.html">VSAG Lite</a> (<code>lite/CMakeLists.txt</code>) compile as <strong>C++17</strong>.</li>
+<li><strong>Compilers</strong>: Minimum verified source-build baseline is <strong>GCC 10.5.0+</strong> or <strong>Clang 13.0.0+</strong> on Linux, or <strong>Apple Clang</strong> from Xcode Command Line Tools on macOS. Active Linux development and CI use <strong>GCC 13</strong> and <strong>Clang 20</strong>.</li>
+<li><strong>Operating systems and <code>./scripts/deps/install_deps.sh</code></strong>:
+<ul>
+<li><strong>Ubuntu 24.04+ (<code>x86_64</code>, <code>aarch64</code>)</strong>: <code>./scripts/deps/install_deps.sh</code> automatically provisions GCC 13, LLVM 20 (<code>clang-20</code>, <code>clang-format-20</code>, <code>clang-tidy-20</code>, <code>lld-20</code>, <code>libomp-20-dev</code>), CMake, Ninja, <code>ccache</code>, OpenBLAS, LAPACKE, <code>libaio-dev</code>, <code>liburing-dev</code>, <code>libcurl4-openssl-dev</code>, <code>python3-dev</code>, and <code>intel-mkl</code> on <code>x86_64</code> (set <code>VSAG_INSTALL_INTEL_MKL=OFF</code> to skip MKL).</li>
+<li><strong>Older or RHEL-family Linux distributions (<code>x86_64</code>, <code>aarch64</code>)</strong>: Automatic Ubuntu toolchain setup requires Ubuntu 24.04+. On CentOS, RHEL, Rocky, AlmaLinux, Alibaba Cloud Linux, or Anolis, <code>scripts/deps/install_deps_centos.sh</code> installs system libraries (<code>openblas-devel</code>, <code>lapack-devel</code>, <code>libaio-devel</code>, <code>libcurl-devel</code>, <code>libgomp</code>, <code>python3-devel</code>) via <code>yum</code> without upgrading the compiler. On older distributions such as Ubuntu 20.04/22.04 or CentOS 7 / RHEL 8, prepare GCC 10.5.0+ (or Clang 13.0.0+) and CMake 3.18+ manually.</li>
+<li><strong>macOS 15+ on Apple Silicon (<code>arm64</code>)</strong>: Requires Xcode Command Line Tools (<code>xcode-select --install</code>) and <a href="https://brew.sh/">Homebrew</a>. <code>./scripts/deps/install_deps.sh</code> installs Homebrew <code>cmake</code>, <code>ninja</code>, <code>ccache</code>, <code>llvm@20</code>, <code>libomp</code>, <code>openblas</code>, and <code>gcc</code> (<code>gfortran</code>), while CMake builds with Apple Clang (<code>libc++</code>) and Apple’s <strong>Accelerate</strong> framework for LAPACK. macOS 14 and Intel Macs are not supported.</li>
+</ul>
+</li>
+<li><strong>CMake and generator</strong>: <strong>CMake 3.18+</strong> (local macOS <code>make pyvsag</code> wheel builds require <strong>CMake 3.20+</strong> and <code>perl</code> on <code>PATH</code>). <code>Makefile</code> targets prefer <strong>Ninja</strong> automatically when <code>ninja</code> is available and fall back to <code>Unix Makefiles</code>.</li>
+<li><strong>Formatting and linting tools</strong>: <code>clang-format</code> and <code>clang-tidy</code> must be <strong>version 20</strong> exactly when running <code>make fmt</code> or <code>make lint</code> (not required for <code>make release</code>).</li>
+</ul>
+<h3 id="build-steps-and-makefile-targets"><a class="header" href="#build-steps-and-makefile-targets">Build steps and <code>Makefile</code> targets</a></h3>
 <pre><code class="language-bash">git clone https://github.com/antgroup/vsag.git
 cd vsag
 ./scripts/deps/install_deps.sh
 make release
+sudo make install   # optional: installs into CMAKE_INSTALL_PREFIX (default /usr/local/)
 </code></pre>
-<p>The dependency script detects Linux versus macOS. On macOS it installs or locates the
-Homebrew dependencies and uses Apple’s Accelerate framework where appropriate. The supported
-macOS path includes native arm64 C++ and Python builds. Published C++ archives and production
-PyPI wheels remain Linux-only; macOS wheels are available through <a href="pyvsag.html#nightly-builds-testpypi">TestPyPI</a>.</p>
-<p>Other common Makefile targets:</p>
+<p>Common <code>Makefile</code> targets:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Target</th><th>Purpose</th></tr>
+</thead>
+<tbody>
+<tr><td><code>make release</code></td><td>Reproducible Release build in <code>build-release/</code> (<code>ENABLE_CCACHE=OFF</code>; tests, tools, and examples <code>OFF</code>).</td></tr>
+<tr><td><code>make install</code></td><td>Installs headers, libraries, and CMake package files from <code>build-release/</code> into <code>CMAKE_INSTALL_PREFIX</code>.</td></tr>
+<tr><td><code>make debug</code></td><td>Plain Debug build in <code>build/</code> (<code>ENABLE_CCACHE=ON</code>, no sanitizers; tests, tools, and examples <code>OFF</code>).</td></tr>
+<tr><td><code>make dev</code></td><td>Full developer Debug build in <code>build/</code> with tests, Python C bindings, tools, and examples enabled.</td></tr>
+<tr><td><code>make test</code></td><td>Builds Debug test binaries and runs the unit and functional test suites.</td></tr>
+<tr><td><code>make pyvsag</code></td><td>Builds a <code>py3-none</code> Python wheel into <code>wheelhouse/</code> via <code>scripts/python/local_build_wheel.sh</code>.</td></tr>
+<tr><td><code>make dist-cxx11-abi</code> / <code>make dist-pre-cxx11-abi</code> / <code>make dist-libcxx</code></td><td>Builds redistributable Release binaries for <code>_GLIBCXX_USE_CXX11_ABI=1</code>, <code>0</code>, or <code>libc++</code>.</td></tr>
+<tr><td><code>make asan</code> / <code>make tsan</code> / <code>make cov</code></td><td>Builds with AddressSanitizer, ThreadSanitizer, or code-coverage instrumentation.</td></tr>
+<tr><td><code>make fmt</code> / <code>make lint</code></td><td>Formats code with <code>clang-format</code> 20 or runs <code>clang-tidy</code> 20 static checks.</td></tr>
+</tbody>
+</table>
+</div>
+<p>See <a href="../development/building.html">Building</a> for parallel job tuning and sanitizer workflows, and <a href="../development/offline_build.html">Offline / Air-gapped Builds</a> for <code>VSAG_THIRDPARTY_*</code> mirror configuration.</p>
+<h3 id="optional-cmake-and-makefile-feature-flags"><a class="header" href="#optional-cmake-and-makefile-feature-flags">Optional CMake and <code>Makefile</code> feature flags</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th><code>Makefile</code> variable</th><th>CMake cache option</th><th>Default</th><th>Effect</th></tr>
+</thead>
+<tbody>
+<tr><td><code>VSAG_ENABLE_INTEL_MKL</code></td><td><code>ENABLE_INTEL_MKL</code></td><td><code>OFF</code></td><td>Uses Intel MKL for BLAS operations (<code>x86_64</code> only).</td></tr>
+<tr><td><code>VSAG_ENABLE_LIBAIO</code></td><td><code>ENABLE_LIBAIO</code></td><td><code>ON</code> (Linux) / <code>OFF</code> (macOS)</td><td>Enables Linux <code>libaio</code> for the <code>async_io</code> disk backend.</td></tr>
+<tr><td><em>(via <code>EXTRA_DEFINED</code>)</em></td><td><code>ENABLE_LIBURING</code></td><td><code>OFF</code></td><td>Enables the Linux <code>io_uring</code> (<code>uring_io</code>) backend; requires <code>liburing</code>, otherwise falls back to <code>buffer_io</code>. See <a href="../scenarios/disk_search.html">Disk-Backed Search</a>.</td></tr>
+<tr><td><code>VSAG_ENABLE_TOOLS</code></td><td><code>ENABLE_TOOLS</code></td><td><code>OFF</code></td><td>Builds CLI utilities under <code>tools/</code> (including <code>eval_performance</code>; requires <code>ENABLE_CXX11_ABI=ON</code>).</td></tr>
+<tr><td><code>VSAG_ENABLE_EXAMPLES</code></td><td><code>ENABLE_EXAMPLES</code></td><td><code>OFF</code></td><td>Builds C++ sample programs under <code>examples/cpp/</code>.</td></tr>
+<tr><td><em>(via <code>EXTRA_DEFINED</code>)</em></td><td><code>ENABLE_CUDA</code></td><td><code>OFF</code></td><td>Builds the optional CUDA backend (C++17; requires CUDA Toolkit 11.8+).</td></tr>
+</tbody>
+</table>
+</div>
+<p>Pass <code>VSAG_ENABLE_*</code> variables or <code>EXTRA_DEFINED</code> to <code>make</code>, or configure CMake directly:</p>
+<pre><code class="language-bash">make release VSAG_ENABLE_TOOLS=ON VSAG_ENABLE_EXAMPLES=ON EXTRA_DEFINED="-DENABLE_LIBURING=ON"
+# Or with CMake directly:
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DENABLE_INTEL_MKL=ON -DENABLE_LIBURING=ON
+cmake --build build-release --parallel 6
+</code></pre>
+<h2 id="next-steps"><a class="header" href="#next-steps">Next steps</a></h2>
 <ul>
-<li><code>make debug</code> — plain debug build (no sanitizers; tests/tools/examples disabled by default).</li>
-<li><code>make dev</code> — developer configuration: debug + tests + tools + examples.</li>
-<li><code>make test</code> — build with tests enabled and run the unit + functional suites.</li>
-<li><code>make cov</code> — build with coverage instrumentation; run tests afterwards to generate the report.</li>
-<li><code>make asan</code> / <code>make tsan</code> — sanitizer-enabled builds.</li>
-<li><code>make pyvsag</code> — build the Python wheel.</li>
-<li><code>make dist-pre-cxx11-abi</code> / <code>dist-cxx11-abi</code> / <code>dist-libcxx</code> — build redistributable tarballs.</li>
+<li><a href="quickstart.html">5-Minute Quickstart</a> — build, search, save, and reload your first <code>hgraph</code> index in Python or C++.</li>
+<li><a href="core_concepts.html">Core Concepts</a> — review <code>Dataset</code> ownership, metric distance formulas, quantization pipelines, and JSON parameters.</li>
+<li><a href="pyvsag.html">Python (pyvsag)</a>, <a href="c_api.html">C API</a>, and <a href="../api/typescript.html">Node.js / TypeScript (vsag)</a> — explore language-specific packaging and runtime details.</li>
+<li><a href="../development/building.html">Building</a> — configure offline mirrors, custom build directories, and developer test targets.</li>
 </ul>
-<p>See <a href="../development/building.html">Building</a> for details.</p>
-<h2 id="python-pyvsag"><a class="header" href="#python-pyvsag">Python (pyvsag)</a></h2>
-<pre><code class="language-bash">pip install pyvsag
-</code></pre>
-<p>The wheel is <code>py3-none-manylinux_2_28</code>: Linux <code>x86_64</code> or <code>aarch64</code> with glibc 2.28 or later, and
-CPython 3.10 or later. See <a href="pyvsag.html">pyvsag</a> for requirements, building from source, and usage.</p>
-<h2 id="nodejs--typescript"><a class="header" href="#nodejs--typescript">Node.js / TypeScript</a></h2>
-<pre><code class="language-bash">npm install vsag
-</code></pre>
-<p>The bindings source lives under <code>typescript/</code> and the npm package name is <code>vsag</code>.</p>
-<h2 id="optional-features"><a class="header" href="#optional-features">Optional Features</a></h2>
-<p>Enable or disable at CMake configure time with these cache options:</p>
-<ul>
-<li><code>ENABLE_INTEL_MKL=ON</code> — Intel MKL acceleration.</li>
-<li><code>ENABLE_LIBAIO=ON</code> — Linux AIO for the <code>async_io</code> data-cell backend.</li>
-<li><code>ENABLE_LIBURING=ON</code> — Linux <code>io_uring</code> backend; requires liburing.</li>
-<li><code>ENABLE_TOOLS=ON</code> — build tools under <code>tools/</code> (including <code>eval_performance</code>).</li>
-<li><code>ENABLE_EXAMPLES=ON</code> — build sample programs under <code>examples/cpp/</code>.</li>
-</ul>
-<p>If you build through the project Makefile, the corresponding environment variables are
-<code>VSAG_ENABLE_INTEL_MKL=ON</code>, <code>VSAG_ENABLE_LIBAIO=ON</code>, <code>VSAG_ENABLE_TOOLS=ON</code>, and
-<code>VSAG_ENABLE_EXAMPLES=ON</code>. <code>ENABLE_LIBURING</code> is currently a direct CMake option; configure it
-with <code>cmake -S . -B build-release -DENABLE_LIBURING=ON</code>.</p>
-<h2 id="c-client-compatibility"><a class="header" href="#c-client-compatibility">C++ client compatibility</a></h2>
-<p>Full VSAG source builds use C++20 internally; installed public headers and APIs support C++17 clients. CUDA, Node.js bindings and standalone Lite remain C++17. The Ubuntu installer requires Ubuntu 24.04+ for GCC 13 and LLVM 20. Older distributions require a manually prepared toolchain. Prebuilt packages retain their existing glibc baselines; match <code>_GLIBCXX_USE_CXX11_ABI</code> to the selected package.</p>
 
                     </main>
 

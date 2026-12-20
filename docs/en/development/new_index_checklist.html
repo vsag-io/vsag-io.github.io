@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,227 +524,107 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="new-index-integration-checklist"><a class="header" href="#new-index-integration-checklist">New Index Integration Checklist</a></h1>
-<p>Use this checklist when adding a new index implementation to VSAG. Keep the first pass small:
-make the index creatable through the public factory, support the lifecycle methods it advertises,
-and add feature flags only after the behavior is implemented and tested.</p>
+                        <!-- vsag-doc
+tier: 3
+category: project
+status: specialized
+-->
+<h1 id="new-index-integration-checklist"><a class="header" href="#new-index-integration-checklist">New Index Integration Checklist</a></h1>
+<p>Use this checklist when adding a new index implementation to VSAG. Keep the first pass focused: wire the index into the public factory, implement the lifecycle methods it supports, and advertise <code>IndexFeature</code> flags only after the behavior is implemented and tested.</p>
 <h2 id="required"><a class="header" href="#required">Required</a></h2>
 <ul>
 <li>
-<p><input disabled="" type="checkbox"> Choose the public index name and type.</p>
+<p><input disabled="" type="checkbox"> <strong>Choose the public index name and type.</strong></p>
 <ul>
-<li>Add the user-facing index name constant in <code>include/vsag/constants.h</code> or
-<code>src/inner_string_params.h</code> if the new index needs one.</li>
-<li>Add an <code>IndexType</code> value in <code>include/vsag/index.h</code> when callers must distinguish this index
-through <code>Index::GetIndexType()</code>.</li>
-<li>Keep the public name stable. <code>src/factory/index_registry.cpp</code> normalizes factory names to lower
-case before lookup.</li>
+<li>Add the index name constant in <code>include/vsag/constants.h</code> or <code>src/inner_string_params.h</code> when needed.</li>
+<li>Add an <code>IndexType</code> enum entry in <code>include/vsag/index.h</code> when callers distinguish the index via <code>Index::GetIndexType()</code>.</li>
+<li>Keep the factory name stable; <code>src/factory/index_registry.cpp</code> normalizes names to lower case before lookup.</li>
 </ul>
 </li>
 <li>
-<p><input disabled="" type="checkbox"> Implement the index behind the public <code>Index</code> API.</p>
+<p><input disabled="" type="checkbox"> <strong>Implement the index behind <code>IndexImpl&lt;T&gt;</code>.</strong></p>
 <ul>
-<li>Prefer the current <code>IndexImpl&lt;T&gt;</code> pattern in <code>src/index/index_impl.h</code> for new in-memory
-indexes: implement <code>T</code> as an <code>InnerIndexInterface</code> subclass under <code>src/algorithm/&lt;name&gt;/</code>.</li>
-<li>Implement <code>static CheckAndMappingExternalParam(const JsonType&amp;, const IndexCommonParam&amp;)</code> so
-<code>IndexImpl&lt;T&gt;</code> can validate external JSON and construct the internal parameter object.</li>
-<li>Implement <code>GetName()</code>, <code>GetIndexType()</code>, <code>GetNumElements()</code>, <code>Add()</code>, <code>KnnSearch()</code>,
-<code>Serialize(StreamWriter&amp;)</code>, and <code>Deserialize(StreamReader&amp;)</code> as required by the inner-index
-contract; implement <code>Build()</code> when the index supports it. <code>InnerIndexInterface::Add()</code> is pure
-virtual, so every subclass must override it even when the index only supports <code>Build()</code> and
-should throw <code>UNSUPPORTED_INDEX_OPERATION</code> without enabling the corresponding feature flag.</li>
-<li>Leave unsupported operations on the base class defaults instead of advertising them.</li>
+<li>Subclass <code>InnerIndexInterface</code> under <code>src/algorithm/&lt;name&gt;/</code> and wrap it with <code>IndexImpl&lt;T&gt;</code> (<code>src/index/index_impl.h</code>).</li>
+<li>Implement <code>static CheckAndMappingExternalParam(const JsonType&amp;, const IndexCommonParam&amp;)</code> to validate external JSON and build the internal parameter object.</li>
+<li>Implement <code>GetName()</code>, <code>GetIndexType()</code>, <code>GetNumElements()</code>, <code>Add()</code>, <code>KnnSearch()</code>, <code>Serialize(StreamWriter&amp;)</code>, and <code>Deserialize(StreamReader&amp;)</code>, plus <code>Build()</code> if supported. <code>InnerIndexInterface::Add()</code> is pure virtual: if the index is build-only, override <code>Add()</code> to throw <code>UNSUPPORTED_INDEX_OPERATION</code> and leave the add feature flag off.</li>
+<li>Keep unsupported operations on base-class defaults instead of advertising them.</li>
 </ul>
 </li>
 <li>
-<p><input disabled="" type="checkbox"> Wire creation through the factory and engine path.</p>
+<p><input disabled="" type="checkbox"> <strong>Wire factory and engine creation.</strong></p>
 <ul>
-<li>Add a creator in <code>src/factory/index_creators.cpp</code>.</li>
-<li>Register it in <code>register_all_index_creators()</code>.</li>
-<li>Use <code>IndexCommonParam::CheckAndCreate()</code> from <code>src/index_common_param.cpp</code> for shared fields:
-<code>dtype</code>, <code>metric_type</code>, <code>dim</code>, optional <code>repr</code>, optional <code>extra_info_size</code>, allocator, thread
-pool, and old serialization format compatibility.</li>
-<li>Add factory tests for the accepted name, invalid parameters, and unsupported parameter shapes in
-<code>src/factory/factory_test.cpp</code> or a focused test near the implementation.</li>
+<li>Add a creator in <code>src/factory/index_creators.cpp</code> and register it in <code>register_all_index_creators()</code>.</li>
+<li>Parse shared envelope fields (<code>dtype</code>, <code>metric_type</code>, <code>dim</code>, optional <code>extra_info_size</code>, allocator, thread pool) via <code>IndexCommonParam::CheckAndCreate()</code> in <code>src/index_common_param.cpp</code>.</li>
+<li>Test valid creation, invalid values, and rejected parameter shapes in <code>src/factory/factory_test.cpp</code> or a colocated test.</li>
 </ul>
 </li>
 <li>
-<p><input disabled="" type="checkbox"> Add build-system wiring.</p>
+<p><input disabled="" type="checkbox"> <strong>Add CMake targets.</strong></p>
 <ul>
 <li>Add <code>src/algorithm/&lt;name&gt;/CMakeLists.txt</code> and include it from <code>src/algorithm/CMakeLists.txt</code>.</li>
-<li>Add new sources to the closest existing target rather than creating a parallel build path.</li>
-<li>Keep file suffixes as <code>.cpp</code>; do not edit <code>extern/</code> unless the dependency itself is part of the
-change.</li>
+<li>Attach <code>.cpp</code> sources to the closest existing build target; do not edit <code>extern/</code> unless adding a third-party dependency.</li>
 </ul>
 </li>
 <li>
-<p><input disabled="" type="checkbox"> Define and validate index parameters.</p>
+<p><input disabled="" type="checkbox"> <strong>Define and validate parameters.</strong></p>
 <ul>
-<li>Put implementation parameters in a <code>&lt;name&gt;_parameter.{h,cpp}</code> pair when the index has its own
-schema.</li>
-<li>Implement JSON parsing, <code>ToJson()</code>, and <code>CheckCompatibility()</code> for serialized/recreated
-parameter checks.</li>
-<li>Reject invalid dimensions, metric/data-type combinations, missing required blocks, and unknown
-modes with <code>ErrorType::INVALID_ARGUMENT</code> through the existing <code>CHECK_ARGUMENT</code> /
-<code>VsagException</code> flow.</li>
-<li>Update <code>docs/docs/{en,zh}/src/resources/index_parameters.md</code> and the per-index docs if the
-parameter becomes user-facing.</li>
+<li>Place index-specific parameters in <code>&lt;name&gt;_parameter.{h,cpp}</code> with JSON parsing, <code>ToJson()</code>, and <code>CheckCompatibility()</code>.</li>
+<li>Reject invalid dimensions, metric/dtype pairs, missing required blocks, and unknown modes with <code>ErrorType::INVALID_ARGUMENT</code> via <code>CHECK_ARGUMENT</code> / <code>VsagException</code>.</li>
+<li>Document user-facing keys in <a href="../resources/index_parameters.html">Index Parameters</a>, <code>docs/schemas/</code>, and the index reference page under <code>docs/docs/{en,zh}/src/indexes/</code>.</li>
 </ul>
 </li>
 <li>
-<p><input disabled="" type="checkbox"> Implement lifecycle behavior deliberately.</p>
+<p><input disabled="" type="checkbox"> <strong>Define lifecycle and mutation semantics.</strong></p>
 <ul>
-<li>Decide whether the index supports <code>Train()</code>, <code>Build()</code>, <code>ContinueBuild()</code>, <code>Add()</code> after build,
-and <code>Add()</code> from empty.</li>
-<li>Decide whether <code>Remove()</code>, <code>UpdateId()</code>, <code>UpdateVector()</code>, <code>UpdateAttribute()</code>, and
-<code>UpdateExtraInfo()</code> are supported.</li>
-<li>For every supported mutation, test empty datasets, duplicate IDs if applicable, missing IDs,
-immutable index behavior, and search correctness after mutation.</li>
-<li>Keep <code>InitFeatures()</code> in sync with the implemented operations.</li>
+<li>Decide support for <code>Train()</code>, <code>Build()</code>, <code>ContinueBuild()</code>, post-build <code>Add()</code>, empty-index <code>Add()</code>, <code>Remove()</code>, <code>UpdateId()</code>, <code>UpdateVector()</code>, <code>UpdateAttribute()</code>, and <code>UpdateExtraInfo()</code>.</li>
+<li>Test empty inputs, duplicate IDs, missing IDs, <code>SetImmutable()</code> behavior, and post-mutation search accuracy.</li>
+<li>Keep <code>InitFeatures()</code> strictly aligned with implemented operations.</li>
 </ul>
 </li>
 <li>
-<p><input disabled="" type="checkbox"> Implement search behavior and result packing.</p>
+<p><input disabled="" type="checkbox"> <strong>Implement search and result packing.</strong></p>
 <ul>
-<li>Support the public <code>KnnSearch()</code> overloads required by the index, including <code>BitsetPtr</code>,
-<code>std::function&lt;bool(int64_t)&gt;</code>, and <code>FilterPtr</code> filtering when advertised.</li>
-<li>Implement <code>SearchWithRequest()</code> if the index supports the newer request path.</li>
-<li>Return <code>Dataset</code> fields consistently: IDs, distances, <code>num_elements</code>, result dimension, and
-optional result statistics.</li>
-<li>Parse search parameters with the same nested index-name convention used by existing indexes
-such as HGraph.</li>
+<li>Support the advertised <code>KnnSearch()</code> overloads (<code>BitsetPtr</code>, callback filter, <code>FilterPtr</code>) and <code>SearchWithRequest()</code> when applicable.</li>
+<li>Populate <code>Dataset</code> IDs, distances, <code>num_elements</code>, result dimension, and optional statistics consistently.</li>
+<li>Nest runtime search parameters under the index’s factory name key, matching existing indexes such as <code>hgraph</code>.</li>
 </ul>
 </li>
 <li>
-<p><input disabled="" type="checkbox"> Preserve serialization compatibility.</p>
+<p><input disabled="" type="checkbox"> <strong>Implement serialization round-trips.</strong></p>
 <ul>
-<li>Implement both <code>Serialize(StreamWriter&amp;)</code> and <code>Deserialize(StreamReader&amp;)</code>; the base
-<code>InnerIndexInterface</code> adapts these to <code>BinarySet</code>, <code>ReaderSet</code>, and streams.</li>
-<li>Store enough metadata to reject incompatible binaries, including parameter compatibility and
-<code>extra_info_size</code> when extra info is present.</li>
-<li>Add round-trip tests through <code>BinarySet</code> and <code>ReaderSet</code> when the index supports both.</li>
-<li>If the binary format changes for an existing index, update compatibility tests and document the
-migration path.</li>
+<li>Implement <code>Serialize(StreamWriter&amp;)</code> and <code>Deserialize(StreamReader&amp;)</code>; <code>InnerIndexInterface</code> adapts them to <code>SerializeStreaming</code>, <code>BinarySet</code>, and <code>ReaderSet</code>.</li>
+<li>Persist enough metadata (including parameter compatibility and <code>extra_info_size</code>) to reject incompatible binaries cleanly.</li>
+<li>Test round-trips across supported persistence modes and update compatibility fixtures if an existing format changes.</li>
 </ul>
 </li>
 <li>
-<p><input disabled="" type="checkbox"> Add tests before advertising features.</p>
+<p><input disabled="" type="checkbox"> <strong>Add unit and functional tests.</strong></p>
 <ul>
-<li>Unit tests should cover parameter parsing, build/add/search, serialization, feature flags,
-memory estimation if implemented, and error paths.</li>
-<li>Functional tests under <code>tests/</code> should cover public API behavior that users can reach through
-<code>Factory::CreateIndex()</code>.</li>
-<li>Keep C++ unit-test coverage for <code>src/</code> and <code>include/</code> at or above the project threshold.</li>
+<li>Cover parameter validation, build/add/search, serialization, feature flags, memory estimation, and error paths in colocated <code>*_test.cpp</code> unit tests.</li>
+<li>Cover end-to-end <code>Factory::CreateIndex()</code> flows under <code>tests/</code>, keeping C++ line coverage over <code>src/</code> and <code>include/</code> at or above 90%.</li>
 </ul>
 </li>
 </ul>
 <h2 id="optional-adaptation-points"><a class="header" href="#optional-adaptation-points">Optional Adaptation Points</a></h2>
-<p>Add these only when the new index actually implements the behavior. When implemented, enable the
-matching <code>IndexFeature</code> values in <code>InitFeatures()</code> and add focused tests.</p>
+<p>Enable the matching <code>IndexFeature</code> flags in <code>InitFeatures()</code> only when these capabilities are implemented and tested:</p>
 <ul>
-<li>
-<p><input disabled="" type="checkbox"> Extra info (<code>extra_info</code> / <code>extrainfo</code>).</p>
-<ul>
-<li>Parse <code>extra_info_size</code> through <code>IndexCommonParam</code>.</li>
-<li>Store fixed-size per-vector payloads from <code>Dataset::GetExtraInfos()</code> and validate
-<code>Dataset::GetExtraInfoSize()</code> during <code>Build()</code>, <code>Add()</code>, and <code>UpdateExtraInfo()</code>.</li>
-<li>Implement <code>GetExtraInfoByIds()</code> and populate search-result extra info when the feature is
-supported.</li>
-<li>If the index supports extra-info filtering, document and test the search parameter that switches
-<code>Filter::CheckValid(const char*)</code> on.</li>
-<li>See <code>docs/docs/en/src/advanced/extra_info.md</code> and <code>examples/cpp/320_feature_extra_info.cpp</code>.</li>
-</ul>
-</li>
-<li>
-<p><input disabled="" type="checkbox"> Statistics and analysis.</p>
-<ul>
-<li>Implement <code>GetStats()</code> for static structure data that helps operators understand an index.</li>
-<li>Implement <code>AnalyzeIndexBySearch(const SearchRequest&amp;)</code> only for query-driven analysis.</li>
-<li>Include result statistics with <code>Dataset::Statistics()</code> when search-time metrics are useful.</li>
-<li>Keep the <code>GetStats()</code> / <code>AnalyzeIndexBySearch()</code> JSON compatible with
-<code>docs/docs/en/src/resources/analyze_index.md</code>. The pip-installed <code>pyvsag-analyze-index</code>
-supports HGraph indexes only, so support for a new index type has to be added there (and in
-<code>pyvsag.analyze</code>) before that tool can be relied upon.</li>
-</ul>
-</li>
-<li>
-<p><input disabled="" type="checkbox"> Range search.</p>
-<ul>
-<li>Override the pure-virtual primary <code>RangeSearch(..., const FilterPtr&amp;, ...)</code> required by
-<code>InnerIndexInterface</code>, even when the algorithm does not support range search; in that case,
-throw <code>UNSUPPORTED_INDEX_OPERATION</code> without enabling the corresponding feature flag.</li>
-<li>Implement the other <code>RangeSearch()</code> overloads only when the algorithm can honor radius
-semantics and <code>limited_size</code>.</li>
-<li>Test no-limit, limited, filtered, and empty-result cases.</li>
-<li>See <code>docs/docs/en/src/advanced/range_search.md</code>.</li>
-</ul>
-</li>
-<li>
-<p><input disabled="" type="checkbox"> Filters and attributes.</p>
-<ul>
-<li>Support <code>BitsetPtr</code>, <code>std::function&lt;bool(int64_t)&gt;</code>, or <code>FilterPtr</code> only when each path is
-wired through search.</li>
-<li>If attribute filtering is supported, implement attribute storage/update paths and document
-accepted attribute schemas.</li>
-<li>Test the difference between bitset invalidation and <code>Filter::CheckValid()</code> keep semantics.</li>
-</ul>
-</li>
-<li>
-<p><input disabled="" type="checkbox"> Allocator, resource, and threading integration.</p>
-<ul>
-<li>Allocate long-lived structures with <code>IndexCommonParam::allocator_</code> or a derived allocator-aware
-component.</li>
-<li>Use the <code>Resource</code> thread pool when build/search work is parallelized.</li>
-<li>Verify custom allocator and custom thread-pool examples still describe the behavior accurately.</li>
-<li>Mark concurrency features only after add/search/delete/update interactions are tested.</li>
-</ul>
-</li>
-<li>
-<p><input disabled="" type="checkbox"> Memory and introspection APIs.</p>
-<ul>
-<li>Implement <code>EstimateMemory()</code>, <code>EstimateBuildMemory()</code>, <code>GetMemoryUsage()</code>, and
-<code>GetMemoryUsageDetail()</code> when the index can report meaningful numbers.</li>
-<li>Implement <code>GetMinAndMaxId()</code>, <code>CheckIdExist()</code>, <code>ExportIDs()</code>, <code>GetVectorByIds()</code>,
-<code>GetDataByIds()</code>, <code>GetIndexDetailInfos()</code>, or <code>GetDetailDataByName()</code> only when the backing
-storage supports them.</li>
-</ul>
-</li>
-<li>
-<p><input disabled="" type="checkbox"> Model export, clone, merge, tune, and cache import/export.</p>
-<ul>
-<li>Implement <code>Clone()</code> and <code>ExportModel()</code> when the index can be copied without sharing mutable
-storage incorrectly.</li>
-<li>Implement <code>Merge()</code> only when parameter compatibility, ID remapping, and deletion semantics are
-clear.</li>
-<li>Implement <code>Tune()</code>, <code>ExportCache()</code>, and <code>ImportCache()</code> only with explicit parameter parsing
-and tests.</li>
-</ul>
-</li>
-<li>
-<p><input disabled="" type="checkbox"> Bindings, examples, benchmarks, and docs.</p>
-<ul>
-<li>Python bindings usually need updates only when the public API surface changes; current
-<code>pyvsag</code> users create indexes through names and JSON parameters.</li>
-<li>Add C++ examples under <code>examples/cpp/</code> when the index introduces a new user workflow.</li>
-<li>Add Python examples/tests under <code>tests/python/</code> if the behavior is reachable from <code>pyvsag</code>.</li>
-<li>Add benchmark YAML under <code>benchs/</code> when reviewers need repeatable performance data.</li>
-<li>Add English and Chinese website docs under <code>docs/docs/{en,zh}/src/</code> for user-facing indexes or
-parameters.</li>
-</ul>
-</li>
+<li><input disabled="" type="checkbox"> <strong>Extra info (<code>extra_info_size</code>):</strong> parse via <code>IndexCommonParam</code>, validate <code>Dataset::GetExtraInfoSize()</code> in <code>Build()</code> / <code>Add()</code> / <code>UpdateExtraInfo()</code>, implement <code>GetExtraInfoByIds()</code>, and wire <code>Filter::CheckValid(const char*)</code> if extra-info filtering is supported. See <a href="../advanced/extra_info.html">Extra Info</a> and <code>examples/cpp/320_feature_extra_info.cpp</code>.</li>
+<li><input disabled="" type="checkbox"> <strong>Diagnostics and statistics:</strong> implement <code>GetStats()</code> for static structure metrics, <code>AnalyzeIndexBySearch(const SearchRequest&amp;)</code> for query-driven probes, and <code>Dataset::Statistics()</code> when per-query counters help. Keep JSON outputs compatible with <a href="../tuning/diagnostics.html">Diagnostics</a>; extend <code>pyvsag.analyze</code> if <code>pyvsag-analyze-index</code> should support the new index.</li>
+<li><input disabled="" type="checkbox"> <strong>Range search:</strong> override the pure-virtual <code>RangeSearch(..., const FilterPtr&amp;, ...)</code> (throwing <code>UNSUPPORTED_INDEX_OPERATION</code> if unsupported). Implement additional overloads only when radius and <code>limited_size</code> semantics hold, and test unlimited, limited, filtered, and empty results. See <a href="../scenarios/query_modes.html">Query Modes</a>.</li>
+<li><input disabled="" type="checkbox"> <strong>Filters and attributes:</strong> wire <code>BitsetPtr</code>, <code>std::function&lt;bool(int64_t)&gt;</code>, <code>FilterPtr</code>, and attribute schemas as supported, testing bitset exclusion versus <code>Filter::CheckValid()</code> inclusion semantics.</li>
+<li><input disabled="" type="checkbox"> <strong>Resource and concurrency integration:</strong> allocate long-lived memory through <code>IndexCommonParam::allocator_</code>, dispatch parallel work through the <code>Resource</code> thread pool, and advertise concurrency flags only after concurrent add/search/update/delete tests pass.</li>
+<li><input disabled="" type="checkbox"> <strong>Memory and introspection APIs:</strong> implement <code>EstimateMemory()</code>, <code>EstimateBuildMemory()</code>, <code>GetMemoryUsage()</code>, <code>GetMemoryUsageDetail()</code>, and ID/vector getters (<code>CheckIdExist()</code>, <code>ExportIDs()</code>, <code>GetVectorByIds()</code>, <code>GetDataByIds()</code>, <code>GetMinAndMaxId()</code>) when backing storage supports them.</li>
+<li><input disabled="" type="checkbox"> <strong>Clone, model export, merge, tune, and cache:</strong> implement <code>Clone()</code>, <code>ExportModel()</code>, <code>Merge()</code>, <code>Tune()</code>, <code>ExportCache()</code>, and <code>ImportCache()</code> only with explicit parameter checks and dedicated tests.</li>
+<li><input disabled="" type="checkbox"> <strong>Bindings, examples, and docs:</strong> add C++ examples under <code>examples/cpp/</code>, Python tests under <code>tests/python/</code> (most <code>pyvsag</code> workflows work automatically through factory names and JSON), benchmark configs under <code>benchs/</code> when needed, and bilingual docs under <code>docs/docs/{en,zh}/src/</code>.</li>
 </ul>
 <h2 id="review-checklist"><a class="header" href="#review-checklist">Review Checklist</a></h2>
 <ul>
-<li><input disabled="" type="checkbox"> <code>Factory::CreateIndex()</code> and <code>Engine::CreateIndex()</code> create the index by the documented name.</li>
-<li><input disabled="" type="checkbox"> <code>CheckFeature()</code> returns true only for implemented and tested behavior.</li>
-<li><input disabled="" type="checkbox"> Unsupported operations return <code>UNSUPPORTED_INDEX_OPERATION</code> through existing wrappers.</li>
-<li><input disabled="" type="checkbox"> Serialization round trips preserve IDs, vectors or compressed codes, parameters, deletions,
-attributes, and extra info that the index claims to support.</li>
-<li><input disabled="" type="checkbox"> Search results remain valid after every supported lifecycle transition.</li>
-<li><input disabled="" type="checkbox"> Documentation lists user-facing parameters, supported metrics/data types, and unsupported
-operations.</li>
-<li><input disabled="" type="checkbox"> Practical validation has run: unit/functional tests for changed code, plus formatting or
-<code>git diff --check</code> for documentation-only changes.</li>
+<li><input disabled="" type="checkbox"> <code>Factory::CreateIndex()</code> and <code>Engine::CreateIndex()</code> create the index by its documented name.</li>
+<li><input disabled="" type="checkbox"> <code>CheckFeature()</code> returns <code>true</code> only for implemented, tested operations; unsupported calls return <code>UNSUPPORTED_INDEX_OPERATION</code>.</li>
+<li><input disabled="" type="checkbox"> Serialization round-trips preserve IDs, vectors/codes, parameters, deletions, attributes, and extra info.</li>
+<li><input disabled="" type="checkbox"> Search results stay accurate across every supported lifecycle transition.</li>
+<li><input disabled="" type="checkbox"> Bilingual documentation covers parameters, supported <code>dtype</code> and <code>metric_type</code> values, and unsupported operations.</li>
+<li><input disabled="" type="checkbox"> <code>make fmt</code>, <code>make lint</code>, <code>make test</code>, <code>node .github/scripts/check-docs.mjs</code>, and <code>git diff --check</code> pass.</li>
 </ul>
 
                     </main>
@@ -535,7 +635,7 @@ operations.</li>
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../development/building.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../development/testing.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -549,7 +649,7 @@ operations.</li>
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../development/building.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../development/testing.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

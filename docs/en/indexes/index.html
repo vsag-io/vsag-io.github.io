@@ -3,7 +3,7 @@
     <head>
         <!-- Book generated using mdBook -->
         <meta charset="UTF-8">
-        <title>Overview - VSAG Documentation</title>
+        <title>Indexes - VSAG Documentation</title>
 
 
         <!-- Custom HTML head -->
@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,62 +524,91 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="indexes"><a class="header" href="#indexes">Indexes</a></h1>
-<p>VSAG ships a family of index implementations that share a single builder-style API,
-one serialization format, and one set of operations (<code>Build</code>, <code>Add</code>, <code>KnnSearch</code>,
-<code>RangeSearch</code>, <code>Remove</code>, <code>Serialize</code> / <code>Deserialize</code>, …). They differ in the data
-structures and trade-offs they use under the hood.</p>
-<p>The pages in this section cover the actively developed indexes:</p>
+                        <!-- vsag-doc
+tier: 1
+category: index
+status: recommended
+languages: cpp, python
+-->
+<h1 id="indexes"><a class="header" href="#indexes">Indexes</a></h1>
+<p>VSAG provides a unified <code>Factory::CreateIndex</code> / <code>pyvsag.Index</code> builder API across dense single-vector, sparse term-weight, multi-vector MaxSim, and path-partitioned index structures. Every index shares common lifecycle operations (<code>Build</code>, <code>Add</code>, <code>KnnSearch</code>, <code>RangeSearch</code>, <code>Serialize</code>, <code>Deserialize</code>) while trading off memory footprint, update cost, and query traversal pattern.</p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/indexes/index-matrix.svg" alt="VSAG index matrix"><span class="img-wrapper"><img src="../figures/indexes/index-matrix.svg" alt="VSAG index matrix"></span></label></p>
+<p>For step-by-step workload matching, quantization memory sizing, and filter selectivity routing, start with the <a href="../tuning/selection_guide.html">Index and Quantizer Selection Guide</a>.</p>
+<h2 id="index-catalog-by-tier"><a class="header" href="#index-catalog-by-tier">Index catalog by tier</a></h2>
+<h3 id="tier-1--recommended-defaults"><a class="header" href="#tier-1--recommended-defaults">Tier 1 — Recommended defaults</a></h3>
+<p>Start every new deployment with a Tier 1 index matched to your vector representation:</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Index</th><th>Page</th><th>Best for</th></tr>
+<tr><th>Index</th><th>Factory name</th><th>Supported <code>dtype</code> &amp; <code>metric_type</code></th><th>Bindings</th><th>Primary workload</th></tr>
 </thead>
 <tbody>
-<tr><td><code>hgraph</code></td><td><a href="hgraph.html">HGraph</a></td><td>General-purpose, high-recall graph with rich quantization options</td></tr>
-<tr><td><code>lazy_hgraph</code></td><td><a href="lazy_hgraph.html">LazyHGraph</a></td><td>Small-to-growing FP32 collections that start exact and later convert to HGraph</td></tr>
-<tr><td><code>ivf</code></td><td><a href="ivf.html">IVF</a></td><td>Partition-based search, high-throughput batch queries, large corpora</td></tr>
-<tr><td><code>sindi</code></td><td><a href="sindi.html">SINDI</a></td><td>Sparse vectors (BM25 / learned sparse) on inner-product</td></tr>
-<tr><td><code>simq</code></td><td><a href="simq.html">SIMQ</a></td><td>ColBERT-style multi-vector retrieval (MaxSim)</td></tr>
-<tr><td><code>sindi_v2</code></td><td><a href="sindi_v2.html">SINDI_V2</a></td><td>Sparse vectors (BM25 / learned sparse) on inner-product; supports both in-memory and disk-based I/O</td></tr>
-<tr><td><code>pyramid</code></td><td><a href="pyramid.html">Pyramid</a></td><td>Multi-tenant or tag-partitioned corpora with hierarchical paths</td></tr>
-<tr><td><code>warp</code></td><td><a href="warp.html">WARP</a></td><td>Multi-vector (ColBERT-style) documents scored with MaxSim, exact search</td></tr>
+<tr><td><a href="hgraph.html">HGraph</a></td><td><code>"hgraph"</code></td><td><code>float32</code>, <code>float16</code>, <code>bfloat16</code>, <code>int8</code>; <code>l2</code>, <code>ip</code>, <code>cosine</code></td><td>C++, Python</td><td>General-purpose dense proximity graph with quantized traversal, precise reranking, and online <code>Add</code> / <code>Remove</code>.</td></tr>
+<tr><td><a href="ivf.html">IVF</a></td><td><code>"ivf"</code></td><td><code>float32</code>, <code>float16</code>, <code>bfloat16</code>; <code>l2</code>, <code>ip</code>, <code>cosine</code></td><td>C++, Python</td><td>Centroid-partitioned inverted lists for high-throughput batch scans and tight-RAM corpora at 100M+ scale.</td></tr>
+<tr><td><a href="sindi_v2.html">SINDI_V2</a></td><td><code>"sindi_v2"</code></td><td><code>sparse</code>; <code>ip</code> (<code>1 - inner_product</code>)</td><td>C++, Python</td><td>Term-first sparse inverted index for BM25 and learned sparse vectors across memory and disk I/O.</td></tr>
+<tr><td><a href="simq.html">SIMQ</a></td><td><code>"simq"</code></td><td><code>float32</code>, <code>float16</code>; <code>ip</code> (MaxSim)</td><td>C++</td><td>Two-stage representative-graph token routing plus MaxSim document reranking for ColBERT-style multi-vector sets.</td></tr>
 </tbody>
 </table>
 </div>
-<p><code>brute_force</code> is also available as an exact-search baseline (see
-<a href="../guide/quickstart.html">5-Minute Quickstart</a> and <code>examples/cpp/105_index_brute_force.cpp</code>).
-WARP is the multi-vector variant of <code>brute_force</code>: same exhaustive scan, but each document is a
-set of token vectors.</p>
+<h3 id="tier-2--specialized-indexes"><a class="header" href="#tier-2--specialized-indexes">Tier 2 — Specialized indexes</a></h3>
+<p>Choose a Tier 2 index when table growth thresholds, hierarchical path prefixes, or exact exhaustive baselines fit better than Tier 1 defaults:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Index</th><th>Factory name</th><th>Supported <code>dtype</code> &amp; <code>metric_type</code></th><th>Bindings</th><th>When to choose over Tier 1</th></tr>
+</thead>
+<tbody>
+<tr><td><a href="lazy_hgraph.html">LazyHGraph</a></td><td><code>"lazy_hgraph"</code></td><td><code>float32</code>, <code>float16</code>, <code>bfloat16</code>; <code>l2</code>, <code>ip</code>, <code>cosine</code></td><td>C++, Python</td><td>Tiny collections that serve exact flat scans initially and convert in place to HGraph at <code>transition_threshold</code>.</td></tr>
+<tr><td><a href="pyramid.html">Pyramid</a></td><td><code>"pyramid"</code></td><td><code>float32</code>, <code>float16</code>, <code>bfloat16</code>; <code>l2</code>, <code>ip</code>, <code>cosine</code></td><td>C++</td><td>Multi-tenant or catalog workloads where every query scopes strictly to <code>/</code> hierarchical path prefixes (<code>Dataset::Paths</code>).</td></tr>
+<tr><td><a href="brute_force.html">BruteForce</a></td><td><code>"brute_force"</code></td><td><code>float32</code>, <code>float16</code>, <code>bfloat16</code>; <code>l2</code>, <code>ip</code>, <code>cosine</code></td><td>C++, Python</td><td>Exhaustive linear scan for recall ground-truth generation or small tables (up to tens of thousands of vectors).</td></tr>
+<tr><td><a href="warp.html">WARP</a></td><td><code>"warp"</code></td><td><code>float32</code>, <code>float16</code>; <code>ip</code>, <code>l2</code> (MaxSim)</td><td>C++</td><td>Exhaustive parallel MaxSim baseline for small multi-vector collections and exact recall evaluation against SIMQ.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="tier-3--legacy-and-experimental"><a class="header" href="#tier-3--legacy-and-experimental">Tier 3 — Legacy and experimental</a></h3>
+<p>Tier 3 covers legacy snapshot compatibility and opt-in experimental algorithms or companions. Do not select these for standard production workloads unless matching an existing snapshot format or running targeted benchmarks:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Page</th><th>Marker</th><th>Applies to</th><th>Role and migration guidance</th></tr>
+</thead>
+<tbody>
+<tr><td><a href="sindi.html">SINDI (Legacy)</a></td><td><code>[Legacy]</code></td><td><code>"sindi"</code></td><td>Window-first in-memory sparse index retained for existing snapshots; use <a href="sindi_v2.html">SINDI_V2</a> (<code>"sindi_v2"</code>) for all new sparse indexes.</td></tr>
+<tr><td><a href="adaptive_pruning.html">Adaptive Neighbor Pruning</a></td><td><code>[Experimental]</code></td><td><code>"hgraph"</code>, <code>"pyramid"</code></td><td>Multi-pass L2 neighbor selection schedule (<code>adaptive_pruning: true</code>) on NSW bottom-layer graphs.</td></tr>
+<tr><td><a href="hgraph_mci_companion.html">HGraph MCI Companion</a></td><td><code>[Experimental]</code></td><td><code>"hgraph"</code></td><td>Maximal Clique Index companion (<code>use_mci: true</code>) accelerating highly selective ID-filtered KNN queries.</td></tr>
+<tr><td><a href="enhance_graph.html">Graph Enhancement</a></td><td><code>[Experimental]</code></td><td><code>"hgraph"</code></td><td>Query-driven <code>Feedback</code> and <code>Pretrain</code> conjugate-graph edges (<code>use_conjugate_graph: true</code>) for hard neighborhoods.</td></tr>
+<tr><td><a href="rpt_partition.html">RPT Partitioning</a></td><td><code>[Experimental]</code></td><td><code>include/vsag/utils.h</code></td><td>Standalone Random Projection Tree partitioning helper (<code>vsag::rpt_partition</code>) for external vector bucketing.</td></tr>
+</tbody>
+</table>
+</div>
 <h2 id="parameter-conventions"><a class="header" href="#parameter-conventions">Parameter conventions</a></h2>
-<p>All indexes share the same top-level build fields:</p>
+<p>Every index creation call takes a single JSON object containing top-level dataset descriptors and an <code>index_param</code> sub-object:</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Field</th><th>Values</th><th>Notes</th></tr>
+<tr><th>Top-level field</th><th>Type</th><th>Requirement and values</th></tr>
 </thead>
 <tbody>
-<tr><td><code>dim</code></td><td>positive integer</td><td>Vector dimensionality; fixed after build</td></tr>
-<tr><td><code>dtype</code></td><td><code>float32</code> / <code>float16</code> / <code>bfloat16</code> / <code>int8</code> / <code>sparse</code></td><td><code>sparse</code> is for SINDI / SINDI_V2</td></tr>
-<tr><td><code>metric_type</code></td><td><code>l2</code> / <code>ip</code> / <code>cosine</code></td><td>Must match at query time (SINDI / SINDI_V2 are <code>ip</code> only)</td></tr>
+<tr><td><code>dtype</code></td><td>string</td><td>Required: <code>"float32"</code>, <code>"float16"</code>, <code>"bfloat16"</code>, <code>"int8"</code>, or <code>"sparse"</code> (<code>"sparse"</code> is for <code>sindi_v2</code> and legacy <code>sindi</code>).</td></tr>
+<tr><td><code>metric_type</code></td><td>string</td><td>Required: <code>"l2"</code>, <code>"ip"</code>, or <code>"cosine"</code> (<code>sindi_v2</code>, <code>sindi</code>, and <code>simq</code> accept <code>"ip"</code> only; <code>warp</code> accepts <code>"ip"</code> or <code>"l2"</code>).</td></tr>
+<tr><td><code>dim</code></td><td>int</td><td>Positive vector or token dimension; required except when <code>dtype: "sparse"</code> (defaults to <code>4096</code>).</td></tr>
+<tr><td><code>repr</code></td><td>string</td><td>Optional layout hint (<code>"dense"</code>, <code>"sparse"</code>, or <code>"multi_vector"</code>); must be <code>"sparse"</code> if supplied with <code>dtype: "sparse"</code>.</td></tr>
+<tr><td><code>extra_info_size</code></td><td>int</td><td>Optional fixed byte width (<code>0</code> by default) for per-vector binary metadata on supported indexes; see <a href="../advanced/extra_info.html">Extra Info</a>.</td></tr>
 </tbody>
 </table>
 </div>
-<p>Index-specific build parameters live under the <code>index_param</code> sub-object; search-time
-parameters live under a sub-object named after the index (e.g. <code>hgraph</code>, <code>ivf</code>,
-<code>sindi</code>, <code>sindi_v2</code>, <code>pyramid</code>). LazyHGraph also uses the <code>hgraph</code> search object after it
-converts to graph phase. Concrete schemas are documented on each page and enumerated in
-<a href="../resources/index_parameters.html">Index Parameters</a>.</p>
+<p>At query time, pass runtime knobs inside a JSON object keyed by the index family (such as <code>{"hgraph": {"ef_search": 100}}</code>, <code>{"ivf": {"scan_buckets_count": 32}}</code>, <code>{"sindi_v2": {"n_candidate": 100}}</code>, or <code>{"simq": {"coarse_k": 50, "rerank_k": 500}}</code>). Notice that <code>lazy_hgraph</code> accepts <code>"hgraph"</code> across both its flat and graph phases, while <code>brute_force</code> and <code>warp</code> accept root-level search keys (such as <code>{"parallelism": 4}</code>) or a <code>"brute_force"</code> sub-object. An optional root-level <code>"threshold"</code> float (sibling of the index search key) filters out <code>KnnSearch</code> hits whose final distance exceeds that upper bound.</p>
+<p>See <a href="../guide/core_concepts.html">Core Concepts</a>, <a href="../quantization/">Quantization</a>, and <a href="../resources/index_parameters.html">Index Parameters</a> for cross-index parameter details.</p>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../guide/pyvsag.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../tuning/runtime_integration.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../resources/index_parameters.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../indexes/hgraph.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -369,11 +618,11 @@ converts to graph phase. Concrete schemas are documented on each page and enumer
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../guide/pyvsag.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../tuning/runtime_integration.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../resources/index_parameters.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../indexes/hgraph.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

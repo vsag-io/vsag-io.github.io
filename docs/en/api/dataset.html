@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,45 +524,52 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="dataset"><a class="header" href="#dataset">Dataset</a></h1>
-<p><code>vsag::Dataset</code> (declared in <code>vsag/dataset.h</code>) is the universal container VSAG uses for <strong>inputs</strong>
-(base vectors to build/add, query vectors to search) and <strong>outputs</strong> (search results, retrieved
-vectors). You always hold it through <code>DatasetPtr</code>:</p>
+                        <!-- vsag-doc
+tier: 1
+category: api
+status: recommended
+languages: cpp
+-->
+<h1 id="dataset"><a class="header" href="#dataset">Dataset</a></h1>
+<p><code>vsag::Dataset</code> (declared in <code>include/vsag/dataset.h</code>) is the container VSAG uses for both <strong>inputs</strong> (base vectors to build or add, query vectors to search) and <strong>outputs</strong> (search results, batch ID-distance lookups, and retrieved data). Callers hold datasets through <code>DatasetPtr</code>:</p>
 <pre><code class="language-cpp">using DatasetPtr = std::shared_ptr&lt;Dataset&gt;;
 </code></pre>
 <h2 id="builder-pattern"><a class="header" href="#builder-pattern">Builder pattern</a></h2>
-<p><code>Dataset</code> uses a fluent builder: <code>Make()</code> creates an instance, and every setter returns the same
-<code>DatasetPtr</code> so calls chain. Pointer setters store the supplied buffers without copying them. Value
-setters, such as the structured Pyramid paths overload, keep their own value.</p>
-<pre><code class="language-cpp">auto base = vsag::Dataset::Make()
-                -&gt;Dim(128)
-                -&gt;NumElements(10000)
-                -&gt;Ids(ids)                 // const int64_t*
-                -&gt;Float32Vectors(vectors)  // const float*
-                -&gt;Owner(false);            // caller keeps ownership of ids/vectors
+<p><code>Dataset::Make()</code> allocates a new dataset instance, and setter methods return the same <code>DatasetPtr</code> for fluent method chaining. Pointer-based setters record the supplied pointer directly without copying; value-based setters (such as structured Pyramid <code>Paths</code>) store a copy inside the <code>Dataset</code>.</p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+#include &lt;vsag/vsag.h&gt;
+
+vsag::DatasetPtr
+wrap_dense_batch(const int64_t* ids, const float* vectors, int64_t count, int64_t dim) {
+    return vsag::Dataset::Make()
+        -&gt;Dim(dim)
+        -&gt;NumElements(count)
+        -&gt;Ids(ids)
+        -&gt;Float32Vectors(vectors)
+        -&gt;Owner(false);  // caller retains ownership of ids and vectors
+}
 </code></pre>
 <h3 id="ownership"><a class="header" href="#ownership">Ownership</a></h3>
-<p>Ownership controls who frees the underlying buffers:</p>
+<p><code>Owner(...)</code> controls whether the <code>Dataset</code> frees attached pointer buffers when destroyed:</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Call</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>Owner(true)</code></td><td>The dataset owns its buffers and frees them on destruction (using the default allocator).</td></tr>
-<tr><td><code>Owner(true, allocator)</code></td><td>The dataset owns its buffers and frees them via the supplied <a href="resource.html#allocator"><code>Allocator</code></a>.</td></tr>
-<tr><td><code>Owner(false)</code></td><td>The caller keeps ownership; the dataset only borrows the pointers. They must outlive the dataset.</td></tr>
+<tr><td><code>Owner(true)</code></td><td>Dataset owns attached pointer buffers and frees them via the default allocator on destruction.</td></tr>
+<tr><td><code>Owner(true, allocator)</code></td><td>Dataset owns attached pointer buffers and frees them through the supplied <a href="resource.html#allocator"><code>Allocator</code></a>.</td></tr>
+<tr><td><code>Owner(false)</code></td><td>Caller retains buffer ownership; borrowed pointers must outlive the <code>Dataset</code>.</td></tr>
 </tbody>
 </table>
 </div>
-<p>Use <code>Owner(false)</code> for build/query inputs you already hold. Search results returned by the index use
-<code>Owner(true)</code>, so you can read them and let the <code>DatasetPtr</code> free everything.</p>
-<pre><code class="language-cpp">DatasetPtr Make();               // static factory
+<p>Pass <code>Owner(false)</code> when wrapping caller-managed <code>std::vector</code> or arena buffers for <code>Build</code>, <code>Add</code>, or <code>SearchWithRequest</code>. Search and retrieval results returned by VSAG already carry <code>Owner(true)</code> and release their buffers automatically when the returned <code>DatasetPtr</code> goes out of scope.</p>
+<pre><code class="language-cpp">static DatasetPtr Make();
 
 DatasetPtr Owner(bool is_owner, Allocator* allocator);
-DatasetPtr Owner(bool is_owner);              // uses the default allocator
-DatasetPtr Append(const DatasetPtr&amp; other);   // concatenate another dataset
-DatasetPtr DeepCopy(Allocator* allocator = nullptr) const;  // independent copy
+DatasetPtr Owner(bool is_owner);                            // uses default allocator
+DatasetPtr Append(const DatasetPtr&amp; other);                 // concatenate another dataset
+DatasetPtr DeepCopy(Allocator* allocator = nullptr) const;  // independent buffer copy
 </code></pre>
 <h2 id="metadata"><a class="header" href="#metadata">Metadata</a></h2>
 <div class="table-wrapper">
@@ -351,47 +578,48 @@ DatasetPtr DeepCopy(Allocator* allocator = nullptr) const;  // independent copy
 <tr><th>Setter</th><th>Getter</th><th>Type</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>NumElements(int64_t)</code></td><td><code>GetNumElements()</code></td><td><code>int64_t</code></td><td>Number of elements (vectors/rows).</td></tr>
-<tr><td><code>Dim(int64_t)</code></td><td><code>GetDim()</code></td><td><code>int64_t</code></td><td>Dense vector dimensionality.</td></tr>
-<tr><td><code>Ids(const int64_t*)</code></td><td><code>GetIds()</code></td><td><code>const int64_t*</code></td><td>Per-element ids (length <code>NumElements</code>).</td></tr>
-<tr><td><code>Distances(const float*)</code></td><td><code>GetDistances()</code></td><td><code>const float*</code></td><td>Distances (search output; length depends on <code>k</code>/matches).</td></tr>
-<tr><td><code>Valids(const bool*)</code></td><td><code>GetValids()</code></td><td><code>const bool*</code></td><td>Per-distance validity flags (same length as <code>Distances</code>). Set by <code>CalcDistancesById</code>; <code>false</code> means the requested ID does not exist or was removed, and its distance is NaN. <code>nullptr</code> when absent.</td></tr>
+<tr><td><code>NumElements(int64_t)</code></td><td><code>GetNumElements()</code></td><td><code>int64_t</code></td><td>Number of elements (vectors, documents, or query rows).</td></tr>
+<tr><td><code>Dim(int64_t)</code></td><td><code>GetDim()</code></td><td><code>int64_t</code></td><td>Dense vector dimension on input, or per-query result width on search output.</td></tr>
+<tr><td><code>Ids(const int64_t*)</code></td><td><code>GetIds()</code></td><td><code>const int64_t*</code></td><td>External 64-bit IDs (<code>NumElements</code> on input; <code>NumElements * Dim</code> on output).</td></tr>
+<tr><td><code>Distances(const float*)</code></td><td><code>GetDistances()</code></td><td><code>const float*</code></td><td>Output distances (<code>NumElements * Dim</code> entries in row-major order).</td></tr>
+<tr><td><code>Valids(const bool*)</code></td><td><code>GetValids()</code></td><td><code>const bool*</code></td><td>Per-distance validity flags set by <code>CalcDistancesById</code> (<code>nullptr</code> when absent).</td></tr>
 </tbody>
 </table>
 </div>
+<ul>
+<li>On <code>CalcDistancesById</code> outputs, <code>GetValids()[i] == false</code> marks a missing or deleted ID whose corresponding distance is quiet <code>NaN</code>.</li>
+</ul>
 <h2 id="vector-payloads"><a class="header" href="#vector-payloads">Vector payloads</a></h2>
-<p>A dataset carries exactly one vector representation. Select the payload setter from both the
-index’s scalar <code>dtype</code> and record-layout <code>repr</code>:</p>
+<p>Each dataset carries one vector representation matching the index’s <code>dtype</code> and <code>repr</code>:</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Setter</th><th>Getter</th><th>Element type</th><th>Use with</th></tr>
+<tr><th>Setter</th><th>Getter</th><th>Element type</th><th>Matching index config</th></tr>
 </thead>
 <tbody>
-<tr><td><code>Float32Vectors(const float*)</code></td><td><code>GetFloat32Vectors()</code></td><td><code>float</code></td><td><code>dtype: float32</code></td></tr>
-<tr><td><code>Float16Vectors(const uint16_t*)</code></td><td><code>GetFloat16Vectors()</code></td><td><code>uint16_t</code></td><td><code>dtype: float16</code> <strong>and</strong> <code>bfloat16</code> (raw 16-bit payload)</td></tr>
-<tr><td><code>Int8Vectors(const int8_t*)</code></td><td><code>GetInt8Vectors()</code></td><td><code>int8_t</code></td><td><code>dtype: int8</code></td></tr>
-<tr><td><code>SparseVectors(const SparseVector*)</code></td><td><code>GetSparseVectors()</code></td><td><a href="#sparsevector"><code>SparseVector</code></a></td><td><code>dtype: sparse</code> (SINDI)</td></tr>
+<tr><td><code>Float32Vectors(const float*)</code></td><td><code>GetFloat32Vectors()</code></td><td><code>float</code></td><td><code>dtype: "float32"</code> (dense row-major <code>NumElements * Dim</code>)</td></tr>
+<tr><td><code>Float16Vectors(const uint16_t*)</code></td><td><code>GetFloat16Vectors()</code></td><td><code>uint16_t</code></td><td><code>dtype: "float16"</code> or <code>"bfloat16"</code> (raw 16-bit bit patterns)</td></tr>
+<tr><td><code>Int8Vectors(const int8_t*)</code></td><td><code>GetInt8Vectors()</code></td><td><code>int8_t</code></td><td><code>dtype: "int8"</code> (dense row-major <code>NumElements * Dim</code>)</td></tr>
+<tr><td><code>SparseVectors(const SparseVector*)</code></td><td><code>GetSparseVectors()</code></td><td><a href="#sparsevector"><code>SparseVector</code></a></td><td><code>dtype: "sparse"</code> (<code>sindi_v2</code>, legacy <code>sindi</code>)</td></tr>
 </tbody>
 </table>
 </div>
-<p>Dense vectors are laid out row-major: element <code>i</code>, dimension <code>j</code> lives at <code>vectors[i * dim + j]</code>.
-Multi-vector datasets use <code>repr: multi_vector</code> with a scalar <code>dtype</code>, normally <code>float32</code>, and the
-payload described below.</p>
 <h3 id="multi-vector-payloads"><a class="header" href="#multi-vector-payloads">Multi-vector payloads</a></h3>
-<p>For documents that hold several dense sub-vectors each:</p>
+<p>For multi-vector indexes (<code>simq</code> and <code>warp</code>, where each document holds a variable number of token embeddings):</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Setter</th><th>Getter</th><th>Type</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>MultiVectors(const MultiVector*)</code></td><td><code>GetMultiVectors()</code></td><td><a href="#multivector"><code>MultiVector</code></a></td><td>One entry per document.</td></tr>
-<tr><td><code>MultiVectorDim(int64_t)</code></td><td><code>GetMultiVectorDim()</code></td><td><code>int64_t</code></td><td>Floats per sub-vector (independent of <code>Dim</code>).</td></tr>
-<tr><td><code>VectorCounts(const uint32_t*)</code></td><td><code>GetVectorCounts()</code></td><td><code>const uint32_t*</code></td><td>Sub-vector count per document.</td></tr>
+<tr><td><code>MultiVectors(const MultiVector*)</code></td><td><code>GetMultiVectors()</code></td><td><a href="#multivector"><code>MultiVector</code></a></td><td>Per-document <code>float32</code> token embeddings (<code>length == NumElements</code>).</td></tr>
+<tr><td><code>Float16MultiVectors(const MultiVector16*)</code></td><td><code>GetFloat16MultiVectors()</code></td><td><a href="#multivector"><code>MultiVector16</code></a></td><td>Per-document IEEE 754 binary16 token embeddings (<code>length == NumElements</code>).</td></tr>
+<tr><td><code>MultiVectorDim(int64_t)</code></td><td><code>GetMultiVectorDim()</code></td><td><code>int64_t</code></td><td>Sub-vector dimensionality (elements per token vector, independent of <code>Dim()</code>).</td></tr>
+<tr><td><code>VectorCounts(const uint32_t*)</code></td><td><code>GetVectorCounts()</code></td><td><code>const uint32_t*</code></td><td>Optional per-document sub-vector counts.</td></tr>
 </tbody>
 </table>
 </div>
+<p>See <a href="../scenarios/multi_vector_search.html">Multi-Vector Search</a>.</p>
 <h2 id="metadata-payloads"><a class="header" href="#metadata-payloads">Metadata payloads</a></h2>
 <div class="table-wrapper">
 <table>
@@ -399,26 +627,22 @@ payload described below.</p>
 <tr><th>Setter</th><th>Getter</th><th>Type</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>AttributeSets(const AttributeSet*)</code></td><td><code>GetAttributeSets()</code></td><td><a href="types.html#attributeset"><code>AttributeSet</code></a></td><td>Per-element attributes for hybrid search.</td></tr>
-<tr><td><code>ExtraInfos(const char*)</code></td><td><code>GetExtraInfos()</code></td><td><code>const char*</code></td><td>Packed extra-info blobs.</td></tr>
-<tr><td><code>ExtraInfoSize(int64_t)</code></td><td><code>GetExtraInfoSize()</code></td><td><code>int64_t</code></td><td>Bytes per extra-info blob.</td></tr>
-<tr><td><code>Paths(const std::string*)</code></td><td><code>GetPaths()</code></td><td><code>const std::string*</code></td><td>Hierarchy paths (Pyramid). Default hierarchy.</td></tr>
-<tr><td><code>Paths(const std::string&amp; hierarchy, const std::string*)</code></td><td><code>GetPaths(const std::string&amp; hierarchy)</code></td><td><code>const std::string*</code></td><td>Paths for a named hierarchy.</td></tr>
-<tr><td><code>Paths(const std::string&amp; hierarchy, std::vector&lt;std::vector&lt;std::string&gt;&gt;)</code></td><td><code>GetPaths(const std::string&amp; hierarchy, std::vector&lt;std::vector&lt;std::string&gt;&gt;&amp; paths)</code></td><td>structured paths</td><td>One or multiple Pyramid paths per element.</td></tr>
-<tr><td><code>SourceID(const std::string*)</code></td><td><code>GetSourceID()</code></td><td><code>const std::string*</code></td><td>Optional stable source identifier per element; HGraph uses it to match build-cache entries across snapshots.</td></tr>
+<tr><td><code>AttributeSets(const AttributeSet*)</code></td><td><code>GetAttributeSets()</code></td><td><a href="types.html#attributeset"><code>AttributeSet</code></a></td><td>Per-element structured attributes for hybrid filtering.</td></tr>
+<tr><td><code>ExtraInfos(const char*)</code></td><td><code>GetExtraInfos()</code></td><td><code>const char*</code></td><td>Contiguous extra-info byte array (<code>NumElements * ExtraInfoSize</code> bytes).</td></tr>
+<tr><td><code>ExtraInfoSize(int64_t)</code></td><td><code>GetExtraInfoSize()</code></td><td><code>int64_t</code></td><td>Fixed byte size of one element’s extra-info payload.</td></tr>
+<tr><td><code>Paths(const std::string*)</code></td><td><code>GetPaths()</code></td><td><code>const std::string*</code></td><td>Single-path Pyramid hierarchy strings for the default hierarchy.</td></tr>
+<tr><td><code>Paths(const std::string&amp; hierarchy, const std::string*)</code></td><td><code>GetPaths(const std::string&amp; hierarchy)</code></td><td><code>const std::string*</code></td><td>Single-path Pyramid strings for a named <code>hierarchy</code> (<code>""</code> targets default).</td></tr>
+<tr><td><code>Paths(const std::string&amp; hierarchy, std::vector&lt;std::vector&lt;std::string&gt;&gt;)</code></td><td><code>GetPaths(const std::string&amp; hierarchy, std::vector&lt;std::vector&lt;std::string&gt;&gt;&amp; paths)</code></td><td>Structured paths</td><td>One or multiple <code>'/'</code>-separated Pyramid paths per element, stored by value.</td></tr>
+<tr><td><code>SourceID(const std::string*)</code></td><td><code>GetSourceID()</code></td><td><code>const std::string*</code></td><td>Per-element stable source identifier used by HGraph build caching.</td></tr>
 </tbody>
 </table>
 </div>
-<p>For the structured <code>Paths</code> overload, the outer vector must have exactly <code>NumElements()</code> entries and
-each inner vector must list at least one independent path for that element. An empty inner vector is
-invalid; an inner vector containing one empty string (<code>{""}</code>) assigns the element to the hierarchy
-root. Repeated or shared-prefix paths do not duplicate the vector in a node or in search results.</p>
-<p>The structured container is copied or moved into <code>Dataset</code>, so its lifetime is independent of
-<code>Owner()</code>. The structured <code>GetPaths</code> overload copies either representation into the output container
-and returns <code>false</code> after clearing the output when the hierarchy is absent.</p>
-<p>See <a href="../advanced/filtered_search.html">Filtering and Hybrid Search</a>,
-<a href="../advanced/extra_info.html">Extra Info</a>, and
-<a href="../advanced/build_cache.html">HGraph Build Cache</a>.</p>
+<p>Structured <code>Paths</code> notes:</p>
+<ul>
+<li>The outer vector must contain <code>NumElements()</code> entries, and every inner vector must be non-empty (<code>{""}</code> places an element at the hierarchy root).</li>
+<li>Because <code>Dataset</code> stores structured paths by value, their lifetime is independent of <code>Owner()</code>. Pointer-based <code>GetPaths(...)</code> returns <code>nullptr</code> when a hierarchy uses structured paths; the <code>bool GetPaths(hierarchy, out)</code> overload normalizes both representations and returns <code>false</code> if the hierarchy is absent.</li>
+<li>See <a href="../advanced/filtered_search.html">Filtering and Hybrid Search</a>, <a href="../advanced/extra_info.html">Extra Info</a>, and <a href="../scenarios/index_lifecycle.html#build-cache">Build Acceleration Cache</a>.</li>
+</ul>
 <h2 id="diagnostics-payloads"><a class="header" href="#diagnostics-payloads">Diagnostics payloads</a></h2>
 <div class="table-wrapper">
 <table>
@@ -426,93 +650,124 @@ and returns <code>false</code> after clearing the output when the hierarchy is a
 <tr><th>Setter</th><th>Getter</th><th>Type</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>Statistics(const std::string&amp;)</code></td><td><code>GetStatistics()</code> / <code>GetStatistics(keys)</code></td><td><code>std::string</code> / <code>std::vector&lt;std::string&gt;</code></td><td>Serialized statistics; the keyed getter returns values for the requested keys.</td></tr>
-<tr><td><code>Reasoning(const std::string&amp;)</code></td><td><code>GetReasoning()</code></td><td><code>std::string</code></td><td>Reasoning report (JSON) explaining recall of <code>expected_labels_</code>.</td></tr>
+<tr><td><code>Statistics(const std::string&amp;)</code></td><td><code>GetStatistics()</code> / <code>GetStatistics(stat_keys)</code></td><td><code>std::string</code> / <code>std::vector&lt;std::string&gt;</code></td><td>Per-search statistics JSON string, or extracted values for <code>stat_keys</code>.</td></tr>
+<tr><td>—</td><td><code>GetSearchMetrics()</code></td><td><code>std::optional&lt;SearchResultMetrics&gt;</code></td><td>Typed per-search metrics snapshot (<code>std::nullopt</code> when uncollected).</td></tr>
+<tr><td><code>Reasoning(const std::string&amp;)</code></td><td><code>GetReasoning()</code></td><td><code>const std::string&amp;</code></td><td>Missed-recall reasoning JSON produced when <code>SearchRequest::expected_labels_</code> is set.</td></tr>
 </tbody>
 </table>
 </div>
 <h2 id="reading-search-results"><a class="header" href="#reading-search-results">Reading search results</a></h2>
-<p>Search methods return a <code>DatasetPtr</code> you read back with the getters:</p>
-<pre><code class="language-cpp">auto result = index-&gt;KnnSearch(query, 10, search_params);
-if (result.has_value()) {
-    auto r = result.value();
-    for (int64_t i = 0; i &lt; r-&gt;GetDim(); ++i) {
-        int64_t id = r-&gt;GetIds()[i];
-        float dist = r-&gt;GetDistances()[i];
+<p>Read returned IDs and distances from the output <code>DatasetPtr</code>:</p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+#include &lt;string&gt;
+#include &lt;vsag/vsag.h&gt;
+
+void
+read_single_knn(const vsag::IndexPtr&amp; index,
+                const vsag::DatasetPtr&amp; query,
+                const std::string&amp; search_params) {
+    auto result = index-&gt;KnnSearch(query, 10, search_params);
+    if (result.has_value()) {
+        auto r = result.value();
+        for (int64_t i = 0; i &lt; r-&gt;GetDim(); ++i) {
+            int64_t id = r-&gt;GetIds()[i];
+            float dist = r-&gt;GetDistances()[i];
+            (void)id;
+            (void)dist;
+        }
     }
 }
 </code></pre>
-<p>For single-query KNN, <code>GetNumElements()</code> is <code>1</code> and <code>GetDim()</code> is the actual result count. HGraph
-and IVF batched KNN results are row-major <code>GetNumElements() x GetDim()</code> matrices. HGraph pads short
-rows with <code>id == -1</code> and infinite distance. For range search, the number of matches is reported
-through the result’s dimension. See
-<a href="../guide/quickstart.html">5-Minute Quickstart</a>.</p>
-<p>For HGraph batched KNN, an empty index (including one with all elements removed) returns
-<code>NumElements = query_count</code> and <code>Dim = requested k</code>, with every slot padded by <code>-1</code> and
-<code>+infinity</code>. For a non-empty index, <code>Dim = min(requested k, live element count)</code>; filtering
-can leave padded slots within that width. Single-query empty results retain <code>Dim = 0</code>.</p>
+<p>Result layout rules:</p>
+<ul>
+<li><strong>Single-query KNN:</strong> <code>GetNumElements() == 1</code> and <code>GetDim()</code> equals the returned result count (<code>0</code> on an empty index).</li>
+<li><strong>Batched HGraph / IVF KNN:</strong> <code>GetNumElements()</code> equals the query count and <code>GetDim()</code> is the row stride (<code>k</code> on an empty HGraph index, or <code>min(k, live_elements)</code> on a non-empty HGraph index). Missing slots are padded with <code>id == -1</code> and <code>+infinity</code> distance.</li>
+<li><strong>Range search:</strong> <code>GetNumElements() == 1</code> and <code>GetDim()</code> equals the number of matched neighbors.</li>
+</ul>
 <h2 id="sparsevector"><a class="header" href="#sparsevector"><code>SparseVector</code></a></h2>
 <pre><code class="language-cpp">struct SparseVector {
-    uint32_t len_ = 0;         // number of non-zero entries
-    uint32_t* ids_ = nullptr;  // term ids, length len_ (sorted ascending inside the index)
-    float* vals_ = nullptr;    // term weights, length len_
+    uint32_t len_ = 0;                    // number of non-zero entries
+    uint32_t* ids_ = nullptr;             // term IDs, length len_ (sorted ascending in index)
+    float* vals_ = nullptr;               // term weights, length len_
 
-    // optional original tokenization (order/duplicates preserved, unlike ids_)
-    uint32_t token_seq_len_ = 0;
-    uint32_t* token_sequence_ = nullptr;
+    uint32_t token_seq_len_ = 0;          // optional raw token sequence length
+    uint32_t* token_sequence_ = nullptr;  // optional raw token IDs preserving order/duplicates
 };
 </code></pre>
-<p>Sorting <code>ids_</code> ascending before insertion is recommended. <code>token_sequence_</code> is optional and only
-used by indexes that consume raw token order.</p>
+<p>Sort <code>ids_</code> in ascending order before insertion. <code>token_sequence_</code> is optional and used only by sparse configurations that consume original token order.</p>
 <h2 id="multivector"><a class="header" href="#multivector"><code>MultiVector</code></a></h2>
 <pre><code class="language-cpp">struct MultiVector {
     uint32_t len_ = 0;          // number of sub-vectors in this document
-    float* vectors_ = nullptr;  // flat array of len_ * MultiVectorDim floats
+    float* vectors_ = nullptr;  // flat array of len_ * MultiVectorDim() floats
+};
+
+struct MultiVector16 {
+    uint32_t len_ = 0;             // number of FP16 sub-vectors in this document
+    uint16_t* vectors_ = nullptr;  // flat array of len_ * MultiVectorDim() IEEE 754 binary16 values
 };
 </code></pre>
-<p>When <code>Owner(true)</code> is set, each element’s <code>vectors_</code> must be independently allocated, because the
-destructor frees each <code>vectors_</code> separately.</p>
+<p>When <code>Owner(true)</code> is set on the <code>Dataset</code>, every element’s <code>vectors_</code> pointer in <code>MultiVector</code> or <code>MultiVector16</code> must be independently allocated (never an interior pointer into a shared buffer), because the <code>Dataset</code> destructor frees each <code>vectors_</code> buffer separately.</p>
 <h2 id="named-metadata"><a class="header" href="#named-metadata">Named metadata</a></h2>
-<p><code>UInt32Metadata(name, values)</code> attaches one unsigned integer per dataset element, and
-<code>GetUInt32Metadata</code> returns the named array or <code>nullptr</code>. <code>Int64Metadata(name, values)</code> and
-<code>GetInt64Metadata(name)</code> provide named signed 64-bit integer arrays; <code>StringMetadata(name, values)</code>
-and <code>GetStringMetadata(name)</code> provide named string arrays. SINDI and SINDI_V2 use string metadata
-named <code>host</code> for host filtering and int64 metadata named <code>publish_time_stamp</code> for UTC-day time
-filtering. A time range on a one-element query dataset uses <code>publish_time_stamp_begin</code> and
-<code>publish_time_stamp_end</code>. For SINDI and SINDI_V2 base datasets, <code>publish_time_stamp == 0</code> is
-reserved for a missing timestamp and never matches a time selector. These arrays have one value
-per dataset element and follow the normal Dataset ownership, deep-copy, and append rules.</p>
-<h2 id="see-also"><a class="header" href="#see-also">See also</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Setter</th><th>Getter</th><th>Element type</th></tr>
+</thead>
+<tbody>
+<tr><td><code>UInt32Metadata(name, const uint32_t*)</code></td><td><code>GetUInt32Metadata(name)</code></td><td><code>uint32_t</code></td></tr>
+<tr><td><code>Int64Metadata(name, const int64_t*)</code></td><td><code>GetInt64Metadata(name)</code></td><td><code>int64_t</code></td></tr>
+<tr><td><code>StringMetadata(name, const std::string*)</code></td><td><code>GetStringMetadata(name)</code></td><td><code>std::string</code></td></tr>
+</tbody>
+</table>
+</div>
 <ul>
-<li><a href="index_class.html">Index</a> — the methods that consume and return datasets.</li>
-<li><a href="search.html">Search Request &amp; Filters</a> — wrapping a query dataset in a <code>SearchRequest</code>.</li>
-<li><a href="types.html">Auxiliary Types</a> — <code>AttributeSet</code> and attribute value types.</li>
+<li>Each named array holds <code>NumElements()</code> entries, returns <code>nullptr</code> when absent, and obeys the dataset’s <code>Owner()</code>, <code>DeepCopy()</code>, and <code>Append()</code> rules.</li>
+<li><code>SINDI_V2</code> and legacy <code>SINDI</code> consume <code>"host"</code> (<code>StringMetadata</code>) and <code>"publish_time_stamp"</code> (<code>Int64Metadata</code>, where <code>0</code> denotes a missing timestamp that never matches time selectors) on base datasets, and <code>"publish_time_stamp_begin"</code> / <code>"publish_time_stamp_end"</code> on one-element query datasets. See <a href="../scenarios/sparse_search.html">Sparse Vector Search</a>.</li>
 </ul>
 <h2 id="per-search-distance-statistics"><a class="header" href="#per-search-distance-statistics">Per-search distance statistics</a></h2>
-<p>Results from maintained HGraph, BruteForce, IVF, Pyramid, SINDI, and SIMQ searches include an
-additive <code>GetStatistics()</code> contract:</p>
-<pre><code class="language-json">{"distance_evaluations":1164,
- "distance_evaluations_by_phase":{"routing":64,"approximate":1000,"rerank":100},
- "distance_evaluations_by_backend":{"sq8":1000,"fp32":100,"unknown":0},
- "complete":true}
+<p>Declared in <code>include/vsag/search_metrics.h</code> and exposed on search results via both <code>Dataset::GetSearchMetrics()</code> (typed snapshot) and <code>Dataset::GetStatistics()</code> (JSON string):</p>
+<pre><code class="language-cpp">enum class DistanceEvaluationPhase : uint8_t { ROUTING = 0, APPROXIMATE, RERANK, COUNT };
+
+enum class DistanceEvaluationBackend : uint8_t {
+    FP32 = 0, FP16, BF16, INT8, SQ8, SQ4, SQ8_UNIFORM, SQ4_UNIFORM,
+    PQ, PQ_FASTSCAN, RABITQ, BINARY, SPARSE_FP32, SPARSE_FP16, SPARSE_SQ8, UNKNOWN, COUNT,
+};
+
+struct SearchResultMetrics {
+    bool is_timeout{false};
+    uint32_t dist_cmp{0};
+    uint32_t hops{0};
+    uint32_t io_cnt{0};
+    uint32_t io_time_ms{0};
+    uint32_t reorder_distance_count{0};
+    uint64_t distance_evaluations{0};
+    bool complete{true};
+
+    uint64_t DistanceEvaluations(DistanceEvaluationPhase phase) const;
+    uint64_t DistanceEvaluations(DistanceEvaluationBackend backend) const;
+    const std::map&lt;std::string, MetricValue&gt;&amp; Extensions() const;
+    std::string Dump() const;
+};
 </code></pre>
-<p>One logical query-to-candidate distance or bound evaluation counts once. A batch of <code>N</code> counts
-<code>N</code>; duplicate evaluations count each time; pre-distance rejects, filters, graph edges, prefetches,
-heap operations, and skipped lower bounds count zero. A lower bound and later exact rerank count
-separately. Phases are <code>routing</code>, <code>approximate</code>, and <code>rerank</code>; backends are stable representation
-families such as <code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>int8</code>, <code>sq8</code>, <code>sq4</code>, <code>pq</code>, <code>pq_fastscan</code>, <code>rabitq</code>,
-<code>binary</code>, and sparse families, never ISA or batch variants.</p>
-<p>The total equals the phase sum. Known backend values equal the total; unknown work is in <code>unknown</code>
-and sets <code>complete</code> to <code>false</code>. Values are unsigned 64-bit JSON integers with saturating addition.
-SINDI and SINDI_V2 omit approximate-phase evaluations to avoid per-posting-ID tracking in their
-search hot paths. Their measured phases remain available, but <code>complete</code> is <code>false</code> when
-approximate evaluations occur.
-Legacy <code>dist_cmp</code> and <code>reorder_distance_count</code> remain available unchanged for compatibility.
-Python preserves <code>(ids, distances)</code> tuple unpacking. Opt in with
-<code>knn_search_with_statistics</code>: the dense overload returns one statistics JSON string, while the
-sparse CSR overload returns one string per query. <code>range_search_with_statistics</code> returns the range
-arrays plus one statistics JSON string. C returns the statistics JSON string of a <code>vsag_search_result_t</code> through
-<code>vsag_search_result_statistics()</code>. Legacy HNSW and DiskANN are explicit non-goals.</p>
+<pre><code class="language-json">{
+  "distance_evaluations": 1164,
+  "distance_evaluations_by_phase": {"routing": 64, "approximate": 1000, "rerank": 100},
+  "distance_evaluations_by_backend": {"sq8": 1000, "fp32": 100, "unknown": 0},
+  "complete": true
+}
+</code></pre>
+<ul>
+<li>Each logical query-to-candidate distance or lower-bound evaluation counts once (a batch of <code>N</code> adds <code>N</code>; lower-bound and exact rerank evaluations count in their respective phases; pre-distance filter rejects, graph hops, and heap operations count <code>0</code>).</li>
+<li><code>distance_evaluations</code> equals the sum across <code>routing</code>, <code>approximate</code>, and <code>rerank</code> (<code>APPROXIMATE</code> covers the main candidate scan, including exact <code>BruteForce</code>).</li>
+<li>Unknown backends or saturated 64-bit counters set <code>complete</code> to <code>false</code>. <code>SINDI_V2</code> and <code>SINDI</code> omit hot-path posting-list approximate counts and report <code>complete: false</code> whenever approximate evaluations occur.</li>
+<li><code>MetricsSchema::Base()</code> inspects the baseline field catalog (<code>MetricsField</code>, <code>MetricValueType</code>), while index-specific counters appear in <code>SearchResultMetrics::Extensions()</code>. See <a href="../tuning/diagnostics.html#search-statistics">Per-query search statistics</a> and <code>examples/cpp/330_feature_search_statistics.cpp</code>.</li>
+</ul>
+<h2 id="see-also"><a class="header" href="#see-also">See also</a></h2>
+<ul>
+<li><a href="index_class.html">Index</a> — build, search, ID-distance, and retrieval methods that consume or return <code>DatasetPtr</code>.</li>
+<li><a href="search.html">Search Request &amp; Filters</a> — passing a query <code>DatasetPtr</code> inside <code>SearchRequest</code>.</li>
+<li><a href="types.html">Auxiliary Types</a> — <code>AttributeSet</code> and attribute value classes.</li>
+</ul>
 
                     </main>
 

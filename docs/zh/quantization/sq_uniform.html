@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-74594e1f.js";
+            window.path_to_searchindex_js = "../searchindex-3c07eac1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba16e64.js"></script>
+        <script src="../toc-1a5699f5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,78 +524,52 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="标量量化-uniformscalar-quantization-uniformsq4--sq8-uniform"><a class="header" href="#标量量化-uniformscalar-quantization-uniformsq4--sq8-uniform">标量量化 Uniform（Scalar Quantization Uniform：SQ4 / SQ8 Uniform）</a></h1>
-<p><code>sq8_uniform</code> 与 <code>sq4_uniform</code> 与 <a href="sq.html"><code>sq8</code> / <code>sq4</code></a> 类似，是标量量化
-器，但它们学习的是<strong>全局唯一</strong>的 <code>[min, max]</code> 范围，对所有维度都使用同一
-份缩放参数。这一权衡——逐维自适应能力略弱，但解码路径更简单——换来了
-显著更快的 SIMD 距离计算（<code>l2</code> 与 <code>ip</code>），并保持更紧凑的码布局。</p>
-<p>库向量和查询向量的每个坐标都取训练网格上最近的码值，恰好位于中点时取较大的码值。</p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/quantization/sq-uniform-vs-perdim.svg" alt="Uniform（全局范围）与逐维标量量化对比"><span class="img-wrapper"><img src="../figures/quantization/sq-uniform-vs-perdim.svg" alt="Uniform（全局范围）与逐维标量量化对比"></span></label></p>
-<blockquote>
-<p>实现：<code>src/quantization/scalar_quantization/sq8_uniform_quantizer.cpp</code>、
-<code>src/quantization/scalar_quantization/sq4_uniform_quantizer.cpp</code>。</p>
-</blockquote>
-<h2 id="为什么快距离计算停留在整数域"><a class="header" href="#为什么快距离计算停留在整数域">为什么快：距离计算停留在整数域</a></h2>
-<p>这是在条件允许时优先选用 <code>sq*_uniform</code> 而非 <code>sq*</code> 的核心原因。由于每个
-维度共享同一对 <code>(min, max)</code>，仿射解码
-<code>x = min + code · (max - min) / (2^b - 1)</code> 对<strong>所有坐标都使用相同的
-scale 与 offset</strong>。这在热路径上带来三点收益：</p>
-<ul>
-<li>query 用同一份全局 <code>(min, max)</code> <strong>只编码一次</strong>，存入 uint8（或打包的
-半字节）缓冲，见 <code>ProcessQueryImpl</code>
-（<code>src/quantization/scalar_quantization/sq8_uniform_quantizer.cpp:179</code>）。</li>
-<li>base 向量的 code <strong>从不解码回 fp32</strong>。kernel
-<code>SQ8UniformComputeCodesIP(uint8_t* q, uint8_t* x, dim)</code> /
-<code>SQ4UniformComputeCodesIP(...)</code> 把两个操作数都按原始整数 code 读入，
-在 uint8 / 打包半字节通道上直接用 AVX-512 / AMX（ARM 上为 NEON）做
-点积，一次处理一个 cache line。内层循环里没有任何逐元素的 fp 反量化。</li>
-<li>共享的 scale 与 offset 在整数累加完成之后<strong>对每对向量只补偿一次</strong>，
-即可还原 fp 距离。某些度量需要的额外项（每向量的 norm 或 sum）也在
-循环外加上，参见
-<code>sq8_uniform_quantizer.cpp:200</code> 的 trailing metadata 说明以及
-<code>SQ8UniformComputeCodesIPBatch</code> 批量 kernel。</li>
-</ul>
-<p>而在逐维的 <code>sq*</code> 量化器里，每个坐标都有自己的 <code>(min_i, max_i)</code>，kernel
-要么在循环内乘以逐维 scale 表，要么先把至少一边的操作数解码回 fp。
-省掉这一步，就是 uniform 变种在同等召回下显著更快的根本原因。</p>
-<h2 id="何时使用"><a class="header" href="#何时使用">何时使用</a></h2>
-<ul>
-<li><strong>HGraph / IVF / Pyramid 的热路径。</strong> 当瓶颈在基础量化器距离计算时，
-在相近召回下，<code>sq8_uniform</code> / <code>sq4_uniform</code> 几乎总是比对应的非 uniform
-变种更快。</li>
-<li><strong>维度间取值范围相近的数据。</strong> 归一化嵌入（cosine），或已通过
-<a href="../advanced/quantization_transform.html">量化变换</a> 链路（如
-<code>"rom, sq8_uniform"</code> 或 <code>"fht, sq8_uniform"</code>）旋转过的向量，都是理想
-输入。</li>
-<li><strong>作为 <code>tq</code> 链路的末端量化器。</strong> 最常见的链路是
-<code>"pca, rom, sq8_uniform"</code>，参考示例 501。</li>
-</ul>
-<h2 id="sq4-uniform-与-sq8-uniform-对比"><a class="header" href="#sq4-uniform-与-sq8-uniform-对比">SQ4 uniform 与 SQ8 uniform 对比</a></h2>
+                        <!-- vsag-doc
+tier: 1
+category: quantizer
+status: recommended
+languages: cpp, python
+-->
+<h1 id="uniform-标量量化sq8--sq4-uniform"><a class="header" href="#uniform-标量量化sq8--sq4-uniform">Uniform 标量量化（SQ8 / SQ4 Uniform）</a></h1>
+<p><code>sq8_uniform</code>（Tier 1 推荐默认项）与 <code>sq4_uniform</code>（Tier 2 专用项）在所有维度上共享同一组全局 <code>[min, max]</code> 量化区间。由于所有坐标共用相同的缩放步长与零点偏移，距离计算可全程停留在整数域，在归一化向量或旋转变换后的向量上提供比逐维 <a href="sq.html"><code>sq8</code></a> 更高的 SIMD 吞吐。</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>类型</th><th>每维位数</th><th>相对 fp32 内存</th><th>典型精度</th></tr>
+<tr><th>能力项</th><th>取值</th></tr>
 </thead>
 <tbody>
-<tr><td><code>sq8_uniform</code></td><td>8</td><td>~1/4</td><td>轻微召回下降</td></tr>
-<tr><td><code>sq4_uniform</code></td><td>4</td><td>~1/8</td><td>需重排以保持高召回</td></tr>
+<tr><td><code>base_quantization_type</code></td><td><code>"sq8_uniform"</code>、<code>"sq4_uniform"</code>（同样可作为 <code>precise_quantization_type</code>）</td></tr>
+<tr><td>分级 / 状态</td><td><code>sq8_uniform</code>：Tier 1 —— 推荐默认项；<code>sq4_uniform</code>：Tier 2 —— 专用项（带离群截断的 4 比特量化）</td></tr>
+<tr><td>每维位数</td><td><code>sq8_uniform</code>：<code>8</code>（约 <code>dim</code> 字节 + 标量元数据）；<code>sq4_uniform</code>：<code>4</code>（约 <code>ceil(dim / 2)</code> 字节 + 元数据）</td></tr>
+<tr><td>需要训练</td><td>是（<code>NEED_TRAIN</code> 为 <code>true</code>）</td></tr>
+<tr><td>支持度量</td><td><code>l2</code>、<code>ip</code>、<code>cosine</code></td></tr>
+<tr><td>支持索引</td><td><code>hgraph</code>、<code>ivf</code>、<code>lazy_hgraph</code>、<code>pyramid</code>、<code>brute_force</code>（<code>sq8_uniform</code> 亦支持 <code>simq</code> 与 <code>warp</code>）</td></tr>
+<tr><td>推荐重排搭配</td><td><code>use_reorder: true</code> 配合 <code>precise_quantization_type: "fp16"</code> 或 <code>"fp32"</code>（<code>sq4_uniform</code> 高召回必选；<code>sq8_uniform</code> 可选）</td></tr>
 </tbody>
 </table>
 </div>
-<h2 id="参数"><a class="header" href="#参数">参数</a></h2>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Key</th><th>类型</th><th>默认</th><th>适用</th><th>含义</th></tr>
-</thead>
-<tbody>
-<tr><td><code>sq4_uniform_trunc_rate</code></td><td>float</td><td><code>0.05</code></td><td>仅 <code>sq4_uniform</code></td><td>对离群值的有限对称截断比例，取值范围为闭区间 <code>[0.0, 0.5]</code>。值越大，越多极端坐标被截断，从而减少主体数据的范围浪费，代价是尾部被裁掉。</td></tr>
-</tbody>
-</table>
-</div>
-<p><code>sq8_uniform</code> 没有量化器专属的 JSON 参数。</p>
-<p>在 HGraph 上，<code>sq4_uniform_trunc_rate</code> 作为顶层 key 暴露，并被映射到
-嵌套的量化参数中（<code>src/algorithm/hgraph.cpp:409-416</code>）。</p>
+<h2 id="适用场景与选型边界"><a class="header" href="#适用场景与选型边界">适用场景与选型边界</a></h2>
+<ul>
+<li><strong>选用 <code>sq8_uniform</code>（Tier 1）</strong>：面向 <code>cosine</code> 归一化向量、预归一化的 <code>l2</code> / <code>ip</code> 嵌入，或作为<a href="quantization_transform.html">量化变换</a>旋转链（如 <code>"rom, sq8_uniform"</code>、<code>"pca, rom, sq8_uniform"</code>）的末端量化器。</li>
+<li><strong>选用 <code>sq4_uniform</code>（Tier 2）</strong>：内存预算要求约 8 倍粗排压缩（每维 <code>0.5</code> 字节），希望通过 <code>sq4_uniform_trunc_rate</code> 截断尾部离群值并配合 <code>use_reorder: true</code> 恢复高召回时。</li>
+<li><strong>改选逐维 <a href="sq.html">SQ8</a></strong>（<code>"sq8"</code>）：当原始特征各维度量纲差异悬殊，且未配置前置正交旋转变换时。</li>
+</ul>
+<h2 id="标准-json-配置示例"><a class="header" href="#标准-json-配置示例">标准 JSON 配置示例</a></h2>
+<p>在 <a href="../indexes/hgraph.html">HGraph</a> 上配置 Tier 1 <code>sq8_uniform</code> 配合 <code>fp16</code> 重排：</p>
+<pre><code class="language-json">{
+    "dtype": "float32",
+    "metric_type": "cosine",
+    "dim": 768,
+    "index_param": {
+        "base_quantization_type": "sq8_uniform",
+        "use_reorder": true,
+        "precise_quantization_type": "fp16",
+        "max_degree": 32,
+        "ef_construction": 300
+    }
+}
+</code></pre>
+<p>在 HGraph 上切换到 Tier 2 <code>sq4_uniform</code> 时，可按需调整 <code>"sq4_uniform_trunc_rate"</code>：</p>
 <pre><code class="language-json">{
     "dtype": "float32",
     "metric_type": "l2",
@@ -383,33 +577,87 @@ scale 与 offset</strong>。这在热路径上带来三点收益：</p>
     "index_param": {
         "base_quantization_type": "sq4_uniform",
         "sq4_uniform_trunc_rate": 0.05,
-        "max_degree": 32,
-        "ef_construction": 300,
         "use_reorder": true,
-        "precise_quantization_type": "fp32"
+        "precise_quantization_type": "fp32",
+        "max_degree": 32,
+        "ef_construction": 300
     }
 }
 </code></pre>
-<p>若需 8 位变种，把 <code>"base_quantization_type"</code> 设为 <code>"sq8_uniform"</code> 并去掉
-<code>trunc_rate</code> key 即可。</p>
-<h2 id="训练"><a class="header" href="#训练">训练</a></h2>
-<p>设置了 <code>NEED_TRAIN</code>。训练在所有维度上估计单一的 <code>[min, max]</code>
-（<code>sq4_uniform</code> 时可附加截断）。<code>Build</code> 会内部完成训练。</p>
-<h2 id="度量兼容性"><a class="header" href="#度量兼容性">度量兼容性</a></h2>
-<p><code>l2</code>、<code>ip</code>、<code>cosine</code>——全部支持。<code>cosine</code> 会先归一化再量化，这也使得 uniform
-缩放在该度量下接近最优。</p>
-<h2 id="uniform-与非-uniform-之间如何选"><a class="header" href="#uniform-与非-uniform-之间如何选">uniform 与非 uniform 之间如何选</a></h2>
+<h3 id="c17-示例"><a class="header" href="#c17-示例">C++17 示例</a></h3>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+int main() {
+    constexpr int64_t dim = 128;
+    constexpr int64_t num_vectors = 512;
+    std::vector&lt;int64_t&gt; ids(num_vectors);
+    std::vector&lt;float&gt; vectors(num_vectors * dim);
+    for (int64_t i = 0; i &lt; num_vectors; ++i) {
+        ids[i] = i;
+        for (int64_t d = 0; d &lt; dim; ++d) {
+            vectors[i * dim + d] = static_cast&lt;float&gt;((i * 7 + d) % 29) * 0.03F;
+        }
+    }
+
+    const std::string params = R"({
+        "dtype": "float32",
+        "metric_type": "cosine",
+        "dim": 128,
+        "index_param": {
+            "base_quantization_type": "sq8_uniform",
+            "use_reorder": true,
+            "precise_quantization_type": "fp16",
+            "max_degree": 32,
+            "ef_construction": 200
+        }
+    })";
+    auto index = vsag::Factory::CreateIndex("hgraph", params).value();
+
+    auto base = vsag::Dataset::Make();
+    base-&gt;NumElements(num_vectors)-&gt;Dim(dim)-&gt;Ids(ids.data())
+        -&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    index-&gt;Build(base);
+
+    auto query = vsag::Dataset::Make();
+    query-&gt;NumElements(1)-&gt;Dim(dim)-&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    auto res = index-&gt;KnnSearch(query, 5, R"({"hgraph": {"ef_search": 64}})").value();
+    std::cout &lt;&lt; "top-1 id=" &lt;&lt; res-&gt;GetIds()[0] &lt;&lt; "\n";
+    return 0;
+}
+</code></pre>
+<p>结合变换链 <code>"pca, rom, sq8_uniform"</code> 的完整可运行示例参见 <code>examples/cpp/501_quantization_transform.cpp</code>。</p>
+<h2 id="参数说明"><a class="header" href="#参数说明">参数说明</a></h2>
+<p><code>sq8_uniform</code> 没有量化器专属 JSON 参数；<code>sq4_uniform</code> 支持一项截断调优键：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>参数</th><th>类型</th><th>默认值</th><th>适用范围</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>sq4_uniform_trunc_rate</code></td><td>float</td><td><code>0.05</code></td><td><code>sq4_uniform</code>（<code>hgraph</code>、<code>lazy_hgraph</code>）</td><td>闭区间 <code>[0.0, 0.5]</code> 内的有限对称尾部截断比例；增大该值可裁掉极端离群坐标，为主体分布保留更精细的 4 比特步长。</td></tr>
+</tbody>
+</table>
+</div>
+<p>在 <code>ivf</code>、<code>pyramid</code> 与 <code>brute_force</code> 上，<code>sq4_uniform</code> 固定使用内置默认截断比例 <code>0.05</code>。</p>
+<h2 id="工作原理"><a class="header" href="#工作原理">工作原理</a></h2>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/quantization/sq-uniform-vs-perdim.svg" alt="Uniform（全局范围）与逐维标量量化对比"><span class="img-wrapper"><img src="../figures/quantization/sq-uniform-vs-perdim.svg" alt="Uniform（全局范围）与逐维标量量化对比"></span></label></p>
+<p>训练阶段，量化器在全部训练样本的所有坐标上统计单一全局 <code>[min, max]</code> 区间（<code>sq4_uniform</code> 会先按 <code>sq4_uniform_trunc_rate</code> 对称截断首尾分位点）。查询时，查询向量只需按同一全局网格量化一次（中点向上取整），无需保留浮点查询参与内层循环。SIMD 内核（<code>AVX-512</code>、<code>AVX2</code>、<code>ARM NEON</code>）直接在 <code>uint8</code>（<code>sq8_uniform</code>）或打包半字节（<code>sq4_uniform</code>）整数通道上完成点积累加，彻底省去逐元素浮点反量化。循环结束后，仅需用共享缩放系数、偏移量及预存的每向量码字和做一次标量补偿，即可还原出近似 <code>l2</code> 或 <code>ip</code> 浮点距离。</p>
+<h2 id="约束与常见问题"><a class="header" href="#约束与常见问题">约束与常见问题</a></h2>
 <ul>
-<li>数据已归一化（<code>cosine</code> 或预归一化 <code>l2</code>）→ 选 <strong>uniform</strong>。</li>
-<li>数据各维度取值范围差异极大（如混合特征块）→ 先尝试非 uniform 的
-<a href="sq.html"><code>sq*</code></a>，或在旋转变换后再用 uniform（<code>"rom, sq*_uniform"</code>）。</li>
-<li>吞吐比最后一点点召回更重要 → <strong>uniform</strong>。</li>
+<li><strong>训练生命周期</strong>：<code>NEED_TRAIN</code> 为 <code>true</code>。<code>Build</code> 会自动完成训练；对空索引增量 <code>Add</code> 前须先调用 <code>Train</code>（见<a href="../scenarios/index_lifecycle.html#构建与训练">一次性构建与先训练后写入</a>）。</li>
+<li><strong>跨维量纲不均</strong>：若某一个维度的数值跨度比其余维度大上百倍，会迫使所有维度共用粗糙的全局步长。此类数据请使用 <code>"cosine"</code> 归一化、前置<a href="quantization_transform.html">量化变换</a>（<code>tq_chain: "rom, sq8_uniform"</code>），或改用逐维 <a href="sq.html"><code>sq8</code></a>。</li>
+<li><strong>4 比特单阶段召回上限</strong>：单独使用 <code>sq4_uniform</code> 在高维嵌入上存在明显量化损失，生产环境建议开启 <code>use_reorder: true</code> 并搭配 <code>"fp16"</code> 或 <code>"fp32"</code> 精排。</li>
 </ul>
 <h2 id="相关页面"><a class="header" href="#相关页面">相关页面</a></h2>
 <ul>
-<li><a href="sq.html">标量量化（SQ4 / SQ8）</a></li>
-<li><a href="../advanced/quantization_transform.html">量化变换</a></li>
 <li><a href="./">量化总览</a></li>
+<li><a href="sq.html">标量量化（SQ8）</a></li>
+<li><a href="quantization_transform.html">量化变换（TQ）</a></li>
 </ul>
 
                     </main>
@@ -420,7 +668,7 @@ scale 与 offset</strong>。这在热路径上带来三点收益：</p>
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../quantization/pq.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../quantization/rabitq.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -434,7 +682,7 @@ scale 与 offset</strong>。这在热路径上带来三点收益：</p>
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../quantization/pq.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../quantization/rabitq.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

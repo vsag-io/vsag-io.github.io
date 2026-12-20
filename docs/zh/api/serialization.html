@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-74594e1f.js";
+            window.path_to_searchindex_js = "../searchindex-3c07eac1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba16e64.js"></script>
+        <script src="../toc-1a5699f5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,28 +524,52 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="序列化类型"><a class="header" href="#序列化类型">序列化类型</a></h1>
-<p>VSAG 可以用两种形态持久化索引：内存中的 <a href="#binaryset"><code>BinarySet</code></a>（一组带名字的字节块），或在磁盘 /
-流式场景下由惰性 <a href="#reader"><code>Reader</code></a> 对象组成的 <a href="#readerset"><code>ReaderSet</code></a>。这些类型正是传给
-<a href="index_class.html#序列化"><code>Index::Serialize</code> / <code>Index::Deserialize</code></a> 的负载。</p>
-<p>端到端流程与基于流的序列化见 <a href="../advanced/serialization.html">序列化格式</a> 与
-<code>examples/cpp/401_persistent_kv.cpp</code> / <code>402_persistent_streaming.cpp</code>。</p>
-<h2 id="binary"><a class="header" href="#binary"><code>Binary</code></a></h2>
-<p>声明于 <code>vsag/binaryset.h</code>。一块带长度的、有名字的字节缓冲区。</p>
-<pre><code class="language-cpp">struct Binary {
-    std::shared_ptr&lt;int8_t[]&gt; data;  // 字节数据
-    uint64_t size;                   // 字节数
+                        <!-- vsag-doc
+tier: 1
+category: api
+status: recommended
+languages: cpp
+-->
+<h1 id="序列化类型"><a class="header" href="#序列化类型">序列化类型</a></h1>
+<p>VSAG 提供单文件流式快照（<a href="#loadparameters"><code>LoadParameters</code></a> 配合 <a href="index_class.html#序列化"><code>Index::SerializeStreaming</code> / <code>Index::Load</code></a>）、内存分段映射（<a href="#binaryset"><code>BinarySet</code></a>）、按需读取映射（<a href="#readerset"><code>ReaderSet</code></a> / <a href="#reader"><code>Reader</code></a>）、外部托管读写存储（<a href="#userdefinedioset"><code>UserDefinedIOSet</code></a>），以及分块并行持久化（<a href="#serializewriter-与-deserializereader"><code>SerializeWriter</code> 与 <code>DeserializeReader</code></a>）。</p>
+<p>完整的格式选型与持久化工作流请参见<a href="../scenarios/persistence.html">持久化与加载</a>及可运行示例 <code>examples/cpp/401_persistent_kv.cpp</code>、<code>examples/cpp/402_persistent_streaming.cpp</code> 与 <code>examples/cpp/403_persistent_streaming_load.cpp</code>。</p>
+<h2 id="loadparameters"><a class="header" href="#loadparameters"><code>LoadParameters</code></a></h2>
+<p>声明于 <code>include/vsag/load_parameters.h</code>。用于在调用 <a href="index_class.html#序列化"><code>Index::Load</code></a> 加载流式快照时覆盖组件的内存/磁盘放置策略（如 <code>*_io_type</code>、文件路径、读缓存开关及自定义 <code>ReaderPtr</code> 句柄）。</p>
+<pre><code class="language-cpp">class LoadParameters {
+public:
+    LoadParameters();
+    LoadParameters(const char* json_string);
+    LoadParameters(const std::string&amp; json_string);
+
+    LoadParameters&amp; Set(const std::string&amp; key, const std::string&amp; value);
+    LoadParameters&amp; Set(const std::string&amp; key, const char* value);
+    LoadParameters&amp; Set(const std::string&amp; key, bool value);
+    LoadParameters&amp; Set(const std::string&amp; key, int64_t value);
+    LoadParameters&amp; Set(const std::string&amp; key, uint64_t value);
+    LoadParameters&amp; Set(const std::string&amp; key, double value);
+    LoadParameters&amp; Set(const std::string&amp; key, const LoadParameters&amp; value);
+
+    LoadParameters&amp; SetReader(const std::string&amp; key, ReaderPtr reader);
+    bool HasReader(const std::string&amp; key) const;
+    ReaderPtr GetReader(const std::string&amp; key) const;
+    std::string Dump() const;
 };
 </code></pre>
-<p><code>shared_ptr</code> 拥有该缓冲区，因此 <code>Binary</code> 可以自由拷贝与存储，无需担心生命周期。</p>
+<p>见<a href="../scenarios/persistence.html#流式序列化">流式序列化与 <code>Index::Load</code></a>与 <code>examples/cpp/404_persistent_streaming_load_hybrid.cpp</code>。</p>
+<h2 id="binary"><a class="header" href="#binary"><code>Binary</code></a></h2>
+<p>声明于 <code>include/vsag/binaryset.h</code>。表示一段带长度信息的二进制字节缓冲区：</p>
+<pre><code class="language-cpp">struct Binary {
+    std::shared_ptr&lt;int8_t[]&gt; data;  // 共享所有权的字节数组
+    uint64_t size;                   // 缓冲区字节数
+};
+</code></pre>
 <h2 id="binaryset"><a class="header" href="#binaryset"><code>BinarySet</code></a></h2>
-<p>声明于 <code>vsag/binaryset.h</code>。一个以字符串为键的 <code>Binary</code> 块映射 —— 标准的内存序列化容器。索引会把自身
-序列化为若干带名字的部分（图、向量、量化器等），全部汇集在一个 <code>BinarySet</code> 中。</p>
+<p>声明于 <code>include/vsag/binaryset.h</code>。以组件名为键的 <code>Binary</code> 映射表，由 <code>Index::Serialize()</code> 生成并传给 <code>Index::Deserialize(const BinarySet&amp;)</code> 恢复。</p>
 <pre><code class="language-cpp">class BinarySet {
 public:
-    void Set(const std::string&amp; name, Binary binary);   // 存入一个块
-    Binary Get(const std::string&amp; name) const;          // 不存在时返回 {nullptr, 0}
-    std::vector&lt;std::string&gt; GetKeys() const;            // 所有已存名字
+    void Set(const std::string&amp; name, Binary binary);
+    Binary Get(const std::string&amp; name) const;  // 不存在时返回 {nullptr, 0}
+    std::vector&lt;std::string&gt; GetKeys() const;
     bool Contains(const std::string&amp; key) const;
 };
 </code></pre>
@@ -335,36 +579,39 @@ public:
 <tr><th>方法</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>Set(name, binary)</code></td><td>以 <code>name</code> 存入 <code>binary</code>，覆盖任何已有条目。</td></tr>
-<tr><td><code>Get(name)</code></td><td>返回该块；名字不存在时返回空的 <code>Binary{nullptr, 0}</code>。</td></tr>
-<tr><td><code>GetKeys()</code></td><td>返回每一个已存名字。</td></tr>
-<tr><td><code>Contains(key)</code></td><td><code>key</code> 下是否存有块。</td></tr>
+<tr><td><code>Set(name, binary)</code></td><td>将 <code>binary</code> 存入键 <code>name</code> 下，覆盖同名旧条目。</td></tr>
+<tr><td><code>Get(name)</code></td><td>返回 <code>name</code> 对应的 <code>Binary</code>；不存在时返回 <code>{nullptr, 0}</code>。</td></tr>
+<tr><td><code>GetKeys()</code></td><td>返回所有已存组件名列表。</td></tr>
+<tr><td><code>Contains(key)</code></td><td>判断集合中是否存在键 <code>key</code>。</td></tr>
 </tbody>
 </table>
 </div>
-<pre><code class="language-cpp">// 序列化为 BinarySet，然后按你喜欢的方式持久化每个部分。
-auto serialized = index-&gt;Serialize();
-if (serialized.has_value()) {
-    vsag::BinarySet bs = serialized.value();
-    for (const auto&amp; key : bs.GetKeys()) {
-        vsag::Binary part = bs.Get(key);
-        // 以 `key` 为键，把 part.data[0 .. part.size) 写入你的存储
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+void
+export_segments(const vsag::IndexPtr&amp; index) {
+    auto serialized = index-&gt;Serialize();
+    if (serialized.has_value()) {
+        const vsag::BinarySet&amp; bs = serialized.value();
+        for (const auto&amp; key : bs.GetKeys()) {
+            vsag::Binary part = bs.Get(key);
+            (void)part;  // 以 `key` 为键将 part.data[0 .. part.size) 写入外部存储
+        }
     }
 }
 </code></pre>
-<p>要恢复，从你的存储重建 <code>BinarySet</code>，并在一个全新（空）索引上调用
-<a href="index_class.html#序列化"><code>Deserialize(const BinarySet&amp;)</code></a>。</p>
+<p>恢复时，从外部存储重新组装 <code>BinarySet</code>，并在空索引实例上调用 <a href="index_class.html#序列化"><code>Index::Deserialize(const BinarySet&amp;)</code></a>。</p>
 <h2 id="reader"><a class="header" href="#reader"><code>Reader</code></a></h2>
-<p>声明于 <code>vsag/readerset.h</code>。一个抽象的字节来源，索引按需从中读取 —— 这是在不把全部内容载入内存的前提下
-反序列化大型磁盘常驻索引的基础。可从
-<a href="factory_engine.html#createlocalfilereader"><code>Factory::CreateLocalFileReader</code></a> 获取本地文件 reader，或为
-自定义后端（对象存储、mmap 等）实现 <code>Reader</code>。通过 <code>ReaderPtr</code>（<code>std::shared_ptr&lt;Reader&gt;</code>）持有它。</p>
+<p>声明于 <code>include/vsag/readerset.h</code>，通过 <code>ReaderPtr</code>（<code>std::shared_ptr&lt;Reader&gt;</code>）持有。抽象随机访问字节源，支持在不预先把整份索引读入内存的情况下按需读取磁盘或远端存储分段。可通过 <a href="factory_engine.html#createlocalfilereader"><code>Factory::CreateLocalFileReader</code></a> / <code>Factory::CreateReadFuncReader</code> 创建，也可直接继承实现自定义存储后端。</p>
 <pre><code class="language-cpp">class Reader {
 public:
-    virtual void Read(uint64_t offset, uint64_t len, void* dest) = 0;                  // 同步
-    virtual void AsyncRead(uint64_t offset, uint64_t len, void* dest, CallBack cb) = 0; // 异步
-    virtual bool MultiRead(uint8_t* dests, const uint64_t* lens,
-                           const uint64_t* offsets, uint64_t count);                    // 批量
+    virtual ~Reader() = default;
+    virtual void Read(uint64_t offset, uint64_t len, void* dest) = 0;
+    virtual void AsyncRead(uint64_t offset, uint64_t len, void* dest, CallBack callback) = 0;
+    virtual bool MultiRead(uint8_t* dests,
+                           const uint64_t* lens,
+                           const uint64_t* offsets,
+                           uint64_t count);
     virtual uint64_t Size() const = 0;
 };
 </code></pre>
@@ -374,71 +621,144 @@ public:
 <tr><th>方法</th><th>说明</th></tr>
 </thead>
 <tbody>
-<tr><td><code>Read(offset, len, dest)</code></td><td>同步地从 <code>offset</code> 拷贝 <code>len</code> 字节到 <code>dest</code>。线程安全。</td></tr>
-<tr><td><code>AsyncRead(offset, len, dest, callback)</code></td><td>异步读；完成时以 <a href="#ioerrorcode"><code>IOErrorCode</code></a> 和 message 调用 <code>callback</code>。</td></tr>
-<tr><td><code>MultiRead(dests, lens, offsets, count)</code></td><td>在一次调用中执行 <code>count</code> 次同步读；任一失败返回 <code>false</code>。</td></tr>
-<tr><td><code>Size()</code></td><td>底层来源的总字节数。</td></tr>
+<tr><td><code>Read(offset, len, dest)</code></td><td>线程安全地从 <code>offset</code> 同步读取 <code>len</code> 字节至 <code>dest</code>。</td></tr>
+<tr><td><code>AsyncRead(offset, len, dest, callback)</code></td><td>发起异步读取，完成后以 <a href="#ioerrorcode"><code>IOErrorCode</code></a> 与消息调用 <code>callback</code>。</td></tr>
+<tr><td><code>MultiRead(dests, lens, offsets, count)</code></td><td>一次调用批量完成 <code>count</code> 段同步读取并紧凑拼接到 <code>dests</code>；任一失败返回 <code>false</code>。</td></tr>
+<tr><td><code>Size()</code></td><td>返回底层字节源的逻辑总字节数。</td></tr>
 </tbody>
 </table>
 </div>
 <h3 id="ioerrorcode"><a class="header" href="#ioerrorcode"><code>IOErrorCode</code></a></h3>
 <pre><code class="language-cpp">enum class IOErrorCode {
-    IO_SUCCESS = 0,  // 操作成功
-    IO_ERROR = 1,    // 一般 I/O 错误
-    IO_TIMEOUT = 2,  // 操作超时
+    IO_SUCCESS = 0,  // I/O 操作成功
+    IO_ERROR = 1,    // 常规 I/O 错误
+    IO_TIMEOUT = 2,  // I/O 操作超时
 };
 </code></pre>
 <h3 id="callback"><a class="header" href="#callback"><code>CallBack</code></a></h3>
 <pre><code class="language-cpp">using CallBack = std::function&lt;void(IOErrorCode code, const std::string&amp; message)&gt;;
 </code></pre>
-<p><code>AsyncRead</code> 的完成回调。</p>
+<p>传给 <code>Reader::AsyncRead</code> 的异步完成回调类型。</p>
 <h2 id="readerset"><a class="header" href="#readerset"><code>ReaderSet</code></a></h2>
-<p>声明于 <code>vsag/readerset.h</code>。一个以字符串为键的 <code>Reader</code> 对象映射 —— <code>BinarySet</code> 的流式对应物。序列化
-索引的每个带名字的部分都映射到一个按需拉取该部分的 <code>Reader</code>。把一个填充完整的 <code>ReaderSet</code> 传给
-<a href="index_class.html#序列化"><code>Deserialize(const ReaderSet&amp;)</code></a>。</p>
+<p>声明于 <code>include/vsag/readerset.h</code>。以组件名为键的 <code>ReaderPtr</code> 映射表，供 <a href="index_class.html#序列化"><code>Index::Deserialize(const ReaderSet&amp;)</code></a> 使用，方法语义与 <a href="#binaryset"><code>BinarySet</code></a> 一致，但以按需读取的 <code>ReaderPtr</code> 替代内存缓冲区。</p>
 <pre><code class="language-cpp">class ReaderSet {
 public:
     void Set(const std::string&amp; name, ReaderPtr reader);
-    ReaderPtr Get(const std::string&amp; name) const;   // 不存在时为 nullptr
+    ReaderPtr Get(const std::string&amp; name) const;  // 不存在时返回 nullptr
     std::vector&lt;std::string&gt; GetKeys() const;
     bool Contains(const std::string&amp; key) const;
 };
 </code></pre>
-<p>其方法语义与 <a href="#binaryset"><code>BinarySet</code></a> 一致，只是值为 <code>ReaderPtr</code> 而非 <code>Binary</code>。</p>
-<pre><code class="language-cpp">vsag::ReaderSet readers;
-readers.Set("graph", vsag::Factory::CreateLocalFileReader("index.graph", 0, graph_size));
-readers.Set("vectors", vsag::Factory::CreateLocalFileReader("index.vectors", 0, vec_size));
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+#include &lt;string&gt;
+#include &lt;vsag/vsag.h&gt;
 
-auto fresh = vsag::Factory::CreateIndex("hgraph", params).value();
-fresh-&gt;Deserialize(readers);
+void
+restore_from_files(const std::string&amp; params, int64_t graph_size, int64_t vec_size) {
+    vsag::ReaderSet readers;
+    readers.Set("graph", vsag::Factory::CreateLocalFileReader("index.graph", 0, graph_size));
+    readers.Set("vectors", vsag::Factory::CreateLocalFileReader("index.vectors", 0, vec_size));
+
+    auto fresh = vsag::Factory::CreateIndex("hgraph", params).value();
+    auto status = fresh-&gt;Deserialize(readers);
+    (void)status;
+}
 </code></pre>
 <h3 id="自定义-reader-的可选预取提示"><a class="header" href="#自定义-reader-的可选预取提示">自定义 Reader 的可选预取提示</a></h3>
-<p>自定义 Reader 可以额外继承 <code>ReaderPrefetcher</code>。这样既不改变现有 <code>Reader</code> ABI，又允许
-<code>reader_io</code> 转发搜索期的尽力而为预取提示：</p>
-<pre><code class="language-cpp">class RemoteReader : public vsag::Reader, public vsag::ReaderPrefetcher {
-public:
-    void Read(uint64_t offset, uint64_t len, void* dest) override;
-    void AsyncRead(uint64_t offset, uint64_t len, void* dest, vsag::CallBack callback) override;
-    uint64_t Size() const override;
+<p>自定义 <code>Reader</code> 可同时继承 <code>ReaderPrefetcher</code>（<code>include/vsag/readerset.h</code>），在不改动 <code>Reader</code> 虚表 ABI 的前提下接收 <code>"reader_io"</code> 转发的搜索期尽力而为预取提示：</p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+#include &lt;memory&gt;
+#include &lt;vsag/vsag.h&gt;
 
-    void Prefetch(uint64_t offset, uint64_t len) override {
-        // 可选择发起非阻塞的范围预取；不要让失败异常逃逸。
-        remote_cache.TryPrefetch(offset, len);
+class CustomPrefetchReader : public vsag::Reader, public vsag::ReaderPrefetcher {
+public:
+    void
+    Read(uint64_t /*offset*/, uint64_t /*len*/, void* /*dest*/) override {
+    }
+    void
+    AsyncRead(uint64_t /*offset*/,
+              uint64_t /*len*/,
+              void* /*dest*/,
+              vsag::CallBack callback) override {
+        callback(vsag::IOErrorCode::IO_SUCCESS, "");
+    }
+    uint64_t
+    Size() const override {
+        return 0;
+    }
+    void
+    Prefetch(uint64_t /*offset*/, uint64_t /*len*/) override {
+        // 发起非阻塞范围预取；内部吞掉预取失败，不影响后续正常读取。
     }
 };
 
-vsag::LoadParameters load_parameters;
-load_parameters.Set("precise_io_type", "reader_io")
-    .Set("precise_enable_prefetch_hint", true)
-    .SetReader("precise_reader", std::make_shared&lt;RemoteReader&gt;());
+inline vsag::LoadParameters
+make_prefetch_load_params() {
+    vsag::LoadParameters load_parameters;
+    load_parameters.Set("precise_io_type", "reader_io")
+        .Set("precise_enable_prefetch_hint", true)
+        .SetReader("precise_reader", std::make_shared&lt;CustomPrefetchReader&gt;());
+    return load_parameters;
+}
 </code></pre>
-<p>只实现 <code>Reader</code> 的现有实现仍保持兼容；即使开启提示，也会安全地 no-op。完整可运行示例见
-<code>examples/cpp/408_feature_reader_prefetch.cpp</code>。</p>
+<p>仅继承 <code>Reader</code> 的实现仍保持完全兼容（开启预取提示时自动降级为空操作）。见 <code>examples/cpp/408_feature_reader_prefetch.cpp</code>。</p>
+<p><a id="userdefinedioset"></a></p>
+<h2 id="writer-与-userdefinedioset"><a class="header" href="#writer-与-userdefinedioset"><code>Writer</code> 与 <code>UserDefinedIOSet</code></a></h2>
+<p>声明于 <code>include/vsag/readerset.h</code>。为配置了 <code>"user_defined_io"</code> 的索引提供外部托管的同步随机读写存储：</p>
+<pre><code class="language-cpp">using WriterPtr = std::shared_ptr&lt;Writer&gt;;
+
+class Writer {
+public:
+    virtual ~Writer() = default;
+    virtual void Write(uint64_t offset, uint64_t len, const void* source) = 0;
+    virtual void Resize(uint64_t size) = 0;
+};
+
+struct UserDefinedIOPair {
+    ReaderPtr reader;
+    WriterPtr writer;
+};
+
+class UserDefinedIOSet {
+public:
+    void Set(const std::string&amp; name, ReaderPtr reader, WriterPtr writer);
+    std::optional&lt;UserDefinedIOPair&gt; Get(const std::string&amp; name) const;
+    bool Contains(const std::string&amp; name) const;
+};
+</code></pre>
+<p>可通过 <a href="factory_engine.html#createreadfuncreader-与-createuserdefinedio"><code>Factory::CreateUserDefinedIO</code></a> 将读写回调封装为同步配对句柄（或自行继承 <code>Reader</code> 与 <code>Writer</code>），按流名称注册进 <code>UserDefinedIOSet</code> 后传给 <code>Factory::CreateIndex</code> 或 <code>Engine::CreateIndex</code>。见 <code>examples/cpp/200_user_defined_io.cpp</code>。</p>
+<h2 id="serializewriter-与-deserializereader"><a class="header" href="#serializewriter-与-deserializereader"><code>SerializeWriter</code> 与 <code>DeserializeReader</code></a></h2>
+<p>声明于 <code>include/vsag/serialize_writer.h</code> 与 <code>include/vsag/deserialize_reader.h</code>。用于 Tier 2 分块序列化（<code>Index::Serialize(SerializeWriter&amp;, chunk_size)</code>）与多线程并行反序列化（<code>Index::ParallelDeserialize(DeserializeReader&amp;)</code>）：</p>
+<pre><code class="language-cpp">constexpr uint64_t DEFAULT_SERIALIZE_CHUNK_SIZE = 128ULL * 1024 * 1024;
+
+class SerializeWriter {
+public:
+    virtual ~SerializeWriter() = default;
+    virtual void Write(const char* data, uint64_t size) = 0;
+    virtual std::string GetCompressorName() const;  // 默认返回 "none"
+    virtual void BeginCompressedFrame();
+    virtual uint64_t EndCompressedFrame();          // 返回该帧压缩后的实际字节数
+};
+
+class DeserializeReader {
+public:
+    virtual ~DeserializeReader() = default;
+    virtual uint64_t Size() const = 0;
+    virtual void Read(uint64_t offset, uint64_t len, void* dest) = 0;
+    virtual void ReadDecompressed(uint64_t offset,
+                                  uint64_t compressed_size,
+                                  const std::function&lt;void(std::istream&amp;)&gt;&amp; consume);
+};
+</code></pre>
+<ul>
+<li>不压缩的输出只需实现 <code>Write</code> 并保持 <code>GetCompressorName() == "none"</code>；启用按帧压缩时需同时覆盖 <code>GetCompressorName()</code>、<code>BeginCompressedFrame()</code> 与 <code>EndCompressedFrame()</code>（返回值必须等于该帧落盘的真实压缩字节数）。</li>
+<li><code>DeserializeReader::Read</code> 与 <code>ReadDecompressed</code> 会被多个工作线程在互不重叠的区间上并发调用；遇到越界或损坏数据时必须抛出 <code>std::exception</code>（边界检查需防范 <code>offset + len</code> 整数溢出）。详见<a href="../scenarios/persistence.html#分块与并行反序列化">分块与并行反序列化</a>。</li>
+</ul>
 <h2 id="参见"><a class="header" href="#参见">参见</a></h2>
 <ul>
-<li><a href="index_class.html#序列化">Index</a> —— <code>Serialize</code> / <code>Deserialize</code> 方法族。</li>
-<li><a href="factory_engine.html#createlocalfilereader">Factory 与 Engine</a> —— 创建基于文件的 reader。</li>
-<li><a href="../advanced/serialization.html">序列化格式</a> —— 完整的持久化指南。</li>
+<li><a href="index_class.html#序列化">Index</a> —— <code>SerializeStreaming</code>、<code>Index::Load</code>、<code>Serialize</code>、<code>Deserialize</code> 与 <code>ParallelDeserialize</code>。</li>
+<li><a href="factory_engine.html#createlocalfilereader">Factory 与 Engine</a> —— <code>CreateLocalFileReader</code>、<code>CreateReadFuncReader</code> 与 <code>CreateUserDefinedIO</code>。</li>
+<li><a href="../scenarios/persistence.html">持久化与加载</a> —— 序列化格式选型与部署实践。</li>
 </ul>
 
                     </main>

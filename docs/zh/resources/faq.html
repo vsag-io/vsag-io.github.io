@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-74594e1f.js";
+            window.path_to_searchindex_js = "../searchindex-3c07eac1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba16e64.js"></script>
+        <script src="../toc-1a5699f5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,112 +524,75 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="faq-常见问题"><a class="header" href="#faq-常见问题">FAQ 常见问题</a></h1>
-<p>本页整理 VSAG 用户在选型、调参和接入过程中最常遇到的问题。
-更多细节可继续阅读各主题页面。</p>
+                        <!-- vsag-doc
+tier: 2
+category: guide
+status: recommended
+-->
+<h1 id="faq-常见问题"><a class="header" href="#faq-常见问题">FAQ 常见问题</a></h1>
+<p>本页汇总 VSAG 在索引选型、召回与延迟调优、索引持久化以及过滤检索方面的常见问题，并在每条回答末尾给出详细文档链接。</p>
 <h2 id="我应该选择哪个索引"><a class="header" href="#我应该选择哪个索引">我应该选择哪个索引？</a></h2>
-<p>VSAG 中常用索引面向不同场景。
-建议按数据类型、规模、召回和延迟目标来选。</p>
-<p><code>hgraph</code> 是默认推荐的稠密向量索引。
-它适合文本、图像、多模态 embedding 等在线检索场景，
-通常用于高召回、低延迟查询。
-它支持多种量化、增量插入、删除、重排和自动调优。</p>
-<p><code>ivf</code> 适合超大规模数据、高吞吐批量查询、内存较紧张的场景。
-它通过分桶减少扫描范围，通常比图索引更省内存，
-但同等召回下可能需要更多调参。</p>
-<p><code>sindi</code> 用于稀疏向量检索，例如 BM25、SPLADE、BGE-M3 sparse 输出。
-它只接受 <code>dtype: "sparse"</code>，并且当前主要使用 <code>metric_type: "ip"</code>。</p>
-<p><code>pyramid</code> 适合多租户、分区、标签路径类场景。
-它在一个索引内部组织多棵子图，便于按 tag 或路径分区检索。</p>
-<p><code>brute_force</code> 是暴力搜索，适合小数据集、功能验证、构造召回率 baseline。
-它结果精确，但大规模下延迟和吞吐通常不可接受。</p>
-<p>经验建议：</p>
-<ul>
-<li>不确定选什么，稠密向量先从 <code>hgraph</code> 开始。</li>
-<li>稀疏向量选 <code>sindi</code>。</li>
-<li>小数据集或验证算法效果选 <code>brute_force</code>。</li>
-<li>超大规模、吞吐优先、可接受分桶召回折中时，对比 <code>ivf</code>。</li>
-<li>有明显分区、租户或路径结构时考虑 <code>pyramid</code>。</li>
-</ul>
-<p>相关页面：<a href="../indexes/">索引总览</a>、<a href="best_practices.html">最佳实践</a>。</p>
+<p>先按数据类型选择，再结合数据规模与写入方式细分：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>场景</th><th>推荐索引</th><th>选型理由</th></tr>
+</thead>
+<tbody>
+<tr><td>稠密向量在线检索（默认）</td><td><a href="../indexes/hgraph.html"><code>hgraph</code></a></td><td>兼顾高召回与低延迟，支持量化加精排、增量增删与自动调优。</td></tr>
+<tr><td>大规模稠密集合或批量查询</td><td><a href="../indexes/ivf.html"><code>ivf</code></a></td><td>将向量分桶并只扫描最近邻分桶，内存开销更低、批量吞吐更高。</td></tr>
+<tr><td>稀疏向量（BM25、SPLADE、BGE-M3 sparse）</td><td><a href="../indexes/sindi_v2.html"><code>sindi_v2</code></a></td><td>面向 <code>dtype: "sparse"</code> 与 <code>metric_type: "ip"</code> 的稀疏倒排索引。</td></tr>
+<tr><td>多向量文档（ColBERT 风格 MaxSim）</td><td><a href="../indexes/simq.html"><code>simq</code></a></td><td>对每篇文档包含多条向量的集合执行多向量打分检索。</td></tr>
+</tbody>
+</table>
+</div>
+<p>Tier 2 索引覆盖更细分的场景：从小规模起步并逐步增长的集合用 <a href="../indexes/lazy_hgraph.html"><code>lazy_hgraph</code></a>，多租户或路径分区检索用 <a href="../indexes/pyramid.html"><code>pyramid</code></a>，小数据集与精确召回基线用 <a href="../indexes/brute_force.html"><code>brute_force</code></a>。</p>
+<p>VSAG 1.1.0 已移除 <code>hnsw</code>、<code>fresh_hnsw</code> 与 <code>diskann</code> 索引类型，创建这些名称会直接返回不支持该索引的错误。内存图检索请迁移到 <code>hgraph</code>；原先使用 DiskANN 的场景请参考<a href="../scenarios/disk_search.html">磁盘与低内存检索</a>。</p>
+<p>相关页面：<a href="../indexes/">索引总览</a>、<a href="../tuning/selection_guide.html">索引与量化选型指南</a>。</p>
+<h2 id="索引应该如何持久化与加载"><a class="header" href="#索引应该如何持久化与加载">索引应该如何持久化与加载？</a></h2>
+<p>VSAG 提供两种互不兼容的二进制持久化格式：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>格式</th><th>写出与加载接口</th><th>适用场景</th></tr>
+</thead>
+<tbody>
+<tr><td>流式格式（C++ 推荐）</td><td><code>SerializeStreaming</code> → <code>Index::Load</code>（或 <code>DeserializeStreaming</code>）</td><td>C++ 单文件服务部署。<code>Index::Load</code> 根据文件头部元数据自动创建索引，并支持用 <code>LoadParameters</code> 指定内存或磁盘落盘方式。</td></tr>
+<tr><td>分段与流格式</td><td><code>Serialize</code> → <code>Deserialize</code>（配合 <code>BinarySet</code>、<code>ReaderSet</code> 或输入流）；<code>pyvsag</code> <code>save</code> / <code>load</code></td><td>键值或对象存储、Python 环境，以及需要该格式的索引：<code>simq</code>、<code>lazy_hgraph</code> 与开启 MCI 的 HGraph。</td></tr>
+</tbody>
+</table>
+</div>
+<p>原有的 <code>Serialize</code> / <code>BinarySet</code> 接口仍然继续支持。读取索引文件时必须使用与写出时同一套接口族。</p>
+<p>相关页面：<a href="../scenarios/persistence.html">持久化与加载</a>、<a href="../api/serialization.html">序列化类型</a>。</p>
 <h2 id="为什么同一套参数在不同数据集上的性能差很多"><a class="header" href="#为什么同一套参数在不同数据集上的性能差很多">为什么同一套参数在不同数据集上的性能差很多？</a></h2>
-<p>这是向量检索里很常见的问题。
-即使数据量、维度、索引参数完全相同，
-不同数据集的搜索难度也可能差很多。</p>
-<p>原因是数据分布不同：</p>
-<ul>
-<li>有些数据集近邻结构清晰，查询很容易沿图走到正确区域。</li>
-<li>有些数据集近邻边界模糊，需要扩展更多候选才能达到同样召回。</li>
-<li>embedding 的归一化方式、聚类程度、维度分布和噪声水平，
-都会影响搜索难度。</li>
-</ul>
-<p>对 HGraph 这类图索引，<code>ef_search</code> 是影响召回和延迟的核心搜索参数。
-它控制搜索时保留和扩展的候选规模：</p>
-<ul>
-<li><code>ef_search</code> 越大，召回率通常越高。</li>
-<li><code>ef_search</code> 越大，单次查询延迟通常也越高。</li>
-<li>在其他条件接近时，<code>ef_search</code> 和查询延迟通常近似线性相关。</li>
-</ul>
-<p>因此，比较不同数据集性能时，
-不建议只看“同一个 <code>ef_search</code> 下的 QPS”。
-更合理的方式是：</p>
+<p>检索难度由数据分布决定，而不只取决于向量条数和维度。近邻结构清晰的数据集能很快收敛到目标区域；近邻边界模糊、各维数值跨度悬殊或噪声较大的数据集，则需要扩展更多候选才能达到相同召回率。</p>
+<p>在 HGraph 中，<code>ef_search</code> 控制搜索保留与扩展的候选数量。增大 <code>ef_search</code> 会同时提高召回率和单次查询延迟，且延迟通常与 <code>ef_search</code> 近似线性相关。如果数据集 A 在 <code>ef_search = 80</code> 时达到 95% 召回率，而数据集 B 需要 <code>ef_search = 300</code>，说明 B 本身更难检索，而不是索引发生了退化。</p>
+<p>跨数据集对比性能时，应固定目标召回率，而不是固定 <code>ef_search</code>：</p>
 <ol>
-<li>先在每个数据集上分别调 <code>ef_search</code>。</li>
-<li>让它们达到相同目标召回率，例如 95% recall 或 98% recall。</li>
-<li>再比较 P50 / P95 / P99 延迟和 QPS。</li>
+<li>在各数据集上分别调整 <code>ef_search</code>，使召回率达到同一目标（如 95% 或 98%）。</li>
+<li>在该目标召回率下对比 QPS 与 P50 / P95 / P99 延迟。</li>
+<li>报告中同时记录数据集名称与规模、维度、索引参数、目标与实测召回率、<code>ef_search</code>、QPS 以及各分位延迟。</li>
 </ol>
-<p>如果数据集 A 达到 95% recall 只需要 <code>ef_search = 80</code>，
-而数据集 B 需要 <code>ef_search = 300</code>，
-那么 B 的延迟显著高于 A 是正常现象。
-这说明 B 的检索难度更高，不一定是索引退化。</p>
-<p>建议在性能报告中同时记录：</p>
-<ul>
-<li>数据集名称和规模。</li>
-<li>维度。</li>
-<li>索引参数。</li>
-<li>目标 recall 和实际 recall。</li>
-<li><code>ef_search</code>。</li>
-<li>QPS。</li>
-<li>P50 / P95 / P99 latency。</li>
-</ul>
-<p>相关页面：<a href="../indexes/hgraph.html">HGraph</a>、<a href="eval.html">性能评估工具</a>。</p>
-<h2 id="sq8_uniform-为什么通常比-sq8-更快什么时候该开-use_reorder"><a class="header" href="#sq8_uniform-为什么通常比-sq8-更快什么时候该开-use_reorder"><code>sq8_uniform</code> 为什么通常比 <code>sq8</code> 更快？什么时候该开 <code>use_reorder</code>？</a></h2>
-<p><code>sq8</code> 和 <code>sq8_uniform</code> 都是 8-bit 标量量化，
-但它们的缩放方式不同。</p>
-<p><code>sq8</code> 是逐维量化：</p>
-<ul>
-<li>每个维度都有自己的 <code>min_i</code> / <code>max_i</code> / <code>scale_i</code>。</li>
-<li>好处是每个维度都能适应自己的数值范围。</li>
-<li>坏处是距离计算时需要处理逐维 scale，热路径更复杂。</li>
-</ul>
-<p><code>sq8_uniform</code> 是全局 uniform 量化：</p>
-<ul>
-<li>所有维度共享同一套 <code>min</code> / <code>max</code> / <code>scale</code>。</li>
-<li>query 和 base code 更容易直接在整数域计算。</li>
-<li>SIMD、AVX-512、AMX、NEON 等向量化路径更友好。</li>
-<li>距离计算可以减少逐元素反量化和逐维 scale 操作。</li>
-</ul>
-<p>所以在数据分布适合时，<code>sq8_uniform</code> 往往比 <code>sq8</code> 更快。</p>
-<p>适合用 <code>sq8_uniform</code> 的场景：</p>
-<ul>
-<li>向量已经归一化，尤其是 <code>cosine</code> 场景。</li>
-<li>各维度数值范围比较接近。</li>
-<li>查询瓶颈主要在距离计算。</li>
-<li>吞吐和延迟比极致召回更重要。</li>
-<li>可以配合 <code>use_reorder</code> 修正粗排误差。</li>
-</ul>
-<p>不太适合的场景：</p>
-<ul>
-<li>不同维度数值范围差异很大。</li>
-<li>向量由多个异构特征块拼接而成。</li>
-<li>存在明显重尾维度或离群值。</li>
-<li>不打算开启 reorder，且对召回非常敏感。</li>
-</ul>
-<p><code>use_reorder</code> 的作用是：
-先用压缩后的 base quantizer 做粗排，
-再用更高精度的 precise quantizer 对候选结果重打分。</p>
-<p>常见配置：</p>
+<p>相关页面：<a href="../indexes/hgraph.html">HGraph</a>、<a href="../tuning/autotune_and_eval.html#性能评估工具">自动调优与性能评估</a>。</p>
+<h2 id="sq8_uniform-为什么通常比-sq8-更快什么时候该开启-use_reorder"><a class="header" href="#sq8_uniform-为什么通常比-sq8-更快什么时候该开启-use_reorder"><code>sq8_uniform</code> 为什么通常比 <code>sq8</code> 更快？什么时候该开启 <code>use_reorder</code>？</a></h2>
+<p>两者都是 8-bit 标量量化，区别在于缩放粒度：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>量化器</th><th>缩放方式</th><th>影响</th></tr>
+</thead>
+<tbody>
+<tr><td><code>sq8</code></td><td>每个维度各自维护 <code>min</code> / <code>max</code> / <code>scale</code></td><td>能适配各维数值范围不一致的数据，但距离核必须按维做缩放换算。</td></tr>
+<tr><td><code>sq8_uniform</code></td><td>所有维度共用一组 <code>min</code> / <code>max</code> / <code>scale</code></td><td>可直接在整数域结合 SIMD（AVX-512、AMX、NEON）算距离，热路径更快。</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>sq8_uniform</code> 适合已归一化（尤其是 <code>cosine</code>）、各维数值范围接近的向量。若不同维度数值跨度差异大、存在重尾离群值或由多段异构特征拼接而成，优先选 <code>sq8</code>。</p>
+<p><code>use_reorder</code> 先用压缩后的主量化编码做粗排，再用 <code>precise_quantization_type</code> 对靠前的候选重算距离。常见的 HGraph 构建配置如下：</p>
 <pre><code class="language-json">{
+    "dtype": "float32",
+    "metric_type": "cosine",
+    "dim": 768,
     "index_param": {
         "base_quantization_type": "sq8_uniform",
         "use_reorder": true,
@@ -417,210 +600,81 @@
     }
 }
 </code></pre>
-<p>建议开启 <code>use_reorder</code> 的情况：</p>
 <ul>
-<li>使用 <code>sq4</code>、<code>sq4_uniform</code>、<code>pq</code>、<code>pqfs</code>、<code>rabitq</code> 等有损程度较高的量化方式。</li>
-<li>使用 <code>sq8</code> 或 <code>sq8_uniform</code> 后召回不够稳定。</li>
-<li><code>topk</code> 较小，但最终排序质量要求高。</li>
-<li>内存允许多保存一份更高精度表示。</li>
-<li>线上更关注召回稳定性，而不是极限内存压缩。</li>
+<li>建议开启：使用有损程度较高的量化（<code>sq4_uniform</code>、<code>pq</code>、<code>pqfs</code>、<code>rabitq</code>），单靠 <code>sq8</code> 或 <code>sq8_uniform</code> 召回不稳定，或 <code>topk</code> 较小但要求最终排序准确。</li>
+<li>可以关闭：<code>fp32</code>、<code>fp16</code> 或单独 <code>sq8_uniform</code> 已达到目标召回率，或内存预算无法再存一份高精度编码。</li>
 </ul>
-<p>可以不开 <code>use_reorder</code> 的情况：</p>
-<ul>
-<li><code>fp32</code> 或 <code>fp16</code> 已经满足召回。</li>
-<li><code>sq8_uniform</code> 不开 reorder 时召回已经达标。</li>
-<li>内存预算非常紧。</li>
-<li>延迟极敏感，不能接受重排开销。</li>
-</ul>
-<p>简单建议：</p>
-<ul>
-<li>高吞吐优先：先试 <code>sq8_uniform</code>，不开 reorder 测召回。</li>
-<li>稳妥配置：<code>sq8_uniform</code> + <code>use_reorder: true</code>，
-并设置 <code>precise_quantization_type: "fp32"</code>。</li>
-<li>强压缩配置：<code>sq4_uniform</code> / <code>pq</code> / <code>rabitq</code> 通常建议配 reorder。</li>
-</ul>
-<p>相关页面：<a href="../quantization/sq_uniform.html">Uniform 标量量化</a>、
-<a href="../quantization/sq.html">标量量化</a>。</p>
+<p>相关页面：<a href="../quantization/sq_uniform.html">Uniform 标量量化</a>、<a href="../quantization/sq.html">标量量化</a>。</p>
 <h2 id="l2ipcosine-的距离语义是什么"><a class="header" href="#l2ipcosine-的距离语义是什么"><code>l2</code>、<code>ip</code>、<code>cosine</code> 的距离语义是什么？</a></h2>
-<p>VSAG 的搜索结果统一按“距离越小越相似”排序。
-即使底层是 inner product 或 cosine similarity，
-返回值也会转换成距离语义。</p>
-<p>具体语义：</p>
-<ul>
-<li><code>l2</code> 返回 <code>L2Sqr</code>，也就是平方 L2 距离。</li>
-<li><code>ip</code> 返回 <code>1 - inner_product</code>。</li>
-<li><code>cosine</code> 返回 <code>1 - cosine_similarity</code>。</li>
-</ul>
-<p>为什么 <code>l2</code> 返回平方距离？
-平方 L2 距离和 L2 距离的排序完全一致，
-省掉开方可以提升性能。
-因此 VSAG 内部和返回值通常使用 <code>L2Sqr</code>。</p>
-<p>这会影响 <code>RangeSearch</code> 的 radius 设置：</p>
-<ul>
-<li>如果你希望 L2 距离小于 <code>2.0</code>，传入的 radius 应该是 <code>4.0</code>。</li>
-<li>如果使用 <code>ip</code>，半径对应的是 <code>1 - inner_product</code>。</li>
-<li>如果使用 <code>cosine</code>，半径对应的是 <code>1 - cosine_similarity</code>。</li>
-</ul>
-<p>例如 cosine 相似度希望大于等于 <code>0.8</code>：</p>
-<pre><code class="language-text">distance = 1 - cosine_similarity
-radius = 1 - 0.8 = 0.2
-</code></pre>
-<p>注意：</p>
-<ul>
-<li>不同系统可能返回 similarity，也可能返回 distance。</li>
-<li>和其他库或 ground truth 对比时，要先确认距离语义是否一致。</li>
-<li>索引创建后，<code>metric_type</code> 不能在搜索时切换。</li>
-</ul>
-<p>相关页面：<a href="metric_semantics.html">度量语义</a>、<a href="../advanced/range_search.html">范围搜索</a>。</p>
-<h2 id="base_quantization_type-和-precise_quantization_type-有什么区别应该怎么设置"><a class="header" href="#base_quantization_type-和-precise_quantization_type-有什么区别应该怎么设置"><code>base_quantization_type</code> 和 <code>precise_quantization_type</code> 有什么区别？应该怎么设置？</a></h2>
-<p>这两个参数分别控制粗排存储和重排存储。</p>
-<p><code>base_quantization_type</code> 是主存储量化方式：</p>
-<ul>
-<li>用于索引内主要向量存储。</li>
-<li>用于图搜索或倒排扫描阶段的粗排距离计算。</li>
-<li>直接影响内存占用、搜索速度和粗排召回。</li>
-<li>常见值包括 <code>fp32</code>、<code>fp16</code>、<code>bf16</code>、<code>sq8</code>、<code>sq8_uniform</code>、<code>pq</code> 等。</li>
-</ul>
-<p><code>precise_quantization_type</code> 是重排用的高精度量化方式：</p>
-<ul>
-<li>只有在 <code>use_reorder: true</code> 时生效。</li>
-<li>用于对粗排候选进行二次精排。</li>
-<li>目的是修正有损量化带来的距离误差。</li>
-<li>常见值是 <code>fp32</code>，也可以根据内存预算选择 <code>fp16</code>、<code>bf16</code>、<code>sq8</code> 等。</li>
-</ul>
-<p>可以理解为：</p>
-<pre><code class="language-text">base_quantization_type    = 用什么格式快速找候选
-precise_quantization_type = 用什么格式重新计算候选距离
-</code></pre>
-<p>高召回基线：</p>
-<pre><code class="language-json">{
-    "index_param": {
-        "base_quantization_type": "fp32"
-    }
-}
-</code></pre>
-<p>内存和召回折中：</p>
-<pre><code class="language-json">{
-    "index_param": {
-        "base_quantization_type": "sq8_uniform",
-        "use_reorder": true,
-        "precise_quantization_type": "fp32"
-    }
-}
-</code></pre>
-<p>更省内存：</p>
-<pre><code class="language-json">{
-    "index_param": {
-        "base_quantization_type": "sq4_uniform",
-        "use_reorder": true,
-        "precise_quantization_type": "fp32"
-    }
-}
-</code></pre>
-<p>更激进压缩：</p>
-<pre><code class="language-json">{
-    "index_param": {
-        "base_quantization_type": "pq",
-        "use_reorder": true,
-        "precise_quantization_type": "fp32"
-    }
-}
-</code></pre>
-<p>设置建议：</p>
-<ul>
-<li>召回优先、内存充足：<code>base_quantization_type: "fp32"</code>。</li>
-<li>通用线上推荐：<code>base_quantization_type: "sq8_uniform"</code>，必要时开启 reorder。</li>
-<li>数据分布不适合 uniform：尝试 <code>sq8</code>。</li>
-<li>内存紧张：尝试 <code>sq4_uniform</code>、<code>pq</code>、<code>rabitq</code>，并开启 reorder。</li>
-<li>如果开启 <code>use_reorder</code>，<code>precise_quantization_type</code> 默认优先考虑 <code>"fp32"</code>。</li>
-</ul>
-<p>注意：<code>dtype</code> 是输入数据类型。
-<code>base_quantization_type</code> 是索引内部存储和计算方式。
-两者不是一回事。
-例如输入可以是 <code>dtype: "float32"</code>，
-但内部用 <code>base_quantization_type: "sq8_uniform"</code> 存储。</p>
-<p>相关页面：<a href="../quantization/">量化总览</a>、<a href="../indexes/hgraph.html">HGraph</a>、
-<a href="../indexes/ivf.html">IVF</a>。</p>
+<p>VSAG 返回的都是距离值，统一按数值越小越靠前排序：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th><code>metric_type</code></th><th>返回距离定义</th><th><code>RangeSearch</code> 半径示例</th></tr>
+</thead>
+<tbody>
+<tr><td><code>l2</code></td><td>平方 L2 距离（<code>L2Sqr</code>）</td><td>希望 L2 距离小于 <code>2.0</code> 时，传入半径 <code>4.0</code>。</td></tr>
+<tr><td><code>ip</code></td><td><code>1 - inner_product</code></td><td>希望内积不低于 <code>0.8</code> 时，传入半径 <code>0.2</code>。</td></tr>
+<tr><td><code>cosine</code></td><td><code>1 - cosine_similarity</code></td><td>希望余弦相似度不低于 <code>0.8</code> 时，传入半径 <code>0.2</code>。</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>L2Sqr</code> 与标准 L2 距离排序一致，且省去了开方运算。与其他检索库或真值集对比前，请先核对打分语义。<code>metric_type</code> 在索引创建时固定，查询期不可切换。</p>
+<p>相关页面：<a href="../guide/core_concepts.html#度量语义">度量语义</a>、<a href="../scenarios/query_modes.html#范围搜索">范围搜索</a>。</p>
+<h2 id="base_quantization_type-和-precise_quantization_type-有什么区别"><a class="header" href="#base_quantization_type-和-precise_quantization_type-有什么区别"><code>base_quantization_type</code> 和 <code>precise_quantization_type</code> 有什么区别？</a></h2>
+<p><code>base_quantization_type</code> 指定主存储量化格式，图遍历或分桶扫描阶段的所有粗排距离都基于它计算，直接决定内存占用、查询速度与粗排召回率。<code>precise_quantization_type</code> 指定第二份高精度编码，仅在 <code>use_reorder: true</code> 时生效，用于对粗排候选重算距离。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>目标</th><th><code>base_quantization_type</code></th><th><code>use_reorder</code></th><th><code>precise_quantization_type</code></th></tr>
+</thead>
+<tbody>
+<tr><td>召回优先、内存充裕</td><td><code>fp32</code></td><td><code>false</code></td><td>—</td></tr>
+<tr><td>通用线上默认</td><td><code>sq8_uniform</code>（各维跨度悬殊时用 <code>sq8</code>）</td><td><code>true</code></td><td><code>fp32</code></td></tr>
+<tr><td>降低内存占用</td><td><code>sq4_uniform</code> 或 <code>rabitq</code></td><td><code>true</code></td><td><code>fp32</code></td></tr>
+<tr><td>高倍率压缩</td><td><code>pq</code></td><td><code>true</code></td><td><code>fp32</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>开启重排时建议先用 <code>precise_quantization_type: "fp32"</code>；内存吃紧时再改用 <code>fp16</code>、<code>bf16</code> 或 <code>sq8</code>。注意 <code>dtype</code> 表示外部输入数据类型，与内部存储格式相互独立，例如 <code>dtype: "float32"</code> 的索引内部可以按 <code>sq8_uniform</code> 存储。</p>
+<p>相关页面：<a href="../quantization/">量化</a>、<a href="../indexes/hgraph.html">HGraph</a>、<a href="../indexes/ivf.html">IVF</a>。</p>
 <h2 id="过滤搜索应该用-bitsetlambdafilter属性过滤还是-extra_info"><a class="header" href="#过滤搜索应该用-bitsetlambdafilter属性过滤还是-extra_info">过滤搜索应该用 Bitset、lambda、<code>Filter</code>、属性过滤还是 <code>extra_info</code>？</a></h2>
-<p>VSAG 提供多种过滤方式，适合不同使用场景。</p>
-<p><code>Bitset</code> 过滤适合已有一批需要排除的 <code>id</code>，
-例如删除集合、黑名单集合、权限不可见集合。
-<code>Bitset::Test(id) == true</code> 表示这个 <code>id</code> 被过滤掉。</p>
-<p><code>lambda</code> 或 <code>std::function&lt;bool(int64_t)&gt;</code> 适合简单过滤逻辑。
-回调返回 <code>true</code> 表示该 <code>id</code> 被过滤掉。</p>
-<p><code>Filter</code> 对象适合更复杂的过滤逻辑，
-也适合需要向搜索算法提供 <code>ValidRatio()</code> 等提示信息的场景。
-<code>Filter::CheckValid(id) == true</code> 表示保留该 <code>id</code>。</p>
-<p>属性过滤适合结构化字段过滤，
-例如 <code>category = "book" AND price &lt;= 100</code>。
-它通过 <code>SearchRequest</code> 使用，适合“向量 + 结构化条件”的混合搜索。</p>
-<p><code>extra_info</code> 过滤适合每条向量附带一段固定长度字节数据的场景。
-HGraph 可以在图遍历过程中基于这段字节做过滤。
-<code>Filter::CheckValid(const char*) == true</code> 表示保留对应向量。</p>
-<p>如何选择：</p>
-<ul>
-<li>只想排除一批 <code>id</code>：用 <code>Bitset</code>。</li>
-<li>过滤逻辑简单：用 <code>lambda</code>。</li>
-<li>过滤逻辑复杂，且能估计通过率：用 <code>Filter</code> 对象。</li>
-<li>过滤条件是结构化字段：用属性过滤。</li>
-<li>元数据是固定长度字节，并希望和向量一起存储：用 <code>extra_info</code>。</li>
-</ul>
-<p>最容易混淆的是 true / false 语义：</p>
-<ul>
-<li><code>Bitset::Test(id)</code> 返回 <code>true</code> 表示过滤掉该 <code>id</code>。</li>
-<li><code>lambda</code> 返回 <code>true</code> 表示过滤掉该 <code>id</code>。</li>
-<li><code>Filter::CheckValid(id)</code> 返回 <code>true</code> 表示保留该 <code>id</code>。</li>
-<li><code>Filter::CheckValid(const char*)</code> 返回 <code>true</code> 表示保留对应向量。</li>
-</ul>
-<p>使用位图过滤时，<code>id</code> 最好控制在 <code>[0, 2^32)</code> 范围内，
-避免低 32 位冲突。
-如果过滤谓词非常严格，图搜索可能需要扩展更多候选才能凑够结果。
-对 HGraph 可以考虑设置 <code>brute_force_threshold</code>，
-让高选择性过滤自动走暴搜回退。</p>
-<p>相关页面：<a href="../advanced/filtered_search.html">过滤与混合搜索</a>、
-<a href="../advanced/extra_info.html">Extra Info（附加信息）</a>。</p>
+<p>按元数据的存放形态选择最匹配的过滤机制：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>方式</th><th>返回值含义</th><th>适用场景</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Bitset</code></td><td><code>Test(id) == true</code> 表示剔除该 id</td><td>排除已知 id 集合，如删除位图或黑名单。</td></tr>
+<tr><td>Lambda <code>std::function&lt;bool(int64_t)&gt;</code></td><td>返回 <code>true</code> 表示剔除该 id</td><td>简短的内联排除判断。</td></tr>
+<tr><td><code>vsag::Filter</code> 子类</td><td><code>CheckValid(id) == true</code> 表示保留该 id</td><td>过滤逻辑较复杂，或可通过 <code>ValidRatio()</code> 提供通过率估计。</td></tr>
+<tr><td>属性过滤（<code>SearchRequest</code>）</td><td>表达式命中时保留该向量</td><td>按具名强类型字段过滤，如 <code>category = "book" AND price &lt;= 100</code>。</td></tr>
+<tr><td><a href="../advanced/extra_info.html"><code>extra_info</code></a> 过滤</td><td><code>CheckValid(const char*) == true</code> 表示保留该向量</td><td>元数据以定长字节负载形式与向量一同存储。</td></tr>
+</tbody>
+</table>
+</div>
+<p>注意布尔极性差异：<code>Bitset</code> 与 lambda 返回 <code>true</code> 代表剔除，<code>Filter</code> 返回 <code>true</code> 代表保留。使用 <code>Bitset</code> 时尽量将 id 控制在 <code>[0, 2^32)</code> 内，避免低 32 位冲突。过滤通过率很低时，图搜索需要扩展更多候选；HGraph 可配置 <code>brute_force_threshold</code>，在严苛过滤下自动回退到精确扫描。</p>
+<p>相关页面：<a href="../advanced/filtered_search.html">过滤与混合搜索</a>、<a href="../advanced/extra_info.html">Extra Info（附加信息）</a>。</p>
 <h2 id="为什么公开-c-abi-结构体使用小写而内部-c-和测试代码中的结构体要求-camelcase"><a class="header" href="#为什么公开-c-abi-结构体使用小写而内部-c-和测试代码中的结构体要求-camelcase">为什么公开 C ABI 结构体使用小写，而内部 C++ 和测试代码中的结构体要求 <code>CamelCase</code>？</a></h2>
-<p>VSAG 在不同代码层次上刻意采用了分层命名策略，核心目标是在<strong>对外保持地道 C/FFI 习惯</strong>与<strong>对内保持统一、低维护成本的代码风格</strong>之间取得平衡。</p>
-<ol>
-<li>
-<p><strong>公开 C ABI 的不透明句柄使用小写 <code>lower_case</code>（<code>vsag_*</code>）</strong></p>
-<p>在 <code>include/vsag/vsag_c_api.h</code> 中，公开 C ABI 暴露的不透明句柄（opaque handle）统一采用带库前缀的小写形式，例如 <code>struct vsag_index</code>（<code>vsag_index_t</code>）、<code>struct vsag_dataset</code>（<code>vsag_dataset_t</code>）、<code>struct vsag_error</code>（<code>vsag_error_t</code>）。</p>
-<p>原因：</p>
+<p>VSAG 按代码层次划分命名规则，使公开 C 接口符合 C 与 FFI 调用方习惯，同时让仓库其余代码保持统一的静态检查规范：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>层次</th><th>命名规则</th><th>原因</th></tr>
+</thead>
+<tbody>
+<tr><td><code>include/vsag/vsag_c_api.h</code> 中的公开 C ABI 句柄</td><td>带库前缀的 <code>lower_case</code>：<code>struct vsag_index</code>（<code>vsag_index_t</code>）、<code>vsag_dataset_t</code>、<code>vsag_error_t</code></td><td>C 宿主与跨语言 FFI 绑定普遍采用 <code>&lt;lib&gt;_&lt;type&gt;_t</code> 约定（如 RocksDB、DuckDB、SQLite、libuv、libgit2），改名会破坏源码与 ABI 预期。</td></tr>
+<tr><td>内部 C++ 结构体（含 C ABI 实现层辅助结构）</td><td><code>CamelCase</code>，如 <code>DatasetView</code>、<code>EngineState</code>、<code>LogSink</code></td><td>VSAG 遵循 Google C++ 命名规范：类型名用 <code>CamelCase</code>，变量与自由函数用 <code>lower_case</code>。</td></tr>
+<tr><td>纯 <code>.c</code> 测试与客户端文件（如 <code>tests/c_client/vsag_c_client.c</code>）</td><td><code>CamelCase</code>，如 <code>struct MemoryStorage</code></td><td>仓库内 <code>.c</code> 文件很少，采用全仓统一规则加最小白名单可简化 lint 维护，且完全符合标准 C11。</td></tr>
+</tbody>
+</table>
+</div>
+<p>白名单仅在 <code>.clang-tidy</code>（<code>StructIgnoredRegexp</code>）与 <code>scripts/linters/check-struct-names.py</code> 中放行已声明的公开句柄，防止 C 风格结构体渗入 C++ 实现。若未来拆出规模较大的独立 C SDK，再为 <code>.c</code> 文件单列规则即可。</p>
+<p>贡献者准则：</p>
 <ul>
-<li>C ABI 面向纯 C 宿主和跨语言 FFI 绑定（Python、Go、Rust、Java、Node.js），而不是 C++ 调用方。</li>
-<li>带库前缀的小写 <code>snake_case</code>（<code>&lt;lib&gt;_&lt;type&gt;</code> / <code>&lt;lib&gt;_&lt;type&gt;_t</code>）是 C 生态最常见、最自然的约定，也被 RocksDB、DuckDB、SQLite、libuv、libgit2 等主流引擎的 C API 广泛采用。</li>
-<li>如果为了迎合 C++ 规则把公开句柄改成 <code>CamelCase</code>，既违背 C 生态习惯，也会影响 ABI 与源码层面的稳定性。因此 VSAG 仅在 <code>.clang-tidy</code>（<code>StructIgnoredRegexp</code>）和 <code>scripts/linters/check-struct-names.py</code> 中对这一组有限的公开句柄做了精确白名单豁免。</li>
-</ul>
-</li>
-<li>
-<p><strong>内部 C++ 结构体一律使用 <code>CamelCase</code>（包括 C ABI 的实现文件内部）</strong></p>
-<p>即使是在 <code>src/vsag_c_api.cpp</code> 和 <code>src/vsag_c_api_internal.h</code> 中，除了上述公开句柄的定义外，所有内部辅助结构体（例如 <code>DatasetView</code>、<code>EngineState</code>、<code>LogSink</code>）都必须使用 <code>CamelCase</code>。</p>
-<p>原因：</p>
-<ul>
-<li>VSAG 是以 C++ 为主的代码库，整体遵循 Google C++ 命名风格：类型名（<code>class</code>、<code>struct</code>、类型模板参数）用 <code>CamelCase</code>，变量和自由函数用 <code>lower_case</code>。</li>
-<li>让类型名在视觉上与变量名、函数名清晰区分，有助于阅读复杂的模板、RAII 封装和距离计算代码。</li>
-<li>将小写白名单严格收敛在“公开声明的 C ABI 句柄”上，可以防止 C 风格内部结构体蔓延到 C++ 实现中，避免代码库分裂成两套风格。</li>
-</ul>
-</li>
-<li>
-<p><strong>纯 <code>.c</code> 测试与客户端文件目前也统一使用 <code>CamelCase</code> 结构体</strong></p>
-<p>像 <code>tests/c_client/vsag_c_client.c</code> 这样的纯 C 客户端测试同样在 <code>scripts/linters/check-struct-names.py</code> 的检查范围内，因此其中的局部结构体也使用 <code>CamelCase</code>（例如 <code>struct MemoryStorage</code>）。</p>
-<p>原因：</p>
-<ul>
-<li>在 C/C++ 混合仓库里，对 <code>.c</code> 文件通常有两种工程取舍：
-<ul>
-<li><strong>按语言分治</strong>：把 <code>.c</code> 文件排除在 C++ 命名检查之外，允许 <code>.c</code> 代码使用 C 惯用的 <code>snake_case</code> 结构体。当仓库维护了较大规模的独立 C 代码或大量 C 示例时，这种方式更友好。</li>
-<li><strong>全仓统一规则 + 最小白名单</strong>：对所有被跟踪的 C/C++ 文件统一执行 <code>CamelCase</code>，仅对公开 C ABI 句柄做白名单豁免。</li>
-</ul>
-</li>
-<li>VSAG 目前 99% 以上是 C++ 代码，<code>.c</code> 文件极少（主要是 C ABI 冒烟测试和构建探针）。采用全仓单一规则能够让 lint 工具保持简单、避免按后缀豁免带来的规则裂口，同时 <code>struct MemoryStorage</code> 在标准 C11 中也是完全合法的写法。如果未来 VSAG 扩展出大规模的独立 C SDK 或大量纯 C 示例，再把 <code>.c</code> 文件单独拆分规则会是更自然的演进方向。</li>
-</ul>
-</li>
-</ol>
-<p>给贡献者的实践准则：</p>
-<ul>
-<li>在 <code>include/vsag/vsag_c_api.h</code> 中新增<strong>公开 C ABI 不透明句柄</strong>：使用 <code>vsag_&lt;name&gt;</code> / <code>vsag_&lt;name&gt;_t</code>，并同步更新 <code>scripts/linters/check-struct-names.py</code> 中的 <code>C_ABI_TAGS</code> 与 <code>.clang-tidy</code> 中的 <code>StructIgnoredRegexp</code>（由 <code>tests/scripts/check_struct_names_test.py</code> 校验两者一致）。</li>
-<li>新增<strong>其他任何具名 <code>struct</code></strong>（无论是 C++ 核心代码、C ABI 内部辅助结构，还是 C 客户端测试）：统一使用 <code>CamelCase</code>。</li>
+<li>在 <code>include/vsag/vsag_c_api.h</code> 中新增公开 C ABI 不透明句柄时，使用 <code>vsag_&lt;name&gt;</code> / <code>vsag_&lt;name&gt;_t</code>，并同步更新 <code>scripts/linters/check-struct-names.py</code> 的 <code>C_ABI_TAGS</code> 与 <code>.clang-tidy</code> 的 <code>StructIgnoredRegexp</code>（<code>tests/scripts/check_struct_names_test.py</code> 会校验两处一致）。</li>
+<li>新增其他任何具名 <code>struct</code>（包括 C++ 代码、C ABI 内部辅助结构与 C 客户端测试）时，统一使用 <code>CamelCase</code>。</li>
 </ul>
 <p>相关页面：<a href="../development/coding_style.html">C++ 编码指南</a>、<a href="../guide/c_api.html">C API</a>。</p>
 
@@ -628,7 +682,7 @@ HGraph 可以在图遍历过程中基于这段字节做过滤。
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../resources/check_compatibility.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../resources/filing_issues_with_agent.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
@@ -642,7 +696,7 @@ HGraph 可以在图遍历过程中基于这段字节做过滤。
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../resources/check_compatibility.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../resources/filing_issues_with_agent.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 

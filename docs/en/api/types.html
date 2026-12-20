@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,28 +524,36 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="auxiliary-types"><a class="header" href="#auxiliary-types">Auxiliary Types</a></h1>
-<p>This page gathers the remaining public types: the <a href="#attributes">attribute</a> system used for hybrid
-(attribute-filtered) search, the <a href="#indexfeature"><code>IndexFeature</code></a> capability flags, the
-<a href="#index-detail-info">index detail info</a> introspection types, the <a href="#utility-functions">utility functions</a>
-in <code>utils.h</code>, and the string <a href="#constants">constants</a> in <code>constants.h</code>.</p>
+                        <!-- vsag-doc
+tier: 1
+category: api
+status: recommended
+languages: cpp
+-->
+<h1 id="auxiliary-types"><a class="header" href="#auxiliary-types">Auxiliary Types</a></h1>
+<p>This page documents the remaining public C++ declarations: <a href="#attributes">attributes</a> (<code>include/vsag/attribute.h</code>), <a href="#indexfeature"><code>IndexFeature</code></a> capability flags (<code>include/vsag/index_features.h</code>), <a href="#index-detail-info">index detail info</a> introspection types (<code>include/vsag/index_detail_info.h</code>), <a href="#utility-functions">utility functions</a> (<code>include/vsag/utils.h</code>), and JSON key <a href="#constants">constants</a> (<code>include/vsag/constants.h</code>).</p>
 <h2 id="attributes"><a class="header" href="#attributes">Attributes</a></h2>
-<p>Declared in <code>vsag/attribute.h</code>. Attributes are typed, named metadata attached to each vector, enabling
-SQL-style filtering during search (see
-<a href="../advanced/filtered_search.html">Filtering and Hybrid Search</a>).</p>
+<p>Declared in <code>include/vsag/attribute.h</code>. Attributes attach typed, single- or multi-valued metadata fields to vectors for structured hybrid filtering (see <a href="../advanced/filtered_search.html">Filtering and Hybrid Search</a>).</p>
 <h3 id="attrvaluetype"><a class="header" href="#attrvaluetype"><code>AttrValueType</code></a></h3>
 <pre><code class="language-cpp">enum AttrValueType {
-    INT32 = 1, UINT32 = 2, INT64 = 3, UINT64 = 4,
-    INT8 = 5, UINT8 = 6, INT16 = 7, UINT16 = 8,
+    INT32 = 1,
+    UINT32 = 2,
+    INT64 = 3,
+    UINT64 = 4,
+    INT8 = 5,
+    UINT8 = 6,
+    INT16 = 7,
+    UINT16 = 8,
     STRING = 9,
 };
 </code></pre>
-<p>The element type carried by an attribute.</p>
+<p>Identifies the scalar value type stored by an <code>Attribute</code>.</p>
 <h3 id="attribute"><a class="header" href="#attribute"><code>Attribute</code></a></h3>
 <pre><code class="language-cpp">class Attribute {
 public:
     std::string name_{};
 
+    virtual ~Attribute() = default;
     virtual AttrValueType GetValueType() const = 0;
     virtual uint64_t GetValueCount() const = 0;
     virtual Attribute* DeepCopy() const = 0;
@@ -333,19 +561,17 @@ public:
 };
 using AttributePtr = std::shared_ptr&lt;Attribute&gt;;
 </code></pre>
-<p>An abstract, named attribute. Each attribute may hold multiple values (<code>GetValueCount()</code>), so a single
-field can represent a multi-valued tag set.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Member</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>name_</code></td><td>The attribute (field) name.</td></tr>
-<tr><td><code>GetValueType()</code></td><td>The <a href="#attrvaluetype"><code>AttrValueType</code></a> of the stored values.</td></tr>
-<tr><td><code>GetValueCount()</code></td><td>Number of values held.</td></tr>
-<tr><td><code>DeepCopy()</code></td><td>Allocate an independent copy.</td></tr>
-<tr><td><code>Equal(other)</code></td><td>Value equality against another attribute.</td></tr>
+<tr><td><code>name_</code></td><td>Attribute field name referenced in filter expressions.</td></tr>
+<tr><td><code>GetValueType()</code></td><td>Returns the <a href="#attrvaluetype"><code>AttrValueType</code></a> of stored elements.</td></tr>
+<tr><td><code>GetValueCount()</code></td><td>Number of values stored in this attribute (<code>&gt;= 1</code> for multi-valued tags).</td></tr>
+<tr><td><code>DeepCopy()</code></td><td>Allocates and returns an independent heap copy.</td></tr>
+<tr><td><code>Equal(other)</code></td><td>Compares attribute name, type, and values for equality.</td></tr>
 </tbody>
 </table>
 </div>
@@ -361,63 +587,63 @@ public:
     bool Equal(const Attribute* other) const override;
 };
 </code></pre>
-<p>The concrete, typed implementation of <code>Attribute</code>. Instantiate it with the C++ type matching the
-desired <a href="#attrvaluetype"><code>AttrValueType</code></a> (e.g. <code>AttributeValue&lt;int32_t&gt;</code>, <code>AttributeValue&lt;std::string&gt;</code>),
-set <code>name_</code>, and push values into <code>GetValue()</code>.</p>
-<pre><code class="language-cpp">auto tag = std::make_shared&lt;vsag::AttributeValue&lt;int32_t&gt;&gt;();
-tag-&gt;name_ = "category";
-tag-&gt;GetValue().push_back(7);
+<p>Concrete typed implementation of <code>Attribute</code>. Instantiate <code>AttributeValue&lt;T&gt;</code> with the C++ type matching <a href="#attrvaluetype"><code>AttrValueType</code></a> (<code>int32_t</code>, <code>uint32_t</code>, <code>int64_t</code>, <code>uint64_t</code>, <code>int8_t</code>, <code>uint8_t</code>, <code>int16_t</code>, <code>uint16_t</code>, or <code>std::string</code>), assign <code>name_</code>, and populate <code>GetValue()</code>:</p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+#include &lt;memory&gt;
+#include &lt;vsag/vsag.h&gt;
+
+inline std::shared_ptr&lt;vsag::AttributeValue&lt;int32_t&gt;&gt;
+make_category_attr(int32_t category_id) {
+    auto tag = std::make_shared&lt;vsag::AttributeValue&lt;int32_t&gt;&gt;();
+    tag-&gt;name_ = "category";
+    tag-&gt;GetValue().push_back(category_id);
+    return tag;
+}
 </code></pre>
 <h3 id="attributeset"><a class="header" href="#attributeset"><code>AttributeSet</code></a></h3>
 <pre><code class="language-cpp">struct AttributeSet {
     std::vector&lt;Attribute*&gt; attrs_;
 };
 </code></pre>
-<p>A bag of attributes describing one element. Attach a per-element array of <code>AttributeSet</code> to a
-<a href="dataset.html#metadata-payloads"><code>Dataset</code></a> via <code>AttributeSets(...)</code>, or pass one to
-<a href="index_class.html#update--remove"><code>Index::UpdateAttribute</code></a>.</p>
+<p>Holds all attributes attached to one vector. Pass an array of <code>NumElements()</code> <code>AttributeSet</code> entries to <a href="dataset.html#metadata-payloads"><code>Dataset::AttributeSets</code></a> during <code>Build</code> / <code>Add</code>, or pass one <code>AttributeSet</code> to <a href="index_class.html#update--remove"><code>Index::UpdateAttribute</code></a>.</p>
 <h2 id="indexfeature"><a class="header" href="#indexfeature"><code>IndexFeature</code></a></h2>
-<p>Declared in <code>vsag/index_features.h</code>. An enum of optional capabilities you can probe with
-<a href="index_class.html#checkfeature"><code>Index::CheckFeature</code></a> before calling an optional method.</p>
+<p>Declared in <code>include/vsag/index_features.h</code>. Enumerates optional capabilities probed through <a href="index_class.html#checkfeature"><code>Index::CheckFeature</code></a> before invoking index-specific methods.</p>
 <pre><code class="language-cpp">enum IndexFeature {
     NEED_TRAIN = 1,
     SUPPORT_BUILD,
     SUPPORT_ADD_AFTER_BUILD,
+    SUPPORT_ADD_FROM_EMPTY,
     SUPPORT_KNN_SEARCH,
     SUPPORT_RANGE_SEARCH,
     SUPPORT_DELETE_BY_ID,
     SUPPORT_SERIALIZE_BINARY_SET,
     SUPPORT_CAL_DISTANCE_BY_ID,
-    SUPPORT_MERGE_INDEX,
-    SUPPORT_CLONE,
-    /* ... many more ... */
-    INDEX_FEATURE_COUNT   // sentinel; always the last value
+    SUPPORT_BATCH_CALC_DISTANCE_BY_ID,
+    SUPPORT_CONTINUE_SEARCH_SESSION,
+    SUPPORT_GET_STATS,
+    SUPPORT_ANALYZE_INDEX_BY_SEARCH,
+    /* ... see table below for all capability families ... */
+    INDEX_FEATURE_COUNT  // sentinel; always the final enumerator
 };
 </code></pre>
-<p>The enum groups capabilities into families:</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Family</th><th>Examples</th></tr>
+<tr><th>Family</th><th>Capability flags</th></tr>
 </thead>
 <tbody>
-<tr><td>Lifecycle</td><td><code>NEED_TRAIN</code>, <code>SUPPORT_BUILD</code>, <code>SUPPORT_ADD_AFTER_BUILD</code>, <code>SUPPORT_ADD_FROM_EMPTY</code>, <code>SUPPORT_RESET</code></td></tr>
-<tr><td>Search</td><td><code>SUPPORT_KNN_SEARCH</code>, <code>SUPPORT_RANGE_SEARCH</code>, <code>SUPPORT_*_WITH_ID_FILTER</code>, <code>SUPPORT_KNN_ITERATOR_FILTER_SEARCH</code>, <code>SUPPORT_BATCH_SEARCH</code></td></tr>
-<tr><td>Metric</td><td><code>SUPPORT_METRIC_TYPE_L2</code>, <code>SUPPORT_METRIC_TYPE_INNER_PRODUCT</code>, <code>SUPPORT_METRIC_TYPE_COSINE</code></td></tr>
-<tr><td>Serialization</td><td><code>SUPPORT_SERIALIZE_FILE</code> / <code>_BINARY_SET</code> / <code>_WRITE_FUNC</code>, <code>SUPPORT_DESERIALIZE_FILE</code> / <code>_BINARY_SET</code> / <code>_READER_SET</code></td></tr>
-<tr><td>Concurrency</td><td><code>SUPPORT_ADD_CONCURRENT</code>, <code>SUPPORT_SEARCH_CONCURRENT</code>, <code>SUPPORT_ADD_SEARCH_DELETE_CONCURRENT</code>, and the <code>SUPPORT_*_WITH_MULTI_THREAD</code> build/train variants</td></tr>
-<tr><td>Introspection &amp; ops</td><td><code>SUPPORT_ESTIMATE_MEMORY</code>, <code>SUPPORT_GET_MEMORY_USAGE</code>, <code>SUPPORT_CHECK_ID_EXIST</code>, <code>SUPPORT_MERGE_INDEX</code>, <code>SUPPORT_CLONE</code>, <code>SUPPORT_EXPORT_MODEL</code>, <code>SUPPORT_EXPORT_IDS</code>, <code>SUPPORT_TUNE</code>, <code>SUPPORT_CAL_DISTANCE_BY_ID</code>, <code>SUPPORT_GET_*_BY_ID(S)</code></td></tr>
+<tr><td>Lifecycle</td><td><code>NEED_TRAIN</code>, <code>SUPPORT_BUILD</code>, <code>SUPPORT_ADD_AFTER_BUILD</code>, <code>SUPPORT_ADD_FROM_EMPTY</code>, <code>SUPPORT_DELETE_BY_ID</code>, <code>SUPPORT_RESET</code></td></tr>
+<tr><td>Search &amp; sessions</td><td><code>SUPPORT_KNN_SEARCH</code>, <code>SUPPORT_RANGE_SEARCH</code>, <code>SUPPORT_KNN_SEARCH_WITH_ID_FILTER</code>, <code>SUPPORT_RANGE_SEARCH_WITH_ID_FILTER</code>, <code>SUPPORT_KNN_SEARCH_WITH_EX_FILTER</code>, <code>SUPPORT_KNN_ITERATOR_FILTER_SEARCH</code>, <code>SUPPORT_CONTINUE_SEARCH_SESSION</code>, <code>SUPPORT_BATCH_SEARCH</code></td></tr>
+<tr><td>Metrics</td><td><code>SUPPORT_METRIC_TYPE_L2</code>, <code>SUPPORT_METRIC_TYPE_INNER_PRODUCT</code>, <code>SUPPORT_METRIC_TYPE_COSINE</code></td></tr>
+<tr><td>Serialization</td><td><code>SUPPORT_SERIALIZE_FILE</code>, <code>SUPPORT_SERIALIZE_BINARY_SET</code>, <code>SUPPORT_SERIALIZE_WRITE_FUNC</code>, <code>SUPPORT_DESERIALIZE_FILE</code>, <code>SUPPORT_DESERIALIZE_BINARY_SET</code>, <code>SUPPORT_DESERIALIZE_READER_SET</code></td></tr>
+<tr><td>Multi-threading &amp; concurrency</td><td><code>SUPPORT_*_WITH_MULTI_THREAD</code> (<code>TRAIN</code>, <code>BUILD</code>, <code>BATCH_ADD</code>, <code>SEARCH_ONE</code>, <code>BATCH_SEARCH</code>), <code>SUPPORT_*_CONCURRENT</code> (<code>ADD</code>, <code>UPDATE_ID</code>, <code>UPDATE_VECTOR</code>, <code>UPDATE_EXTRA_INFO</code>, <code>SEARCH</code>, <code>DELETE</code>, <code>ADD_SEARCH</code>, <code>ADD_DELETE</code>, <code>SEARCH_DELETE</code>, <code>ADD_SEARCH_DELETE</code>)</td></tr>
+<tr><td>Distance, ops &amp; diagnostics</td><td><code>SUPPORT_CAL_DISTANCE_BY_ID</code>, <code>SUPPORT_BATCH_CALC_DISTANCE_BY_ID</code>, <code>SUPPORT_ESTIMATE_MEMORY</code>, <code>SUPPORT_GET_MEMORY_USAGE</code>, <code>SUPPORT_CHECK_ID_EXIST</code>, <code>SUPPORT_MERGE_INDEX</code>, <code>SUPPORT_CLONE</code>, <code>SUPPORT_EXPORT_MODEL</code>, <code>SUPPORT_EXPORT_IDS</code>, <code>SUPPORT_TUNE</code>, <code>SUPPORT_FEEDBACK</code>, <code>SUPPORT_GET_EXTRA_INFO_BY_ID</code>, <code>SUPPORT_GET_RAW_VECTOR_BY_IDS</code>, <code>SUPPORT_GET_DATA_BY_IDS</code>, <code>SUPPORT_GET_STATS</code>, <code>SUPPORT_ANALYZE_INDEX_BY_SEARCH</code></td></tr>
 </tbody>
 </table>
 </div>
-<p><code>INDEX_FEATURE_COUNT</code> marks the end of the enum and is not a real feature. See
-<code>examples/cpp/307_feature_check_features.cpp</code>.</p>
+<p><code>INDEX_FEATURE_COUNT</code> is an upper-bound sentinel rather than a real capability. See <code>examples/cpp/307_feature_check_features.cpp</code>.</p>
 <h2 id="index-detail-info"><a class="header" href="#index-detail-info">Index detail info</a></h2>
-<p>Declared in <code>vsag/index_detail_info.h</code>. These types describe and carry the structured data returned by
-<a href="index_class.html#data-retrieval"><code>Index::GetIndexDetailInfos</code></a> and
-<a href="index_class.html#data-retrieval"><code>Index::GetDetailDataByName</code></a>. See
-<a href="../advanced/introspection.html">Index Introspection</a> and
-<code>examples/cpp/317_feature_get_detail_data.cpp</code>.</p>
+<p>Declared in <code>include/vsag/index_detail_info.h</code> (alongside well-known field constants <code>INDEX_DETAIL_NAME_NUM_ELEMENTS</code>, <code>INDEX_DETAIL_NAME_LABEL_TABLE</code>, and <code>INDEX_DETAIL_DATA_TYPE</code>). Used by <a href="index_class.html#data-retrieval"><code>Index::GetIndexDetailInfos</code></a> and <a href="index_class.html#data-retrieval"><code>Index::GetDetailDataByName</code></a>; see <a href="../tuning/diagnostics.html#index-introspection">Index Introspection</a> and <code>examples/cpp/317_feature_get_detail_data.cpp</code>.</p>
 <h3 id="indexdetaildatatype"><a class="header" href="#indexdetaildatatype"><code>IndexDetailDataType</code></a></h3>
 <pre><code class="language-cpp">enum class IndexDetailDataType {
     TYPE_2DArray_INT64,
@@ -428,7 +654,7 @@ tag-&gt;GetValue().push_back(7);
     TYPE_SCALAR_BOOL,
 };
 </code></pre>
-<p>Tells you which <code>DetailData</code> getter is valid for a given field.</p>
+<p>Specifies which typed accessor on <code>DetailData</code> holds the field’s value.</p>
 <h3 id="indexdetailinfo"><a class="header" href="#indexdetailinfo"><code>IndexDetailInfo</code></a></h3>
 <pre><code class="language-cpp">class IndexDetailInfo {
 public:
@@ -437,78 +663,107 @@ public:
     IndexDetailDataType type;
 };
 </code></pre>
-<p>A descriptor for one introspectable field: its <code>name</code>, a human-readable <code>description</code>, and the payload
-<code>type</code>.</p>
+<p>Describes one introspectable field (<code>name</code>, human-readable <code>description</code>, and value <code>type</code>).</p>
 <h3 id="detaildata"><a class="header" href="#detaildata"><code>DetailData</code></a></h3>
 <pre><code class="language-cpp">class DetailData {
 public:
-    virtual std::vector&lt;int64_t&gt; GetData1DArrayInt64();
-    virtual std::vector&lt;std::vector&lt;int64_t&gt;&gt; GetData2DArrayInt64();
-    virtual std::string GetDataScalarString();
-    virtual bool GetDataScalarBool();
-    virtual int64_t GetDataScalarInt64();
-    virtual double GetDataScalarDouble();
-    // ... const overloads ...
+    virtual ~DetailData() = default;
+    virtual std::vector&lt;int64_t&gt; GetData1DArrayInt64() = 0;
+    virtual const std::vector&lt;int64_t&gt;&amp; GetData1DArrayInt64() const = 0;
+    virtual std::vector&lt;std::vector&lt;int64_t&gt;&gt; GetData2DArrayInt64() = 0;
+    virtual const std::vector&lt;std::vector&lt;int64_t&gt;&gt;&amp; GetData2DArrayInt64() const = 0;
+    virtual std::string GetDataScalarString() = 0;
+    virtual const std::string&amp; GetDataScalarString() const = 0;
+    virtual bool GetDataScalarBool() = 0;
+    virtual int64_t GetDataScalarInt64() = 0;
+    virtual double GetDataScalarDouble() = 0;
 };
 using DetailDataPtr = std::shared_ptr&lt;DetailData&gt;;
 </code></pre>
-<p>The payload itself. Read it through the getter matching the descriptor’s
-<a href="#indexdetaildatatype"><code>IndexDetailDataType</code></a>; calling a mismatched getter is not meaningful.</p>
+<p>Call only the getter matching <a href="#indexdetaildatatype"><code>IndexDetailDataType</code></a>.</p>
 <h2 id="utility-functions"><a class="header" href="#utility-functions">Utility functions</a></h2>
-<p>Declared in <code>vsag/utils.h</code>. Free helper functions for clustering and recall evaluation.</p>
+<p>Declared in <code>include/vsag/utils.h</code>. Standalone helpers for clustering, random-projection partitioning, and recall calculation.</p>
 <h3 id="kmeans_clustering"><a class="header" href="#kmeans_clustering"><code>kmeans_clustering</code></a></h3>
-<pre><code class="language-cpp">float kmeans_clustering(uint64_t d, uint64_t n, uint64_t k, const float* x,
-                        float* centroids, const std::string&amp; dis_type);
+<pre><code class="language-cpp">float kmeans_clustering(uint64_t d,
+                        uint64_t n,
+                        uint64_t k,
+                        const float* x,
+                        float* centroids,
+                        const std::string&amp; dis_type);
 </code></pre>
-<p>Runs k-means over <code>n</code> points of dimension <code>d</code>, writing <code>k</code> centroids into the pre-allocated
-<code>centroids</code> (size <code>k * d</code>). <code>dis_type</code> is one of <code>"l2"</code>, <code>"cosine"</code>, <code>"ip"</code>. Returns the final
-quantization error.</p>
+<p>Clusters <code>n</code> row-major vectors of dimension <code>d</code> into <code>k</code> centroids written to caller-allocated <code>centroids</code> (<code>k * d</code> floats). <code>dis_type</code> accepts <code>"l2"</code>, <code>"cosine"</code>, or <code>"ip"</code>. Returns the final quantization error (sum of squared distances to nearest centroids).</p>
 <h3 id="l2_and_filtering"><a class="header" href="#l2_and_filtering"><code>l2_and_filtering</code></a></h3>
-<pre><code class="language-cpp">BitsetPtr l2_and_filtering(int64_t dim, int64_t nb, const float* base,
-                           const float* query, float threshold);
+<pre><code class="language-cpp">BitsetPtr l2_and_filtering(int64_t dim,
+                           int64_t nb,
+                           const float* base,
+                           const float* query,
+                           float threshold);
 </code></pre>
-<p>Returns a <a href="search.html#bitset"><code>Bitset</code></a> in which bit <code>i</code> is set (<code>true</code>) when base vector <code>i</code> falls
-<em>within</em> <code>threshold</code> L2 distance of <code>query</code> — the ground truth consumed by <code>range_search_recall</code>.
-Note the polarity is the <strong>opposite</strong> of a search pre-filter, where a set bit <em>excludes</em> an id (see
-<a href="search.html#bitset"><code>Bitset</code></a>); invert it before reusing it as an <code>invalid</code> / <code>bitset_filter_</code> mask.</p>
+<p>Returns a <a href="search.html#bitset"><code>Bitset</code></a> whose bit <code>i</code> is <code>true</code> when base vector <code>i</code> lies <em>within</em> L2 distance <code>threshold</code> of <code>query</code> (the ground-truth format consumed by <code>range_search_recall</code>). Note that search pre-filters use the opposite polarity (<code>Test(id) == true</code> <em>excludes</em> <code>id</code>; see <a href="search.html#bitset"><code>Bitset</code></a>), so invert bits before passing as a search filter.</p>
 <h3 id="knn_search_recall--range_search_recall"><a class="header" href="#knn_search_recall--range_search_recall"><code>knn_search_recall</code> / <code>range_search_recall</code></a></h3>
-<pre><code class="language-cpp">float knn_search_recall(const float* base, const int64_t* id_map, int64_t base_num,
-                        const float* query, int64_t data_dim,
-                        const int64_t* result_ids, int64_t result_size);
+<pre><code class="language-cpp">float knn_search_recall(const float* base,
+                        const int64_t* id_map,
+                        int64_t base_num,
+                        const float* query,
+                        int64_t data_dim,
+                        const int64_t* result_ids,
+                        int64_t result_size);
 
-float range_search_recall(const float* base, const int64_t* base_ids, int64_t num_base,
-                          const float* query, int64_t dim,
-                          const int64_t* result_ids, int64_t result_size, float threshold);
+float range_search_recall(const float* base,
+                          const int64_t* base_ids,
+                          int64_t num_base,
+                          const float* query,
+                          int64_t dim,
+                          const int64_t* result_ids,
+                          int64_t result_size,
+                          float threshold);
 </code></pre>
-<p>Compute the recall of a KNN or range search result against the ground truth derived from the base
-vectors. Handy for tests and benchmarks; see <a href="../resources/performance.html">Benchmarks</a>.</p>
+<p>Compute exact KNN or range-search recall of <code>result_ids[0..result_size)</code> against ground truth computed over <code>base</code>. See <a href="../tuning/autotune_and_eval.html#benchmarks">Automated Tuning and Evaluation</a>.</p>
+<h3 id="rpt_partition-and-rptpartitionparams"><a class="header" href="#rpt_partition-and-rptpartitionparams"><code>rpt_partition</code> and <code>RPTPartitionParams</code></a></h3>
+<pre><code class="language-cpp">using RPTPartitionBucket = std::vector&lt;int64_t, AllocatorWrapper&lt;int64_t&gt;&gt;;
+using RPTPartitionResult = std::vector&lt;RPTPartitionBucket, AllocatorWrapper&lt;RPTPartitionBucket&gt;&gt;;
+
+struct RPTPartitionParams {
+    uint64_t bucket_size{1000};  // target max vectors per partition (&gt; 0)
+    uint64_t max_depth{64};      // tree depth bound (0 disables projection splits)
+    uint64_t seed{0};            // deterministic PRNG seed
+};
+
+tl::expected&lt;std::vector&lt;std::vector&lt;int64_t&gt;&gt;, Error&gt;
+rpt_partition(uint64_t d, uint64_t n, const float* x, const RPTPartitionParams&amp; params);
+
+tl::expected&lt;RPTPartitionResult, Error&gt;
+rpt_partition(uint64_t d,
+              uint64_t n,
+              const float* x,
+              const RPTPartitionParams&amp; params,
+              Allocator* allocator);
+</code></pre>
+<p>Partitions <code>n</code> dense <code>float32</code> vectors of dimension <code>d</code> into <code>ceil(n / bucket_size)</code> size-balanced buckets using a random projection tree (<code>[Experimental]</code>). For cosine locality, L2-normalize <code>x</code> first. See <a href="../indexes/rpt_partition.html">Random Projection Tree Partitioning (Experimental)</a> and <code>examples/cpp/601_utils_rpt_partition.cpp</code>.</p>
 <h2 id="constants"><a class="header" href="#constants">Constants</a></h2>
-<p>Declared in <code>vsag/constants.h</code>. A large set of <code>extern const char* const</code> string constants for the
-keys and enumerated string values used throughout the JSON-based configuration. Using the constants
-instead of raw string literals avoids typos. They fall into several groups:</p>
+<p>Declared in <code>include/vsag/constants.h</code>. String constants (<code>extern const char* const</code>) for factory names, dataset keys, and JSON parameter names so C++ callers avoid string-literal typos:</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Group</th><th>Examples</th></tr>
+<tr><th>Group</th><th>Representative constants</th></tr>
 </thead>
 <tbody>
-<tr><td>Index type names</td><td><code>INDEX_HGRAPH</code>, <code>INDEX_IVF</code>, <code>INDEX_BRUTE_FORCE</code>, <code>INDEX_SINDI</code>, <code>INDEX_PYRAMID</code></td></tr>
-<tr><td>Dataset field names</td><td><code>DIM</code>, <code>NUM_ELEMENTS</code>, <code>IDS</code>, <code>DISTS</code>, <code>FLOAT32_VECTORS</code>, <code>SPARSE_VECTORS</code></td></tr>
-<tr><td>Metric names</td><td><code>METRIC_L2</code>, <code>METRIC_COSINE</code>, <code>METRIC_IP</code></td></tr>
-<tr><td>Data type names</td><td><code>DATATYPE_FLOAT32</code>, <code>DATATYPE_FLOAT16</code>, <code>DATATYPE_BFLOAT16</code>, <code>DATATYPE_INT8</code>, <code>DATATYPE_SPARSE</code></td></tr>
-<tr><td>Top-level params</td><td><code>PARAMETER_DTYPE</code>, <code>PARAMETER_DIM</code>, <code>PARAMETER_METRIC_TYPE</code>, <code>INDEX_PARAM</code></td></tr>
-<tr><td>Per-index params</td><td><code>HGRAPH_*</code>, <code>IVF_*</code>, <code>PYRAMID_*</code>, <code>BRUTE_FORCE_*</code></td></tr>
-<tr><td>Statistics keys</td><td><code>STATSTIC_MEMORY</code>, <code>STATSTIC_KNN_TIME</code>, <code>STATSTIC_RANGE_TIME</code></td></tr>
+<tr><td>Index factory names</td><td><code>INDEX_HGRAPH</code>, <code>INDEX_IVF</code>, <code>INDEX_SINDI_V2</code>, <code>INDEX_SIMQ</code>, <code>INDEX_LAZY_HGRAPH</code>, <code>INDEX_PYRAMID</code>, <code>INDEX_BRUTE_FORCE</code>, <code>INDEX_WARP</code>, <code>INDEX_SINDI</code></td></tr>
+<tr><td>Dataset field names</td><td><code>DIM</code>, <code>NUM_ELEMENTS</code>, <code>IDS</code>, <code>DISTS</code>, <code>FLOAT32_VECTORS</code>, <code>FLOAT16_VECTORS</code>, <code>INT8_VECTORS</code>, <code>SPARSE_VECTORS</code>, <code>MULTI_VECTORS</code>, <code>MULTI_VECTOR_DIM</code></td></tr>
+<tr><td>Metrics &amp; representations</td><td><code>METRIC_L2</code>, <code>METRIC_COSINE</code>, <code>METRIC_IP</code>, <code>PARAMETER_REPR</code>, <code>REPR_DENSE</code>, <code>REPR_SPARSE</code>, <code>REPR_MULTI_VECTOR</code></td></tr>
+<tr><td>Data types</td><td><code>DATATYPE_FLOAT32</code>, <code>DATATYPE_FLOAT16</code>, <code>DATATYPE_BFLOAT16</code>, <code>DATATYPE_INT8</code>, <code>DATATYPE_SPARSE</code></td></tr>
+<tr><td>Top-level JSON keys</td><td><code>PARAMETER_DTYPE</code>, <code>PARAMETER_DIM</code>, <code>PARAMETER_METRIC_TYPE</code>, <code>INDEX_PARAM</code></td></tr>
+<tr><td>Per-index &amp; quantizer keys</td><td><code>HGRAPH_*</code>, <code>IVF_*</code>, <code>PYRAMID_*</code>, <code>BRUTE_FORCE_*</code>, <code>RABITQ_*</code>, <code>SAQ_*</code>, <code>INDEX_TQ_CHAIN</code></td></tr>
+<tr><td>Statistics &amp; serialization</td><td><code>STATSTIC_MEMORY</code>, <code>STATSTIC_KNN_TIME</code>, <code>STATSTIC_RANGE_TIME</code>, <code>SERIAL_STREAM_MAGIC</code></td></tr>
 </tbody>
 </table>
 </div>
-<p>For the meaning of each parameter key, see <a href="../resources/index_parameters.html">Index Parameters</a> and
-the individual <a href="../indexes/">index pages</a>.</p>
+<p>For JSON parameter semantics and defaults, see <a href="../indexes/">Indexes</a>, <a href="../quantization/">Quantization</a>, and <a href="../resources/index_parameters.html">Index Parameters</a>.</p>
 <h2 id="see-also"><a class="header" href="#see-also">See also</a></h2>
 <ul>
-<li><a href="index_class.html">Index</a> — <code>CheckFeature</code>, <code>GetIndexDetailInfos</code>, <code>UpdateAttribute</code>.</li>
-<li><a href="dataset.html">Dataset</a> — attaching <code>AttributeSet</code> data to elements.</li>
-<li><a href="search.html">Search Request &amp; Filters</a> — attribute-filter expressions and <code>Bitset</code>.</li>
+<li><a href="index_class.html">Index</a> — <code>CheckFeature</code>, <code>GetIndexDetailInfos</code>, and <code>UpdateAttribute</code>.</li>
+<li><a href="dataset.html">Dataset</a> — attaching <code>AttributeSet</code> arrays to datasets.</li>
+<li><a href="search.html">Search Request &amp; Filters</a> — attribute filter expressions and <code>Bitset</code>.</li>
 </ul>
 
                     </main>
@@ -519,7 +774,7 @@ the individual <a href="../indexes/">index pages</a>.</p>
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../resources/best_practices.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../guide/pyvsag.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -533,7 +788,7 @@ the individual <a href="../indexes/">index pages</a>.</p>
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../resources/best_practices.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../guide/pyvsag.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

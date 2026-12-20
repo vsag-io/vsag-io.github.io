@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,22 +524,39 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="rabitq-xy-split"><a class="header" href="#rabitq-xy-split">RaBitQ x+y Split</a></h1>
-<p>RaBitQ x+y split is an HGraph, IVF, and Pyramid storage and search mode for
-low-bit base codes.
-Each vector is divided into two records:</p>
+                        <!-- vsag-doc
+tier: 1
+category: quantizer
+status: recommended
+languages: cpp, python
+-->
+<h1 id="rabitq-xy-split"><a class="header" href="#rabitq-xy-split">RaBitQ x+y Split</a></h1>
+<p>RaBitQ <code>x+y</code> split partitions each low-bit vector code into two records: an <code>x</code>-bit <strong>filter record</strong> scanned during graph traversal or IVF bucket evaluation, and a <code>y</code>-bit <strong>supplement record</strong> fetched only for candidates that reach reranking (<code>1 &lt;= x, y &lt;= 8</code>, <code>x + y &lt;= 8</code>). It achieves <code>x+y</code>-bit RaBitQ ranking accuracy while restricting hot traversal bandwidth to <code>x</code> bits per dimension and allowing the colder <code>y</code>-bit supplement to reside on SSD.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Capability</th><th>Value</th></tr>
+</thead>
+<tbody>
+<tr><td><code>base_quantization_type</code></td><td><code>"rabitq"</code> paired with <code>precise_quantization_type: "rabitq"</code> and <code>rabitq_bits_per_dim_precise</code></td></tr>
+<tr><td>Tier / Status</td><td>Tier 1 — Recommended default (Tier 3 <code>[Experimental]</code> for <code>rabitq_fused_*</code> layouts)</td></tr>
+<tr><td>Bits per dim</td><td><code>x</code> filter bits + <code>y</code> supplement bits (<code>1 &lt;= x, y &lt;= 8</code>, <code>x + y &lt;= 8</code>; <code>~(x + y) * dim / 8</code> code bytes)</td></tr>
+<tr><td>Needs training</td><td>Yes (<code>NEED_TRAIN</code> is <code>true</code>)</td></tr>
+<tr><td>Supported metrics</td><td><code>l2</code>, <code>ip</code>, <code>cosine</code> (Tier 3 <code>rabitq_fused_datacell</code> supports <code>l2</code> and <code>ip</code> only)</td></tr>
+<tr><td>Supported indexes</td><td><code>hgraph</code>, <code>ivf</code>, <code>lazy_hgraph</code> (graph phase), <code>pyramid</code> (plus <code>simq</code> via <code>rerank_quantization_type: "rabitq_split"</code>)</td></tr>
+<tr><td>Recommended reorder pairing</td><td>Built-in (<code>use_reorder: true</code> combines <code>x</code> filter bits and <code>y</code> supplement bits for final <code>x+y</code>-bit ranking)</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="when-to-choose"><a class="header" href="#when-to-choose">When to choose</a></h2>
 <ul>
-<li><code>x</code> filter bits are read during graph traversal or IVF bucket scanning.</li>
-<li><code>y</code> supplement bits are fetched only for candidates that reach reorder.</li>
-<li>The final reorder distance uses all <code>x+y</code> bits.</li>
+<li><strong>Choose <code>3+5</code> or <code>2+6</code> split in memory</strong> when you want ~1 byte per dimension total storage with high multi-bit recall and no separate <code>fp16</code> or <code>fp32</code> precise store.</li>
+<li><strong>Choose hybrid RAM filter + disk supplement</strong> (<code>base_io_type: "block_memory_io"</code>, <code>base_supplement_io_type: "async_io"</code>) for large corpora where <code>x</code>-bit traversal stays hot in RAM and <code>y</code>-bit supplements page in from SSD during reranking (<a href="../scenarios/disk_search.html#rabitq-xy-split-ram-filter--disk-supplement">Disk-Backed and Low-Memory Search</a>).</li>
+<li><strong>Choose <code>1+7</code> split on <a href="../indexes/ivf.html">IVF</a></strong> when maximizing coarse bucket-scan throughput via 32-vector SIMD FastScan blocks outweighs a small recall tradeoff relative to <code>2+6</code> or <code>3+5</code>.</li>
+<li><strong>Choose standard 1-bit <a href="rabitq.html">RaBitQ</a> + <code>fp16</code> / <code>fp32</code> reorder</strong> when exact floating-point reranking is required.</li>
 </ul>
-<p>This layout keeps the traversal record small while retaining a higher-precision
-RaBitQ distance for final ranking. It also allows the filter record to stay in
-memory while the colder supplement record is stored on disk.</p>
-<h2 id="enable-split-mode"><a class="header" href="#enable-split-mode">Enable split mode</a></h2>
-<p>HGraph, IVF, and Pyramid select split mode when both quantization types are
-<code>rabitq</code> and
-<code>rabitq_bits_per_dim_precise</code> is present:</p>
+<h2 id="canonical-json-example"><a class="header" href="#canonical-json-example">Canonical JSON example</a></h2>
+<p>Enable <code>x+y</code> split on <a href="../indexes/hgraph.html">HGraph</a>, <a href="../indexes/ivf.html">IVF</a>, or <a href="../indexes/pyramid.html">Pyramid</a> by setting both quantization types to <code>"rabitq"</code>, enabling <code>use_reorder: true</code>, and specifying <code>rabitq_bits_per_dim_base</code> (<code>x</code>) plus <code>rabitq_bits_per_dim_precise</code> (<code>y</code>):</p>
 <pre><code class="language-json">{
     "dtype": "float32",
     "metric_type": "l2",
@@ -332,470 +569,201 @@ memory while the colder supplement record is stored on disk.</p>
         "rabitq_bits_per_dim_base": 3,
         "rabitq_bits_per_dim_precise": 5,
         "rabitq_error_rate": 1.9,
+        "rabitq_use_fht": true,
         "max_degree": 64,
         "ef_construction": 400
     }
 }
 </code></pre>
-<p>The relevant parameters are:</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Parameter</th><th>Meaning</th></tr>
-</thead>
-<tbody>
-<tr><td><code>base_quantization_type</code></td><td>Must be <code>"rabitq"</code>.</td></tr>
-<tr><td><code>precise_quantization_type</code></td><td>Must also be <code>"rabitq"</code> to select split mode.</td></tr>
-<tr><td><code>rabitq_bits_per_dim_base</code></td><td><code>x</code>, the number of filter bits read during traversal.</td></tr>
-<tr><td><code>rabitq_bits_per_dim_precise</code></td><td><code>y</code>, the number of supplement bits fetched during reorder.</td></tr>
-<tr><td><code>rabitq_bits_per_dim_query</code></td><td>Must be <code>32</code> for split storage.</td></tr>
-<tr><td><code>rabitq_error_rate</code></td><td>Default positive multiplier applied to the lower-bound error term.</td></tr>
-<tr><td><code>use_reorder</code></td><td>Should be <code>true</code> so candidates are ranked with the <code>x+y</code> distance.</td></tr>
-<tr><td><code>rabitq_fused_datacell</code></td><td>Enables fused storage on HGraph or Pyramid. Defaults to <code>false</code>.</td></tr>
-<tr><td><code>train_sample_count</code></td><td>Maximum HGraph training sample size. The default is <code>65536</code>; the minimum explicit value is <code>512</code>.</td></tr>
-</tbody>
-</table>
-</div>
-<p>The constraints are:</p>
-<pre><code class="language-text">1 &lt;= x &lt;= 8
-1 &lt;= y &lt;= 8
-x + y &lt;= 8
-</code></pre>
-<p>If <code>rabitq_bits_per_dim_precise</code> is omitted, HGraph, IVF, and Pyramid use the standard RaBitQ
-path instead of split storage.</p>
-<h3 id="pyramid-fused-layout"><a class="header" href="#pyramid-fused-layout">Pyramid fused layout</a></h3>
-<p>Pyramid keeps the filter and root adjacency in memory and stores the supplement separately. See <a href="../indexes/pyramid.html#pyramid-fused-split">Pyramid fused split</a> for the 3+5 configuration, root KNN parameters and a runnable example that loads one snapshot with memory or disk supplements.</p>
-<h3 id="hgraph-fused-layout-with-external-supplements"><a class="header" href="#hgraph-fused-layout-with-external-supplements">HGraph fused layout with external supplements</a></h3>
-<p>Set <code>rabitq_fused_datacell=true</code>, <code>rabitq_fused_layout="external_supplement"</code>, and <code>use_reorder=true</code>. Set <code>max_degree</code> within the usual HGraph limits. Each 64-byte-aligned bottom record holds the neighbor count, up to <code>max_degree</code> internal IDs, cluster ID, label, and filter code with its metadata. The separate fixed-size supplement record uses the same internal ID. To place it on disk, select <code>base_io_type="block_memory_io"</code>, <code>base_supplement_io_type="async_io"</code> and a dedicated <code>base_supplement_file_path</code>. Without libaio the split factory uses buffered file IO.</p>
-<p>Vector KNN traverses the graph using filter distances and retains additional candidates whose lower bounds can improve the traversal heap. It deduplicates candidates and orders them by lower bound. After scoring the first k full codes, it reads supplements in batches while the next bound can improve the current kth full distance. If a bound is unavailable, it falls back to full scoring of the candidates. The one-bit scorer recomputes the exact high-bit contribution. The multi-bit scorer reuses a valid high-bit inner product. By default the search has no fixed cap on full evaluations. Set <code>hgraph.rabitq_rerank_candidates</code> to impose a hard cap of at least k, including during fallback. This layout requires reranking, implicitly enables filter scanning and uses the direct fused traversal loop. Range, iterator and custom-distance queries are unsupported. When an <code>external_supplement</code> index has a conjugate graph, set <code>use_conjugate_graph_search=false</code> on queries to keep full-code reads within the rerank budget.</p>
-<p>Each query expands the graph on one thread, including when <code>parallelism</code> exceeds one. The disk backend can issue multiple candidate reads per batch. The external layout always uses the graph scan, including for selective label filters. For this layout, call <code>SetImmutable()</code> before using <code>search_no_lock=true</code> and set <code>parallelism=1</code>. A mutable index rejects lock-free search so a query cannot observe a filter and supplement from different updates.</p>
-<h3 id="hgraph-fused-in-memory-layout"><a class="header" href="#hgraph-fused-in-memory-layout">HGraph fused in-memory layout</a></h3>
-<p>HGraph’s default fused layout, <code>inline</code>, stores each
-bottom-layer node’s neighbors, cluster id, label, x-bit code, and y-bit
-supplement in one cache-line-aligned record. The specialized
-HGraph search loop reads the record directly and prefetches graph links and
-quantized codes together. The codec uses 16 reproducibly trained residual
-clusters.</p>
-<p>For latency-sensitive single-query searches, <code>rabitq_use_fht: true</code> selects
-FHT/Kac rotation in place of the dense random orthogonal matrix. This option
-is independent of <code>rabitq_fused_datacell</code>. Both options must be set before
-<code>Build</code>; changing an existing dense-rotation or ordinary split index requires
-a rebuild. They cannot be enabled through search parameters.</p>
-<p>By default, fused HGraph trains the base RaBitQ quantizer and fused KMeans codec on at most 65,536
-vectors. When <code>train_sample_count</code> is smaller than the dataset, it selects that many vectors using
-fixed-seed uniform reservoir sampling. Increasing the value can improve cluster-centroid quality at
-the cost of build time and temporary training memory; set it to at least the dataset size to train
-on all vectors.</p>
-<p>This option creates an incrementally mutable in-memory index. After <code>Build</code> or
-Deserialize, it supports <code>Add</code>, mark remove, vector/id/attribute/extra-info
-updates, search (including filters, iterators, range search, and concurrent
-queries), distance-by-id, memory statistics, and serialization/deserialization.
-Force remove, merge, tune, clone, model export, and build-cache import/export
-remain unsupported. <code>Build</code> and Deserialize leave the index mutable and retain
-the search and per-node locks. Call <code>SetImmutable</code> explicitly when no more
-mutations are needed; this terminal transition removes those locks from the
-search path, and later mutations are rejected.</p>
-<p>Each record starts with a 4-byte neighbor count followed by plain
-<code>InnerIdType</code> neighbor IDs. There is no node version and no version encoding in
-neighbor IDs. Cluster id, aligned external label, filter code, and supplement
-follow; the record stride remains rounded up to a 64-byte boundary. Storage can
-grow during <code>Build</code> and later <code>Add</code> operations.</p>
-<p>The optimized build uses temporary SQ8 scalar codes for symmetric base-to-base
-graph construction, then discards them. The completed index keeps only the
-fused RaBitQ records. Post-build <code>Add</code> decodes fused records on demand for
-pairwise graph updates, so it does not retain an SQ8 or raw-vector copy; batch
-adds are preferable when insertion throughput matters.</p>
-<p>For <code>graph_type="pipnn"</code>, fused HGraph preencodes the batch in parallel and reuses
-those bytes when publishing the index, so each input is encoded once. The temporary
-code buffer grows with the input batch. When all input labels are accepted, it is
-released before PiPNN builds the bottom graph.</p>
-<p>The fused layout is opt-in and has stricter constraints than ordinary split
-storage:</p>
-<ul>
-<li><code>1 &lt;= x &lt;= 4</code>, <code>y &gt;= 1</code>, and <code>x + y &lt;= 8</code>.</li>
-<li>The metric must be L2 or inner product.</li>
-<li>The inline layout keeps the graph, filter codes, and supplement codes in memory.</li>
-<li><code>deduplicate_storage</code>, removal metadata, reverse edges, and force remove must be disabled.</li>
-<li>Inline fused indexes support MCI companions with <code>use_mci: true</code>; see <a href="../indexes/hgraph.html#fused-rabitq-with-mci-selectivity-routing">fused MCI routing</a>.</li>
-<li>PCA is not supported; omit <code>rabitq_pca_dim</code> or set it to <code>0</code>.</li>
-<li>The legacy v0.14 serialization format is not supported.</li>
-<li>The fused slab wire format is versioned independently. The current format
-intentionally rejects earlier development formats that contained node
-versions and remove flags.</li>
-</ul>
-<p>Indexes created without this option keep their existing layout, behavior, and
-serialization format.</p>
-<p>Enable the filter/lower-bound search path with:</p>
+<p>At query time, enable the <code>x</code>-bit filter and lower-bound search path on HGraph or Pyramid (IVF scans <code>x</code> filter bits automatically and forwards <code>ivf.factor * topk</code> candidates to <code>y</code>-bit reranking):</p>
 <pre><code class="language-json">{
     "hgraph": {
         "ef_search": 200,
-        "parallelism": 4,
         "rabitq_one_bit_search": true,
         "rabitq_error_rate": 1.9
     }
 }
 </code></pre>
-<p>For Pyramid, put the equivalent search controls under <code>pyramid</code>:</p>
 <pre><code class="language-json">{
-    "pyramid": {
-        "ef_search": 200,
-        "rabitq_one_bit_search": true,
-        "rabitq_error_rate": 1.9
+    "ivf": {
+        "scan_buckets_count": 32,
+        "factor": 10.0
     }
 }
 </code></pre>
-<p>The external search key is named <code>rabitq_one_bit_search</code>, but on a split index
-it uses all <code>x</code> filter bits configured by <code>rabitq_bits_per_dim_base</code>.
-<code>hgraph.rabitq_error_rate</code> and <code>pyramid.rabitq_error_rate</code> override the index
-default for their respective searches without requiring a rebuild. Native
-fused HGraph records store the geometric error scale before this multiplier is
-applied. HNSW-compatible fused <code>1+7</code> records retain metadata scaled by the
-canonical default and apply an override as a ratio at query time.</p>
-<p>IVF bucket scans use the configured <code>x</code> filter bits automatically; no
-<code>rabitq_one_bit_search</code> switch is needed. The <code>ivf.factor</code> parameter controls
-how many filter-stage candidates (<code>factor * topk</code>) proceed to supplement
-reranking.</p>
-<h2 id="search-pipeline"><a class="header" href="#search-pipeline">Search pipeline</a></h2>
-<p>The split search path has four stages:</p>
-<ol>
-<li>The query is transformed and normalized once. Residual IVF builds one shared
-HighAcc lookup table from the original transformed query.</li>
-<li>IVF bucket scanning reads only the packed x-bit filter record and emits a
-distance estimate plus the reusable quantized filter inner product.</li>
-<li>IVF retains <code>factor * topk</code> candidates by filter distance. The candidate heap
-carries the source bucket, offset, and version needed to validate the saved
-inner product under concurrent updates.</li>
-<li>Reranking reads only the y-bit supplement on the valid fast path and combines
-it with the saved filter contribution. Packed x bits are reread only by the
-correctness fallback for an invalid or stale candidate.</li>
-</ol>
-<h2 id="encoding-and-bit-planes"><a class="header" href="#encoding-and-bit-planes">Encoding and bit planes</a></h2>
-<p>Let:</p>
-<pre><code class="language-text">d       = transformed dimension
-x       = filter bits per dimension
-y       = supplement bits per dimension
-B       = x + y
-P       = ceil(d / 8), bytes in one bit plane
-q_i     = transformed and normalized query coordinate
-u_i     = unsigned B-bit base code, 0 &lt;= u_i &lt; 2^B
-</code></pre>
-<p>The centered full code is:</p>
-<pre><code class="language-text">c_B = (2^B - 1) / 2
-z_i = u_i - c_B
-N_B = sqrt(sum_i z_i^2)
-</code></pre>
-<p><code>PackIntoPlanes</code> stores each logical bit of <code>u_i</code> in a separate bit plane.
-The split is defined by:</p>
-<pre><code class="language-text">f_i = floor(u_i / 2^y)    # top x bits
-s_i = u_i mod 2^y         # low y bits
-u_i = 2^y * f_i + s_i
-</code></pre>
-<p>The physical order keeps the most significant filter planes contiguous:</p>
-<pre><code class="language-text">filter record:     logical B-1, B-2, ..., B-x
-supplement record: logical 0, 1, ..., y-1
-</code></pre>
-<p>This order lets traversal scan exactly <code>x * P</code> plane bytes and lets reorder
-fetch exactly <code>y * P</code> additional plane bytes, excluding metadata and alignment.</p>
-<h2 id="datacell-layout"><a class="header" href="#datacell-layout">Datacell layout</a></h2>
-<p><code>RaBitQSplitDataCell</code> owns two <code>RaBitQSplitCodeStorage</code> instances.</p>
-<h3 id="filter-record"><a class="header" href="#filter-record">Filter record</a></h3>
-<p>The filter record in <code>x_bit_cell_</code> contains:</p>
-<pre><code class="language-text">x high bit planes
-base norm
-filter-code norm when x &gt; 1
-optional MRQ residual norm
-optional raw norm for IP/cosine
-lower-bound error
-filter approximation error
-</code></pre>
-<p>For one vector, its plane payload is:</p>
-<pre><code class="language-text">FilterPlanesSize = x * ceil(d / 8)
-</code></pre>
-<p>The filter record is the hot traversal record. Graph search and prefetch do
-not need the supplement record while the x-bit estimate is valid.</p>
-<h3 id="supplement-record"><a class="header" href="#supplement-record">Supplement record</a></h3>
-<p>The supplement record in <code>supplement_cell_</code> contains:</p>
-<pre><code class="language-text">y low bit planes
-full-code norm
-full-code approximation error
-remaining metadata required by the selected metric and transforms
-</code></pre>
-<p>Its plane payload is:</p>
-<pre><code class="language-text">SupplementPlanesSize = y * ceil(d / 8)
-</code></pre>
-<p>The complete code payload is approximately <code>(x+y) * d / 8</code> bytes per vector,
-plus aligned norms, errors, and optional transform metadata.</p>
-<h2 id="x-bit-filter-estimate-and-lower-bound"><a class="header" href="#x-bit-filter-estimate-and-lower-bound">X-bit filter estimate and lower bound</a></h2>
-<p>The filter code for coordinate <code>i</code> is <code>f_i</code> in <code>[0, 2^x - 1]</code>. Define:</p>
-<pre><code class="language-text">c_x   = (2^x - 1) / 2
-N_x   = sqrt(sum_i (f_i - c_x)^2)
-S_x   = sum_i q_i * f_i
-Q_sum = sum_i q_i
-rho_x = (S_x - c_x * Q_sum) / N_x
-</code></pre>
-<p>During index construction, RaBitQ stores the absolute filter approximation
-error <code>E_x</code> and the geometric error scale:</p>
-<pre><code class="language-text">E_safe    = clamp(abs(E_x), 1e-5, 1)
-epsilon_x = sqrt(max(0, 1 - E_safe^2) / max(1, d - 1))
-</code></pre>
-<p>The corrected filter inner-product estimate is:</p>
-<pre><code class="language-text">rho_hat_x = rho_x / abs(E_x)
-</code></pre>
-<p>For L2, with base norm <code>N_o</code> and query norm <code>N_q</code>, the x-bit distance and
-lower bound are:</p>
-<pre><code class="language-text">D_x = N_o^2 + N_q^2 - 2 * N_o * N_q * rho_hat_x
+<h3 id="c17-snippet"><a class="header" href="#c17-snippet">C++17 snippet</a></h3>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
-LB = D_x
-     - 2 * N_o * N_q * rabitq_error_rate * epsilon_x / abs(E_x)
-</code></pre>
-<p>The implementation subtracts a small floating-point guard from <code>LB</code>. IP and
-cosine apply the corresponding metric conversion to the error term.</p>
-<p>The lower bound is used only to reject candidates safely. <code>D_x</code> remains the
-traversal estimate, while the final ranking uses the <code>x+y</code> distance.</p>
-<h2 id="ivf-1-bit-2-bit-and-3-bit-32-vector-fastscan-layout"><a class="header" href="#ivf-1-bit-2-bit-and-3-bit-32-vector-fastscan-layout">IVF 1-bit, 2-bit, and 3-bit 32-vector FastScan layout</a></h2>
-<p>When IVF split storage uses <code>x</code> from 1 through 3, <code>RaBitQSplitBucketDataCell</code>
-packages each bucket in groups of 32 candidates. These bucket-local packed
-blocks are the only persistent filter-code layout and contain the SIMD-oriented
-filter planes plus compact metadata. Single-lane x bits are unpacked from the
-block only for correctness fallback or full-code access by ID. Supplement
-reranking normally reads only the separate y-bit record.</p>
-<p>Let <code>G = ceil(d / 8) * 2</code> be the number of four-dimensional groups in one
-bitplane. Each group stores one four-bit mask per candidate. For every group,
-the 32 masks are transposed into 16 bytes. The low nibbles represent candidates
-<code>0..15</code>, the high nibbles represent candidates <code>16..31</code>, and both halves use
-the lane order <code>0, 8, 1, 9, ..., 7, 15</code>. Multiple bitplanes remain separate
-and contiguous in plane-major order.</p>
-<p>For <code>x = 1</code>, each group has the 16-entry subset-sum table:</p>
-<pre><code class="language-text">LUT_g[m] = sum(q_(4g+j) for j in [0, 3] when bit_j(m) is set)
-</code></pre>
-<p>For <code>x = 2</code> or <code>x = 3</code>, let bitplane zero be the most significant plane. The
-centered lookup table is:</p>
-<pre><code class="language-text">weight(x, p) = 2^(x - p - 2)
-LUT_(p,g)[m] = weight(x, p) * sum((2 * bit_j(m) - 1) * q_(4g+j))
-</code></pre>
-<p>The plane weights are <code>{1, 0.5}</code> for two bits and <code>{2, 1, 0.5}</code> for three
-bits. Coordinates beyond <code>d</code> are zero.</p>
-<p>One-bit and two-bit scans use one query-wide unsigned-byte quantizer. Three-bit
-scans quantize each plane independently, preventing the low-weight plane from
-losing effective precision to the four-times-wider range of the high plane:</p>
-<pre><code class="language-text">delta[p] = (v_max[p] - v_min[p]) / 255
-plane_sum[p] ~= G * v_min[p] + delta[p] * sum LUT_u8[p][code]
-centered_ip ~= plane_sum[0] + plane_sum[1] + plane_sum[2]
-</code></pre>
-<p>The three-bit scanner invokes <code>PQFastScanLookUp32</code> once for each contiguous
-plane. This keeps the same <code>3 * G</code> total shuffle groups and packed-code size as
-a single combined scan, while allowing separate dequantization scales.</p>
-<p>For one bit, the lookup sum is converted to the normalized binary inner
-product with <code>sum(q)</code> and <code>sqrt(d)</code>. For two and three bits, it is already the
-centered inner product and is divided by the stored filter-code norm. All paths
-then use the stored RaBitQ norm and error metadata to recover the filter-stage
-distance.</p>
-<p>The packed filter planes are followed by the metadata for all 32 candidates.
-A final bucket block with fewer than 32 vectors is zero-padded, while the
-scanner returns only valid candidates. Runtime dispatch selects generic, SSE,
-AVX2, or AVX-512 code. The dequantized byte-LUT result is saved as <code>S_x</code> and reused in the final
-<code>x+y</code> estimate, so filtering and reranking share the same LUT quantization error. Wider filter widths continue to use the
-bit-plane batch paths.</p>
-<p>Example configurations are:</p>
-<pre><code class="language-json">{
-    "rabitq_bits_per_dim_base": 1,
-    "rabitq_bits_per_dim_precise": 7,
-    "rabitq_bits_per_dim_query": 32
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+int main() {
+    constexpr int64_t dim = 128;
+    constexpr int64_t num_vectors = 512;
+    std::vector&lt;int64_t&gt; ids(num_vectors);
+    std::vector&lt;float&gt; vectors(num_vectors * dim);
+    for (int64_t i = 0; i &lt; num_vectors; ++i) {
+        ids[i] = i;
+        for (int64_t d = 0; d &lt; dim; ++d) {
+            vectors[i * dim + d] = static_cast&lt;float&gt;((i * 11 + d) % 43) * 0.02F;
+        }
+    }
+
+    const std::string build_params = R"({
+        "dtype": "float32",
+        "metric_type": "l2",
+        "dim": 128,
+        "index_param": {
+            "base_quantization_type": "rabitq",
+            "precise_quantization_type": "rabitq",
+            "use_reorder": true,
+            "rabitq_bits_per_dim_query": 32,
+            "rabitq_bits_per_dim_base": 3,
+            "rabitq_bits_per_dim_precise": 5,
+            "rabitq_use_fht": true,
+            "max_degree": 32,
+            "ef_construction": 200
+        }
+    })";
+    auto index = vsag::Factory::CreateIndex("hgraph", build_params).value();
+
+    auto base = vsag::Dataset::Make();
+    base-&gt;NumElements(num_vectors)-&gt;Dim(dim)-&gt;Ids(ids.data())
+        -&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    index-&gt;Build(base);
+
+    auto query = vsag::Dataset::Make();
+    query-&gt;NumElements(1)-&gt;Dim(dim)-&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    const std::string search_params = R"({
+        "hgraph": {
+            "ef_search": 100,
+            "rabitq_one_bit_search": true,
+            "rabitq_error_rate": 1.9
+        }
+    })";
+    auto res = index-&gt;KnnSearch(query, 5, search_params).value();
+    std::cout &lt;&lt; "top-1 id=" &lt;&lt; res-&gt;GetIds()[0] &lt;&lt; "\n";
+    return 0;
 }
 </code></pre>
-<pre><code class="language-json">{
-    "rabitq_bits_per_dim_base": 2,
-    "rabitq_bits_per_dim_precise": 6,
-    "rabitq_bits_per_dim_query": 32
-}
-</code></pre>
-<pre><code class="language-json">{
-    "rabitq_bits_per_dim_base": 3,
-    "rabitq_bits_per_dim_precise": 5,
-    "rabitq_bits_per_dim_query": 32
-}
-</code></pre>
-<h3 id="gist1m-comparison"><a class="header" href="#gist1m-comparison">GIST1M comparison</a></h3>
-<p>The following results compare traditional 8-bit IVF RaBitQ with the split
-layouts on <code>gist-960-euclidean.hdf5</code> (1,000,000 base vectors, 960 dimensions,
-L2). The index used 1,024 buckets, 100,000 training samples, 16 build threads,
-and <code>rabitq_bits_per_dim_query = 32</code>. Search used one thread, 32 scanned
-buckets, <code>factor = 10</code>, top-10, and 5,000 measured queries. The split search
-results include the 32-vector FastScan layout described above.</p>
+<p>See <code>examples/cpp/323_index_hgraph_rabitq_split.cpp</code> for a complete runnable demo loading one snapshot across pure in-memory, pure on-disk, and hybrid IO modes.</p>
+<h2 id="parameters"><a class="header" href="#parameters">Parameters</a></h2>
+<h3 id="build-parameters-index_param"><a class="header" href="#build-parameters-index_param">Build parameters (<code>index_param</code>)</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Layout</th><th style="text-align: right">Build time (s)</th><th style="text-align: right">Build TPS</th><th style="text-align: right">Index memory (bytes)</th><th style="text-align: right">Search QPS</th><th style="text-align: right">Avg latency (ms)</th><th style="text-align: right">Recall@10</th></tr>
+<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td>Traditional RaBitQ 8-bit</td><td style="text-align: right">150.742</td><td style="text-align: right">6,633.840</td><td style="text-align: right">1,284,595,208</td><td style="text-align: right">17.767</td><td style="text-align: right">56.280</td><td style="text-align: right">0.9197</td></tr>
-<tr><td>Split RaBitQ 1+7</td><td style="text-align: right">551.701</td><td style="text-align: right">1,812.576</td><td style="text-align: right">1,450,355,304</td><td style="text-align: right">118.333</td><td style="text-align: right">8.447</td><td style="text-align: right">0.9019</td></tr>
-<tr><td>Split RaBitQ 2+6</td><td style="text-align: right">509.431</td><td style="text-align: right">1,962.974</td><td style="text-align: right">1,582,237,512</td><td style="text-align: right">74.786</td><td style="text-align: right">13.368</td><td style="text-align: right">0.9128</td></tr>
-<tr><td>Split RaBitQ 3+5</td><td style="text-align: right">496.873</td><td style="text-align: right">2,012.589</td><td style="text-align: right">1,702,580,248</td><td style="text-align: right">67.892</td><td style="text-align: right">14.726</td><td style="text-align: right">0.9094</td></tr>
+<tr><td><code>base_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Set to <code>"rabitq"</code> to select RaBitQ base encoding.</td></tr>
+<tr><td><code>precise_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>Set to <code>"rabitq"</code> alongside <code>rabitq_bits_per_dim_precise</code> to activate <code>x+y</code> split storage.</td></tr>
+<tr><td><code>use_reorder</code></td><td>bool</td><td><code>false</code></td><td>Enable (<code>true</code>) so final candidate ranking evaluates all <code>x + y</code> bits.</td></tr>
+<tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td><code>1</code></td><td>Filter bit width <code>x</code> (<code>1 &lt;= x &lt;= 8</code>) read during graph hops or bucket scans.</td></tr>
+<tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>unset</td><td>Supplement bit width <code>y</code> (<code>1 &lt;= y &lt;= 8</code>, <code>x + y &lt;= 8</code>) fetched during reranking.</td></tr>
+<tr><td><code>rabitq_bits_per_dim_query</code></td><td>int</td><td><code>32</code></td><td>Query quantization width; split storage requires <code>32</code>.</td></tr>
+<tr><td><code>rabitq_error_rate</code></td><td>float</td><td><code>1.9</code></td><td>Positive default multiplier on the <code>x</code>-bit lower-bound error term.</td></tr>
+<tr><td><code>rabitq_use_fht</code></td><td>bool</td><td><code>false</code></td><td>Use Fast Hadamard rotation (<code>O(dim log dim)</code>) instead of a dense orthogonal matrix.</td></tr>
+<tr><td><code>rabitq_pca_dim</code></td><td>int</td><td><code>0</code></td><td>Optional PCA reduction dimension (<code>0</code> disables PCA; unsupported with Tier 3 <code>rabitq_fused_datacell</code>).</td></tr>
+<tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td>Accelerate multi-bit build encoding via CAQ rounds and scalar SIMD graph construction.</td></tr>
+<tr><td><code>fast_encode_rabitq_rounds</code></td><td>int</td><td><code>6</code></td><td>CAQ coordinate-adjustment rounds in <code>[1, 32]</code> when <code>fast_encode_rabitq</code> is <code>true</code>.</td></tr>
+<tr><td><code>base_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td>IO backend for the <code>x</code>-bit filter store (and <code>y</code>-bit supplement when <code>base_supplement_io_type</code> is unset).</td></tr>
+<tr><td><code>base_supplement_io_type</code></td><td>string</td><td>unset</td><td>Optional separate IO backend (such as <code>"async_io"</code> or <code>"buffer_io"</code>) for the <code>y</code>-bit supplement store.</td></tr>
+<tr><td><code>base_file_path</code></td><td>string</td><td><code>""</code></td><td>Base file prefix for disk-backed filter and derived supplement files.</td></tr>
+<tr><td><code>base_supplement_file_path</code></td><td>string</td><td><code>""</code></td><td>Optional explicit file path for disk-backed <code>y</code>-bit supplement records.</td></tr>
 </tbody>
 </table>
 </div>
-<p>These numbers are a single-machine comparison rather than a universal
-performance guarantee. Split storage spends more time building two code
-streams and keeps a bucket-local FastScan copy in memory. In return, its
-filter scan avoids reading the full 8-bit code for every candidate. On this
-workload, 2+6 provides the closest recall to traditional 8-bit RaBitQ while
-improving search throughput by about 4.2 times; 1+7 maximizes throughput with
-a larger recall trade-off.</p>
-<h2 id="query-lookup-table-and-simd"><a class="header" href="#query-lookup-table-and-simd">Query lookup table and SIMD</a></h2>
-<p>For <code>x = 2</code> and <code>x = 3</code>, the query computer builds a FastScan-style byte
-lookup table. Each table row corresponds to eight query coordinates and has
-256 entries:</p>
-<pre><code class="language-text">LUT[block][byte_value]
-    = sum of q_i for the set bits in byte_value within that 8-D block
-</code></pre>
-<p>Each filter plane then contributes one lookup per byte instead of decoding
-eight coordinates separately. Binary weights combine the x planes into
-<code>S_x</code>.</p>
-<p>The AVX2 and AVX512 kernels gather multiple lookup entries at once and also
-provide a batch-of-four path. The scalar implementation is kept as the
-portable fallback. The relevant entry points are:</p>
-<ul>
-<li><code>RaBitQFloatMultiBitIPByLookup</code></li>
-<li><code>RaBitQFloatMultiBitIPBatch4ByLookup</code></li>
-<li><code>RaBitQFloatBuildByteIPLookupTable</code></li>
-</ul>
-<p>An x-bit width outside the specialized set remains supported through the
-generic bit-plane computation path.</p>
-<h2 id="reorder-scans-only-y-supplement-bits"><a class="header" href="#reorder-scans-only-y-supplement-bits">Reorder scans only y supplement bits</a></h2>
-<p>The full unsigned code satisfies:</p>
-<pre><code class="language-text">sum_i q_i * u_i
-    = 2^y * sum_i q_i * f_i
-      + sum_i q_i * s_i
-</code></pre>
-<p>For <code>x &gt;= 2</code>, the fused HGraph and Pyramid root KNN paths carry the exact
-x-bit filter inner product from traversal to reorder. The reranker consumes the hint
-when reading the supplement, so full rerank computes only
-the second term from the y supplement planes. For L2 with an x-bit lookup
-filter, HGraph, IVF, and Pyramid pass the previously computed filter distance to
-reorder as a hint. <code>ComputeDistWithSplitCodeAndFilterDist</code> recovers the first
-term from that hint and computes only the second term from the y supplement
-planes:</p>
-<pre><code class="language-text">full contribution = shifted filter contribution + supplement contribution
-</code></pre>
-<p>Thus fused <code>2+y</code>, <code>3+y</code>, and <code>4+y</code> indexes reuse the exact x-bit filter inner
-product and scan only the y supplement planes for each reranked candidate. The
-fused HGraph and Pyramid root searches share this candidate record. Ordinary
-split search uses distance/ID candidates. The fused <code>1+y</code> traversal uses a four-bit query bit-plane and
-popcount approximation; precise reranking recomputes its exact one-bit
-contribution because the approximate value is not an exact full-distance
-hint. If a usable hint is unavailable, the code computes the same final
-distance directly from both split records.</p>
-<h2 id="memory-disk-and-hybrid-io"><a class="header" href="#memory-disk-and-hybrid-io">Memory, disk, and hybrid IO</a></h2>
-<p>Both records use the base IO type unless a separate supplement IO type is
-configured.</p>
-<h3 id="both-records-in-memory"><a class="header" href="#both-records-in-memory">Both records in memory</a></h3>
+<h3 id="search-parameters"><a class="header" href="#search-parameters">Search parameters</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Host object</th><th>Type</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rabitq_one_bit_search</code></td><td><code>hgraph</code>, <code>pyramid</code></td><td>bool</td><td><code>false</code> (<code>hgraph</code>), <code>true</code> (<code>pyramid</code> split)</td><td>Activate <code>x</code>-bit filter traversal and lower-bound candidate pruning (uses all <code>x</code> filter bits).</td></tr>
+<tr><td><code>rabitq_error_rate</code></td><td><code>hgraph</code>, <code>pyramid</code></td><td>float</td><td>build <code>rabitq_error_rate</code></td><td>Per-query positive lower-bound error multiplier override; requires no index rebuild.</td></tr>
+<tr><td><code>factor</code></td><td><code>ivf</code></td><td>float</td><td><code>2.0</code></td><td>Retains <code>factor * topk</code> filter-stage candidates from scanned IVF buckets for <code>y</code>-bit supplement reranking.</td></tr>
+</tbody>
+</table>
+</div>
+<p>On <a href="../indexes/simq.html">SIMQ</a>, static multi-vector split reranking is configured via <code>"rerank_quantization_type": "rabitq_split"</code> with <code>rabitq_bits_per_dim_base</code> (<code>x</code> in <code>[1, 7]</code>), <code>rabitq_bits_per_dim_precise</code> (<code>y</code> in <code>[1, 7]</code>, <code>x + y &lt;= 8</code>), and runtime <code>"rabitq_pruning": true</code>.</p>
+<h2 id="memory-disk-and-hybrid-io-modes"><a class="header" href="#memory-disk-and-hybrid-io-modes">Memory, disk, and hybrid IO modes</a></h2>
+<p>Both split records share <code>base_io_type</code> unless <code>base_supplement_io_type</code> overrides the <code>y</code>-bit supplement backend:</p>
+<ol>
+<li><strong>Pure in-memory</strong> (lowest latency):
 <pre><code class="language-json">{
     "base_io_type": "block_memory_io"
 }
 </code></pre>
-<h3 id="both-records-on-disk-ordinary-split"><a class="header" href="#both-records-on-disk-ordinary-split">Both records on disk (ordinary split)</a></h3>
+</li>
+<li><strong>Pure on-disk</strong> (ordinary split; VSAG creates separate backing files for filter and supplement records, falling back from <code>async_io</code> to buffered file IO when <code>libaio</code> is unavailable):
 <pre><code class="language-json">{
     "base_io_type": "async_io",
     "base_file_path": "/data/hgraph_rabitq_split"
 }
 </code></pre>
-<p>VSAG creates separate backing paths for the filter and supplement records.</p>
-<h3 id="filter-in-memory-supplement-on-disk"><a class="header" href="#filter-in-memory-supplement-on-disk">Filter in memory, supplement on disk</a></h3>
+</li>
+<li><strong>Hybrid RAM filter + disk supplement</strong> (recommended low-RAM setup — <code>x</code>-bit graph hops or IVF FastScan blocks stay in memory while batched reads fetch only <code>y</code>-bit supplements during reranking):
 <pre><code class="language-json">{
     "base_io_type": "block_memory_io",
     "base_supplement_io_type": "async_io",
-    "base_file_path": "/data/hgraph_rabitq_split"
+    "base_file_path": "/data/hgraph_rabitq_split",
+    "base_supplement_file_path": "/data/hgraph_rabitq_split.supplement"
 }
 </code></pre>
-<p>The supported mixed-IO combination keeps <code>x_bit_cell_</code> in block memory and
-places <code>supplement_cell_</code> in async IO. During batched reorder, the filter
-record is read by direct pointer while <code>MultiRead</code> fetches only supplement
-records. <code>base_supplement_file_path</code> may be set explicitly; otherwise VSAG
-derives a supplement path from <code>base_file_path</code>.</p>
-<h2 id="serialization-and-loading"><a class="header" href="#serialization-and-loading">Serialization and loading</a></h2>
-<p>Use the normal index-level serialization API. Applications do not need to
-persist the two records independently.</p>
-<pre><code class="language-cpp">std::ofstream out("/path/to/index.bin", std::ios::binary);
-auto serialized = index-&gt;Serialize(out);
-
-auto loaded = vsag::Factory::CreateIndex("hgraph", index_params).value();
-std::ifstream in("/path/to/index.bin", std::ios::binary);
-auto deserialized = loaded-&gt;Deserialize(in);
-</code></pre>
-<p>The split datacell serializes, in order:</p>
-<ol>
-<li>Base datacell state and supplement IO type.</li>
-<li>Filter storage.</li>
-<li>Supplement storage.</li>
-<li>RaBitQ quantizer state.</li>
+</li>
 </ol>
-<p>Create the destination index with parameters compatible with the serialized
-index, especially <code>dim</code>, <code>metric_type</code>, x/y bit widths, and query bits.
-Changing an encoded parameter requires rebuilding the index. Tuning only the
-search-time <code>hgraph.rabitq_error_rate</code> or <code>pyramid.rabitq_error_rate</code> does not.</p>
-<p>For a fused index, the codec model is serialized with the split datacell and
-the per-node codes are serialized once as part of the bottom-graph slab.
-Ordinary and streaming round trips preserve this layout without creating a
-second count-scaled copy of the split codes.</p>
-<h2 id="implementation-map"><a class="header" href="#implementation-map">Implementation map</a></h2>
+<p>Use standard index persistence (<code>SerializeStreaming</code> / <code>Index::Load</code> or <code>Serialize</code> / <code>Deserialize</code>; see <a href="../scenarios/persistence.html">Persistence and Serialization</a>) to save and reload split indexes as a single snapshot. When calling <code>Deserialize</code> into a pre-created index, match <code>dim</code>, <code>metric_type</code>, <code>x</code>, <code>y</code>, and <code>rabitq_bits_per_dim_query: 32</code> while choosing your target IO mode.</p>
+<h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/quantization/rabitq-hyperplane.svg" alt="RaBitQ: encode each coordinate by its sign relative to a random hyperplane"><span class="img-wrapper"><img src="../figures/quantization/rabitq-hyperplane.svg" alt="RaBitQ: encode each coordinate by its sign relative to a random hyperplane"></span></label></p>
+<p>Each <code>B = x + y</code> unsigned code <code>u_i = 2^y * f_i + s_i</code> is split into its top <code>x</code> most-significant bit planes (<code>x * ceil(d / 8)</code> payload bytes plus norm and error scalars in the filter record) and its bottom <code>y</code> bit planes (<code>y * ceil(d / 8)</code> payload bytes plus full-code metadata in the supplement record). On HGraph and Pyramid (<code>rabitq_one_bit_search: true</code>), byte lookup-table or popcount SIMD kernels score <code>x</code>-bit filter estimates and retain candidates whose geometric lower bound (<code>rabitq_error_rate</code>) can improve the top-<code>k</code> heap. On IVF with <code>x</code> in <code>1..3</code>, each bucket transposes 32 candidates into SIMD FastScan blocks (require <code>buckets_per_data: 1</code> and <code>graph_build_threshold: 0</code>) and forwards the best <code>factor * topk</code> candidates. During reranking, <code>x &gt;= 2</code> paths reuse the saved <code>x</code>-bit filter inner product so reranking reads and evaluates only the <code>y</code> supplement bit planes to recover the full <code>x+y</code>-bit distance.</p>
+<h2 id="constraints-and-pitfalls"><a class="header" href="#constraints-and-pitfalls">Constraints and pitfalls</a></h2>
+<ul>
+<li><strong>Bit-width bounds:</strong> <code>1 &lt;= x &lt;= 8</code>, <code>1 &lt;= y &lt;= 8</code>, <code>x + y &lt;= 8</code>, and <code>rabitq_bits_per_dim_query: 32</code> are mandatory. Omitting <code>rabitq_bits_per_dim_precise</code> selects single-record <a href="rabitq.html">RaBitQ</a> instead of split storage.</li>
+<li><strong>Keep <code>use_reorder: true</code>:</strong> disabling reorder discards the <code>y</code>-bit supplement during ranking and scores queries solely on the <code>x</code>-bit filter approximation.</li>
+<li><strong>Rebuild vs. runtime tuning:</strong> changing <code>x</code>, <code>y</code>, <code>metric_type</code>, <code>rabitq_use_fht</code>, or <code>rabitq_pca_dim</code> requires rebuilding the index; adjusting <code>hgraph.rabitq_error_rate</code>, <code>pyramid.rabitq_error_rate</code>, or <code>ivf.factor</code> takes effect per query.</li>
+</ul>
+<h2 id="experimental-and-legacy-variants-tier-3"><a class="header" href="#experimental-and-legacy-variants-tier-3">Experimental and legacy variants (Tier 3)</a></h2>
+<h3 id="fused-graph-and-split-code-layouts-rabitq_fused_-experimental"><a class="header" href="#fused-graph-and-split-code-layouts-rabitq_fused_-experimental">Fused graph and split-code layouts (<code>rabitq_fused_*</code>) <code>[Experimental]</code></a></h3>
+<p>On <a href="../indexes/hgraph.html">HGraph</a> and <a href="../indexes/pyramid.html">Pyramid</a>, opt-in fused layouts co-locate bottom-layer or root-layer graph neighbor lists with split RaBitQ codes inside 64-byte-aligned records so a single cache-line prefetch brings in adjacency links and filter bits together:</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Area</th><th>File / entry point</th></tr>
+<tr><th>Parameter</th><th>Location</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td>External x/y parameter mapping</td><td><code>hgraph_param_mapping.cpp</code>, <code>pyramid.cpp</code></td></tr>
-<tr><td>Split record ownership and IO</td><td><code>src/datacell/rabitq_split_datacell.h</code></td></tr>
-<tr><td>Plane layout and code splitting</td><td><code>RaBitQuantizer::StoredPlaneIndex</code>, <code>SplitCode</code></td></tr>
-<tr><td>Filter estimate and lower bound</td><td><code>ComputeDistWithOneBitLowerBound</code></td></tr>
-<tr><td>Direct split distance</td><td><code>ComputeDistWithSplitCode</code></td></tr>
-<tr><td>Reorder using the filter-distance hint</td><td><code>ComputeDistWithSplitCodeAndFilterDist</code>, <code>ComputeDistWithSplitCodeAndFilterIP</code></td></tr>
-<tr><td>SIMD dispatch</td><td><code>src/simd/rabitq_simd.cpp</code></td></tr>
-<tr><td>AVX2 / AVX512 lookup kernels</td><td><code>src/simd/avx2.cpp</code>, <code>src/simd/avx512.cpp</code></td></tr>
-<tr><td>Runnable memory/disk/hybrid example</td><td><code>examples/cpp/323_index_hgraph_rabitq_split.cpp</code></td></tr>
+<tr><td><code>rabitq_fused_datacell</code></td><td><code>index_param</code></td><td>bool</td><td><code>false</code></td><td><code>[Experimental]</code> Enable fused graph + split RaBitQ storage on <code>hgraph</code> or <code>pyramid</code>.</td></tr>
+<tr><td><code>rabitq_fused_layout</code></td><td><code>index_param</code></td><td>string</td><td><code>"inline"</code> (<code>hgraph</code>), <code>"external_supplement"</code> (<code>pyramid</code>)</td><td><code>[Experimental]</code> <code>"inline"</code> co-locates neighbors, <code>x</code> bits, and <code>y</code> bits in RAM (<code>hgraph</code> only); <code>"external_supplement"</code> stores <code>y</code> bits separately in RAM or on disk.</td></tr>
+<tr><td><code>rabitq_fused_train_type</code></td><td><code>index_param</code></td><td>string</td><td><code>"kmeans"</code></td><td><code>[Experimental]</code> Residual 16-cluster training algorithm (<code>"kmeans"</code> or <code>"e_means"</code>).</td></tr>
+<tr><td><code>rabitq_rerank_candidates</code></td><td><code>hgraph</code> search</td><td>int</td><td>unset</td><td><code>[Experimental]</code> Hard cap (<code>&gt;= topk</code>) on full <code>x+y</code> evaluations per query for <code>external_supplement</code>.</td></tr>
 </tbody>
 </table>
 </div>
-<h2 id="operational-notes"><a class="header" href="#operational-notes">Operational notes</a></h2>
+<p>Fused layout constraints:</p>
 <ul>
-<li>Pyramid incremental <code>Add</code> reuses decoded scalar codes in bounded, operation-local
-caches during graph traversal and pruning, including after model deserialization.
-No additional parameter is needed; persisted split records remain unchanged.</li>
-<li>Split storage is currently available on HGraph, IVF, and Pyramid and requires
-fp32 query codes. Pyramid enables the one-bit split search path by default for
-split indexes; pass <code>rabitq_one_bit_search: false</code> under <code>pyramid</code> to force the
-standard search path.</li>
-<li><code>l2</code>, <code>ip</code>, and <code>cosine</code> are supported. For <code>x &gt;= 2</code>, the canonical ordinary
-split path and the fused HGraph and Pyramid root paths reuse the exact filter inner product
-for L2 and inner product. Other cases safely compute the full split distance.</li>
-<li>Fused storage supports L2 and inner product. HGraph inline keeps both codes in memory. The external layout on HGraph and Pyramid also supports disk-backed supplements.</li>
-<li>Fused HGraph remains mutable after <code>Build</code> and deserialize. It supports
-post-build <code>Add</code>, mark remove, and vector/id/attribute/extra-info updates, but
-not force remove. Call <code>SetImmutable</code> explicitly for the lock-free read-only
-search path.</li>
-<li>With <code>support_duplicate: true</code>, duplicate build probes and alias-expanding
-queries use the canonical HGraph searcher; the fused slab remains the code
-and graph storage.</li>
-<li>Keep <code>use_reorder: true</code> unless x-bit traversal accuracy alone has been
-validated for the dataset.</li>
-<li>Changing x, y, metric, or transform parameters requires rebuilding the
-index. A search-time <code>hgraph.rabitq_error_rate</code> or
-<code>pyramid.rabitq_error_rate</code> override does not.</li>
-<li>Use <a href="rabitq.html">RaBitQ</a> for the general quantizer description and
-<a href="../indexes/hgraph.html">HGraph</a> and <a href="../indexes/pyramid.html">Pyramid</a> for the
-complete index parameter tables.</li>
+<li><strong>Bit widths and metrics:</strong> requires <code>1 &lt;= x &lt;= 4</code>, <code>y &gt;= 1</code>, <code>x + y &lt;= 8</code>, <code>metric_type</code> in <code>{"l2", "ip"}</code> (<code>cosine</code> and <code>rabitq_pca_dim &gt; 0</code> are unsupported), and in-memory flat graph storage.</li>
+<li><strong>HGraph <code>"inline"</code> lifecycle:</strong> keeps graph, <code>x</code>-bit filter, and <code>y</code>-bit supplement in RAM; supports post-build <code>Add</code>, <code>MARK_REMOVE</code>, updates, range/iterator/filtered search, and optional <a href="../indexes/hgraph_mci_companion.html">HGraph MCI Companion</a> (<code>use_mci: true</code>; see <a href="../indexes/hgraph.html#fused-rabitq-with-mci-selectivity-routing">HGraph fused MCI routing</a>). Call <code>SetImmutable()</code> to drop per-node locks for read-only serving. <code>FORCE_REMOVE</code>, <code>deduplicate_storage</code>, <code>use_reverse_edges</code>, <code>Merge</code>, <code>Tune</code>, and <code>Clone</code> are unsupported.</li>
+<li><strong><code>"external_supplement"</code> lifecycle:</strong> keeps fused neighbors and <code>x</code>-bit filter codes in RAM while placing <code>y</code>-bit supplements in memory or on disk (<code>base_supplement_io_type: "async_io"</code>). On HGraph, <code>external_supplement</code> requires <code>use_reorder: true</code>, runs single-thread graph expansion per query, does not support range or iterator search, and requires <code>SetImmutable()</code> plus <code>parallelism: 1</code> before setting <code>search_no_lock: true</code> (set <code>use_conjugate_graph_search: false</code> if a conjugate graph is present). For Pyramid’s fused root configuration and <code>examples/cpp/115_index_pyramid_fused_split.cpp</code>, see <a href="../indexes/pyramid.html#pyramid-fused-split">Pyramid fused split</a>.</li>
+</ul>
+<h2 id="related-pages"><a class="header" href="#related-pages">Related pages</a></h2>
+<ul>
+<li><a href="./">Quantization overview</a></li>
+<li><a href="rabitq.html">RaBitQ</a></li>
+<li><a href="../scenarios/disk_search.html">Disk-Backed and Low-Memory Search</a></li>
+<li><a href="../indexes/hgraph.html">HGraph</a> · <a href="../indexes/ivf.html">IVF</a> · <a href="../indexes/pyramid.html">Pyramid</a></li>
 </ul>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../quantization/saq.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../quantization/rabitq.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../advanced/quantization_transform.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../quantization/pq.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -805,11 +773,11 @@ complete index parameter tables.</li>
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../quantization/saq.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../quantization/rabitq.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../advanced/quantization_transform.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../quantization/pq.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,22 +524,27 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="search-request--filters"><a class="header" href="#search-request--filters">Search Request &amp; Filters</a></h1>
-<p>This page covers the types that describe <em>how</em> to search: the unified
-<a href="#searchrequest"><code>SearchRequest</code></a>, the filtering primitives <a href="#filter"><code>Filter</code></a> and
-<a href="#bitset"><code>Bitset</code></a>, and the <a href="#iteratorcontext"><code>IteratorContext</code></a> used for incremental search. The
-deprecated <a href="#searchparam-deprecated"><code>SearchParam</code></a> is documented at the end for migration.</p>
+                        <!-- vsag-doc
+tier: 1
+category: api
+status: recommended
+languages: cpp
+-->
+<h1 id="search-request--filters"><a class="header" href="#search-request--filters">Search Request &amp; Filters</a></h1>
+<p>This page documents the public types that configure similarity search and candidate filtering: <a href="#searchrequest"><code>SearchRequest</code></a>, <a href="#filter"><code>Filter</code></a> (plus <code>ConcurrentFilterProvider</code>), <a href="#bitset"><code>Bitset</code></a>, <a href="#iteratorcontext"><code>IteratorContext</code></a>, <a href="#searchsession"><code>SearchSession</code></a>, and the deprecated <a href="#searchparam-deprecated"><code>SearchParam</code></a>.</p>
 <h2 id="searchrequest"><a class="header" href="#searchrequest"><code>SearchRequest</code></a></h2>
-<p>Declared in <code>vsag/search_request.h</code>. <code>SearchRequest</code> is a plain struct that bundles every option for
-<a href="index_class.html#searchwithrequest"><code>Index::SearchWithRequest</code></a>. Fill in the fields you need and leave
-the rest at their defaults.</p>
-<pre><code class="language-cpp">vsag::SearchRequest request;
-request.query_ = query;      // DatasetPtr with one query vector
-request.mode_ = vsag::SearchMode::KNN_SEARCH;
-request.topk_ = 10;
-request.params_str_ = R"({"hgraph": {"ef_search": 100}})";
+<p>Declared in <code>include/vsag/search_request.h</code>. <code>SearchRequest</code> bundles all options for <a href="index_class.html#searchwithrequest"><code>Index::SearchWithRequest</code></a> into one value struct; populate the fields you need and keep defaults for the rest.</p>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
-auto result = index-&gt;SearchWithRequest(request);
+tl::expected&lt;vsag::DatasetPtr, vsag::Error&gt;
+run_knn(const vsag::IndexPtr&amp; index, const vsag::DatasetPtr&amp; query) {
+    vsag::SearchRequest request;
+    request.query_ = query;  // DatasetPtr with one query vector (or batch for HGraph/IVF)
+    request.mode_ = vsag::SearchMode::KNN_SEARCH;
+    request.topk_ = 10;
+    request.params_str_ = R"({"hgraph": {"ef_search": 100}})";
+    return index-&gt;SearchWithRequest(request);
+}
 </code></pre>
 <h3 id="searchmode"><a class="header" href="#searchmode"><code>SearchMode</code></a></h3>
 <pre><code class="language-cpp">enum class SearchMode {
@@ -334,24 +559,30 @@ auto result = index-&gt;SearchWithRequest(request);
 <tr><th>Field</th><th>Type</th><th>Default</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>query_</code></td><td><code>DatasetPtr</code></td><td><code>nullptr</code></td><td>The query. HGraph and IVF KNN requests support multiple query vectors; other requests allow one.</td></tr>
-<tr><td><code>mode_</code></td><td><code>SearchMode</code></td><td><code>KNN_SEARCH</code></td><td>KNN vs. range search.</td></tr>
-<tr><td><code>topk_</code></td><td><code>int64_t</code></td><td><code>10</code></td><td>Neighbors to return (KNN mode). Must be positive.</td></tr>
-<tr><td><code>radius_</code></td><td><code>float</code></td><td><code>0.5</code></td><td>Distance threshold (range mode). Non-negative.</td></tr>
-<tr><td><code>limited_size_</code></td><td><code>int64_t</code></td><td><code>-1</code></td><td>Cap on range results; <code>-1</code> means no limit.</td></tr>
-<tr><td><code>params_str_</code></td><td><code>std::string</code></td><td><code>""</code></td><td>Algorithm-specific search params as JSON (e.g. <code>ef_search</code>).</td></tr>
+<tr><td><code>query_</code></td><td><code>DatasetPtr</code></td><td><code>nullptr</code></td><td>Query vector(s); HGraph and IVF KNN requests also accept multi-row batched queries.</td></tr>
+<tr><td><code>mode_</code></td><td><code>SearchMode</code></td><td><code>KNN_SEARCH</code></td><td>Selects KNN search (<code>KNN_SEARCH</code>) or radius search (<code>RANGE_SEARCH</code>).</td></tr>
+<tr><td><code>topk_</code></td><td><code>int64_t</code></td><td><code>10</code></td><td>Number of nearest neighbors to return in KNN mode (<code>&gt; 0</code>).</td></tr>
+<tr><td><code>threshold_</code></td><td><code>std::optional&lt;float&gt;</code></td><td><code>std::nullopt</code></td><td>Optional inclusive distance ceiling (<code>distance &lt;= *threshold_</code>) in KNN mode.</td></tr>
+<tr><td><code>radius_</code></td><td><code>float</code></td><td><code>0.5F</code></td><td>Maximum distance threshold in range mode (<code>&gt;= 0.0F</code>).</td></tr>
+<tr><td><code>limited_size_</code></td><td><code>int64_t</code></td><td><code>-1</code></td><td>Maximum returned matches in range mode (<code>-1</code> means unlimited).</td></tr>
+<tr><td><code>params_str_</code></td><td><code>std::string</code></td><td><code>""</code></td><td>Algorithm-specific runtime search JSON (such as <code>ef_search</code> or <code>scan_buckets_count</code>).</td></tr>
 </tbody>
 </table>
 </div>
 <h3 id="custom-query-distance-callback"><a class="header" href="#custom-query-distance-callback">Custom query distance callback</a></h3>
-<p><code>distance_batch_func_</code> optionally supplies query-to-vector scores from application code. It receives
-stable external vector IDs, so a closure can keep the query and query-specific state outside VSAG:</p>
-<pre><code class="language-cpp">request.distance_batch_size_ = 32;
-request.distance_batch_func_ = [query](const int64_t* ids, uint64_t count, float* scores) {
-    for (uint64_t i = 0; i &lt; count; ++i) {
-        scores[i] = Score(query, ids[i]);
-    }
-};
+<p><code>distance_batch_func_</code> lets application code score candidate external IDs directly (smaller finite scores rank better), keeping custom query representations outside VSAG:</p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+#include &lt;vsag/vsag.h&gt;
+
+void
+attach_custom_scorer(vsag::SearchRequest&amp; request) {
+    request.distance_batch_size_ = 32;
+    request.distance_batch_func_ = [](const int64_t* ids, uint64_t count, float* scores) {
+        for (uint64_t i = 0; i &lt; count; ++i) {
+            scores[i] = static_cast&lt;float&gt;(ids[i] % 97);
+        }
+    };
+}
 </code></pre>
 <div class="table-wrapper">
 <table>
@@ -359,105 +590,62 @@ request.distance_batch_func_ = [query](const int64_t* ids, uint64_t count, float
 <tr><th>Field</th><th>Type</th><th>Default</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>distance_batch_func_</code></td><td><code>SearchDistanceBatchFunc</code></td><td><code>nullptr</code></td><td>Fills one score for each input external ID, in input order. Smaller finite scores are better.</td></tr>
-<tr><td><code>distance_batch_size_</code></td><td><code>uint64_t</code></td><td><code>1</code></td><td>Maximum IDs passed to one callback invocation. Set this to the scorer’s efficient batch width for batched inference or external data access. Must be positive when a callback is set.</td></tr>
+<tr><td><code>distance_batch_func_</code></td><td><code>SearchDistanceBatchFunc</code></td><td><code>nullptr</code></td><td>Writes one lower-is-better finite score per input external ID in <code>ids[0..count)</code>.</td></tr>
+<tr><td><code>distance_batch_size_</code></td><td><code>uint64_t</code></td><td><code>1</code></td><td>Maximum external IDs passed per callback invocation (<code>&gt;= 1</code> when callback is set).</td></tr>
+<tr><td><code>profile_</code></td><td><code>std::shared_ptr&lt;SearchProfile&gt;</code></td><td><code>nullptr</code></td><td>Optional timing/CPU breakdown for single-query IVF custom-distance KNN (<code>include/vsag/search_profile.h</code>).</td></tr>
 </tbody>
 </table>
 </div>
-<p>The callback is request-scoped and is not serialized. It may capture the query. <code>hgraph</code> permits a
-null <code>query_</code> in callback mode, while <code>ivf</code> still requires one query vector for bucket routing. The
-callback must be stable for one request, thread-safe if the caller enables parallel execution,
-non-throwing, and must write only finite scores.</p>
-<p><code>brute_force</code> uses the callback for exact KNN and range search. <code>hgraph</code> supports KNN only; the
-callback drives graph traversal and final ordering, while the graph remains built with its configured
-built-in metric. Therefore recall under the callback score is not guaranteed. HGraph may score
-filtered traversal nodes to preserve graph connectivity, but filtered nodes are never returned.
-Callback HGraph does not support parallel search or <code>brute_force_threshold</code>; those configurations
-are rejected rather than silently changing search semantics.</p>
-<p><code>ivf</code> supports callback KNN with a non-null single query vector. IVF uses its configured built-in
-metric to select <code>scan_buckets_count</code> buckets, then applies the callback to candidates in those
-buckets. The callback controls candidate ranking but cannot recover vectors outside the selected
-buckets; increase <code>scan_buckets_count</code> to improve recall. Callback IVF does not support range search,
-<code>disable_bucket_scan</code>, or bucket-graph search. Those configurations are rejected.
-Reordering is automatically disabled in callback mode. Other indexes do not support the callback.</p>
-<p>IVF callback search supports bucket-parallel execution using <code>parallelism</code> in the IVF search
-parameters (for example, <code>{"ivf":{"scan_buckets_count":8,"parallelism":4}}</code>)
-when a thread pool is available; otherwise it executes serially. Each worker owns its attribute
-Executor, batch buffers, and result heap. The processing order is <strong>attribute filter → distance
-callback → local top-k score check → request filter → heap insertion</strong>. The potentially expensive
-request filter is called only if the worker heap is not full or the score can improve it. Only
-candidates passing that filter enter the heap and tighten its threshold. Merging worker heaps does
-not call the filter again.</p>
-<p>Both the callback and request filter, including their shared/captured state, must support concurrent
-calls when parallel search is enabled. Filter decisions must remain stable during a request and
-must not depend on invocation order or whether other IDs have been checked.
-Batch composition and invocation order can vary; per-ID
-scores must not depend on either. <code>distance_batch_size_</code> remains the maximum width of each call,
-not a concurrency limit. Equal-score result IDs may differ with execution order. Worker-local
-thresholds can be looser than a serial threshold, so parallel search may perform more filter calls;
-score pruning reduces filter and heap work, not distance evaluations already submitted to the callback.
-In reasoning output, scored candidates are recorded as visited even if the score gate skips them.
-A filter rejection is recorded only when that filter actually runs and rejects the candidate;
-diagnostics never invoke the expensive filter solely to classify a score-pruned candidate.</p>
+<p>Caller requirements and index behavior:</p>
+<ul>
+<li><strong>Callback contract:</strong> Scores must be finite, deterministic within one request, independent of batch grouping or call order, and thread-safe when IVF <code>parallelism &gt; 1</code> is enabled.</li>
+<li><strong><code>brute_force</code>:</strong> Supports exact callback KNN and range search.</li>
+<li><strong><code>hgraph</code>:</strong> Supports single-query callback KNN (<code>query_</code> may be <code>nullptr</code>). Traversal uses the callback over the pre-built graph, may score filtered bridge nodes without returning them, and rejects parallel search or <code>brute_force_threshold</code>.</li>
+<li><strong><code>ivf</code>:</strong> Supports single-query callback KNN (reordering disabled; range search, <code>disable_bucket_scan</code>, and bucket-graph search rejected). Standard IVF routes buckets with <code>query_</code> using the index metric; IVF trained with <code>kmedoids</code> (and empty <code>bucket_ids_</code>) scores medoid document IDs through the callback instead, so all medoid IDs must remain scoreable.</li>
+<li><strong>Parallel IVF &amp; <code>SearchProfile</code>:</strong> With <code>{"ivf":{"scan_buckets_count":8,"parallelism":4}}</code>, workers apply attribute filters before scoring and invoke <code>filter_</code> only for candidates that pass score pruning (or in global score order when an attribute index is active without timeout). Attach a non-shared <code>std::make_shared&lt;vsag::SearchProfile&gt;()</code> to <code>profile_</code> and inspect <code>profile_-&gt;ToString()</code> after <code>SearchWithRequest</code> returns.</li>
+</ul>
 <h3 id="ivf-bucket-routing"><a class="header" href="#ivf-bucket-routing">IVF bucket routing</a></h3>
-<p>IVF accepts <code>{"ivf":{"scan_buckets_count":N,"disable_bucket_scan":true}}</code> through
-<code>params_str_</code>. This routing-only mode returns the <code>N</code> selected bucket IDs per query in the
-result <code>Dataset</code> instead of vector labels. <code>NumElements()</code> equals the number of queries,
-<code>Dim()</code> equals <code>scan_buckets_count</code>, <code>GetIds()</code> contains bucket IDs (with <code>-1</code> for empty
-slots), and <code>GetDistances()</code> has distances to bucket centroids. No vector scan is performed,
-so filters, <code>topk</code>, range limits, reordering, and reasoning options are ignored.</p>
+<p>Passing <code>{"ivf":{"scan_buckets_count":N,"disable_bucket_scan":true}}</code> in <code>params_str_</code> runs routing-only mode and returns selected bucket IDs rather than vector labels: <code>GetNumElements()</code> is the query count, <code>GetDim()</code> is <code>scan_buckets_count</code>, <code>GetIds()</code> holds bucket IDs (<code>-1</code> for empty slots), and <code>GetDistances()</code> holds centroid distances. Candidate filters, <code>topk_</code>, range limits, reordering, and <code>expected_labels_</code> are ignored.</p>
 <h3 id="ivf-bucket-ids-bypass"><a class="header" href="#ivf-bucket-ids-bypass">IVF bucket IDs bypass</a></h3>
-<p>The <code>bucket_ids_</code> field allows callers to provide pre-selected bucket IDs, bypassing IVF’s
-internal bucket routing (<code>ClassifyDatasForSearch</code>). When non-empty, the search skips centroid-based
-selection and scans only the specified buckets.</p>
+<p><code>bucket_ids_</code> supplies caller-chosen bucket IDs so IVF skips internal centroid routing and scans only the listed buckets:</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Field</th><th>Type</th><th>Default</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>bucket_ids_</code></td><td><code>std::vector&lt;std::vector&lt;int64_t&gt;&gt;</code></td><td><code>{}</code></td><td>Pre-selected bucket IDs for bypassing IVF routing.</td></tr>
+<tr><td><code>bucket_ids_</code></td><td><code>std::vector&lt;std::vector&lt;int64_t&gt;&gt;</code></td><td><code>{}</code></td><td>Per-query ordered bucket ID lists; empty uses standard IVF bucket routing.</td></tr>
 </tbody>
 </table>
 </div>
-<p><strong>Semantics:</strong></p>
+<p>Constraints when <code>bucket_ids_</code> is non-empty:</p>
 <ul>
-<li><strong>Empty</strong> (default): Use normal bucket routing via <code>ClassifyDatasForSearch</code>.</li>
-<li><strong>Non-empty</strong>: Skip routing and scan only the provided bucket IDs.</li>
-<li><strong>Batch IVF KNN</strong>: One outer <code>bucket_ids_</code> entry per query vector.
-Result is rectangular: <code>NumElements()</code> is query count, <code>Dim()</code> is <code>topk_</code>.
-Missing neighbors are <code>-1</code> with infinite distance.</li>
-</ul>
-<p><strong>Constraints:</strong></p>
-<ul>
-<li>Batch IVF search supports KNN only; custom query distance and reasoning labels are unsupported.</li>
-<li>A non-empty outer vector must contain exactly one non-empty entry per query vector.</li>
-<li>Each bucket ID must be in range <code>[0, bucket_count)</code>.</li>
-<li>Duplicate bucket IDs are rejected.</li>
-<li>Incompatible with <code>disable_bucket_scan</code> mode.</li>
-<li>Caller is responsible for ordering bucket IDs (no automatic sorting).</li>
+<li>Supported for single-query and batched IVF KNN (<code>GetNumElements()</code> queries by <code>topk_</code> results, padded with <code>-1</code> and <code>+infinity</code>).</li>
+<li>Provide exactly one non-empty inner vector per query row, with unique bucket IDs in <code>[0, bucket_count)</code> ordered by caller preference.</li>
+<li>Incompatible with <code>disable_bucket_scan: true</code>; batched IVF KNN also rejects <code>distance_batch_func_</code> and <code>expected_labels_</code>.</li>
 </ul>
 <h3 id="filtering-fields"><a class="header" href="#filtering-fields">Filtering fields</a></h3>
-<p>Three filtering mechanisms are available and are combined with logical <strong>AND</strong> when more than one is
-enabled.</p>
+<p>Multiple enabled filters combine with logical <strong>AND</strong>:</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Field</th><th>Type</th><th>Default</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>enable_attribute_filter_</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enable SQL-style attribute filtering.</td></tr>
-<tr><td><code>attribute_filter_str_</code></td><td><code>std::string</code></td><td><code>""</code></td><td>The filter expression (see below). Requires <code>enable_attribute_filter_</code>.</td></tr>
-<tr><td><code>enable_filter_</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enable a custom <a href="#filter"><code>Filter</code></a> callback.</td></tr>
-<tr><td><code>filter_</code></td><td><code>FilterPtr</code></td><td><code>nullptr</code></td><td>The filter object. Requires <code>enable_filter_</code>.</td></tr>
-<tr><td><code>enable_bitset_filter_</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enable a <a href="#bitset"><code>Bitset</code></a> filter.</td></tr>
-<tr><td><code>bitset_filter_</code></td><td><code>BitsetPtr</code></td><td><code>nullptr</code></td><td>The bitset. <code>Test(id) == true</code> <strong>excludes</strong> id. Requires <code>enable_bitset_filter_</code>.</td></tr>
+<tr><td><code>enable_attribute_filter_</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enables structured attribute filtering.</td></tr>
+<tr><td><code>attribute_filter_str_</code></td><td><code>std::string</code></td><td><code>""</code></td><td>SQL-like filter string parsed when <code>enable_attribute_filter_</code> is <code>true</code> and <code>expression_</code> is null.</td></tr>
+<tr><td><code>expression_</code></td><td><code>ExprPtr</code></td><td><code>nullptr</code></td><td>Pre-parsed attribute filter AST (<code>AstParse</code>); takes priority over <code>attribute_filter_str_</code>.</td></tr>
+<tr><td><code>enable_filter_</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enables custom <a href="#filter"><code>Filter</code></a> evaluation.</td></tr>
+<tr><td><code>filter_</code></td><td><code>FilterPtr</code></td><td><code>nullptr</code></td><td><code>Filter</code> instance (<code>CheckValid(id) == true</code> <strong>keeps</strong> <code>id</code>).</td></tr>
+<tr><td><code>enable_bitset_filter_</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enables <a href="#bitset"><code>Bitset</code></a> pre-filtering.</td></tr>
+<tr><td><code>bitset_filter_</code></td><td><code>BitsetPtr</code></td><td><code>nullptr</code></td><td><code>Bitset</code> mask (<code>Test(id) == true</code> <strong>excludes</strong> <code>id</code>).</td></tr>
 </tbody>
 </table>
 </div>
-<p>The <code>attribute_filter_str_</code> grammar is SQL-like. Examples:</p>
-<pre><code class="language-text">category = 'electronics' AND price != 1000
-multi_in(category, ['electronics', 'clothing']) AND multi_notin(color, ['red', 'blue'])
+<p>Pre-parse repeated attribute expressions once with <code>AstParse</code> (declared in <code>include/vsag/search_request.h</code>) using <code>Index::GetAttrTypeSchema()</code>:</p>
+<pre><code class="language-cpp">// ExprPtr AstParse(const std::string&amp; filter_condition_str, const AttrTypeSchema* schema = nullptr);
+auto expr = vsag::AstParse("category = 'electronics' AND price != 1000",
+                           index-&gt;GetAttrTypeSchema());
 </code></pre>
 <p>See <a href="../advanced/filtered_search.html">Filtering and Hybrid Search</a>.</p>
 <h3 id="resource--iterator-fields"><a class="header" href="#resource--iterator-fields">Resource &amp; iterator fields</a></h3>
@@ -467,35 +655,32 @@ multi_in(category, ['electronics', 'clothing']) AND multi_notin(color, ['red', '
 <tr><th>Field</th><th>Type</th><th>Default</th><th>Meaning</th></tr>
 </thead>
 <tbody>
-<tr><td><code>search_allocator_</code></td><td><code>Allocator*</code></td><td><code>nullptr</code></td><td>Per-search allocator; falls back to the index allocator when null.</td></tr>
-<tr><td><code>enable_iterator_search_</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enable incremental (iterator) search.</td></tr>
-<tr><td><code>p_iter_ctx_</code></td><td><code>IteratorContext**</code></td><td><code>nullptr</code></td><td>Handle to the iterator state, reused across calls.</td></tr>
-<tr><td><code>is_last_search_</code></td><td><code>bool</code></td><td><code>false</code></td><td>Marks the final call of an iterator sequence.</td></tr>
-<tr><td><code>expected_labels_</code></td><td><code>std::vector&lt;int64_t&gt;</code></td><td><code>{}</code></td><td>Ids expected in the result; enables reasoning analysis of missed recalls.</td></tr>
+<tr><td><code>search_allocator_</code></td><td><code>Allocator*</code></td><td><code>nullptr</code></td><td>Per-search temporary allocator; falls back to the index allocator when <code>nullptr</code>.</td></tr>
+<tr><td><code>enable_iterator_search_</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enables stateful pagination on single-query HGraph KNN.</td></tr>
+<tr><td><code>p_iter_ctx_</code></td><td><code>IteratorContext**</code></td><td><code>nullptr</code></td><td>Pointer to caller’s <code>IteratorContext*</code> handle (<code>nullptr</code> on first page).</td></tr>
+<tr><td><code>is_last_search_</code></td><td><code>bool</code></td><td><code>false</code></td><td>Signals the final iterator step; <code>delete</code> the context once finished.</td></tr>
+<tr><td><code>expected_labels_</code></td><td><code>std::vector&lt;int64_t&gt;</code></td><td><code>{}</code></td><td>Target IDs for missed-recall diagnosis (<code>Dataset::GetReasoning()</code>).</td></tr>
 </tbody>
 </table>
 </div>
-<p>See <a href="../advanced/search_allocator.html">Per-Search Allocator</a> and
-<a href="../advanced/iterator_search.html">Iterator Search</a>, plus <code>examples/cpp/313</code>/<code>314</code> for the allocator.</p>
+<p>See <a href="../tuning/runtime_integration.html#per-search-allocator">Per-search temporary allocator</a>, <a href="../scenarios/query_modes.html#iterator-search">Iterator Search</a>, <a href="../tuning/diagnostics.html#search-reasoning">Missed-recall search reasoning</a>, and runnable examples <code>examples/cpp/313_feature_search_allocator.cpp</code>, <code>examples/cpp/314_feature_hgraph_search_allocator.cpp</code>, and <code>examples/cpp/327_feature_search_reasoning.cpp</code>.</p>
 <h2 id="filter"><a class="header" href="#filter"><code>Filter</code></a></h2>
-<p>Declared in <code>vsag/filter.h</code>. Implement this abstract class to express arbitrary “keep this id?”
-logic. Hold it through <code>FilterPtr</code> (<code>std::shared_ptr&lt;Filter&gt;</code>).</p>
+<p>Declared in <code>include/vsag/filter.h</code> (with optional concurrency extension in <code>include/vsag/concurrent_filter.h</code>). Implement <code>Filter</code> to express custom candidate predicates and hold it via <code>FilterPtr</code> (<code>std::shared_ptr&lt;Filter&gt;</code>).</p>
 <pre><code class="language-cpp">class Filter {
 public:
     enum class Distribution { NONE = 0, RELATED_TO_VECTOR };
 
-    virtual bool CheckValid(int64_t id) const = 0;          // true  =&gt; KEEP the id
-    virtual bool CheckValid(const char* data) const;         // extra-info variant (default true)
-    virtual float ValidRatio() const;                        // fraction kept (default 1.0)
-    virtual Distribution FilterDistribution() const;         // hint (default NONE)
+    virtual ~Filter() = default;
+    virtual bool CheckValid(int64_t id) const = 0;               // true =&gt; KEEP id
+    virtual bool CheckValid(const char* data) const;              // extra-info predicate (default true)
+    virtual float ValidRatio() const;                             // pass ratio in [0, 1] (default 1.0F)
+    virtual Distribution FilterDistribution() const;              // correlation hint (default NONE)
     virtual void GetValidIds(const int64_t** valid_ids, int64_t&amp; count) const;
+    virtual const uint8_t* GetValidBitmap(uint64_t* size) const;  // optional dense validity bytes
 };
 </code></pre>
 <blockquote>
-<p><strong>Convention:</strong> <code>Filter::CheckValid(id)</code> returns <code>true</code> to <strong>keep</strong> a vector. This is the opposite
-of the <code>bitset</code> / <code>std::function&lt;bool(int64_t)&gt;</code> pre-filter overloads on
-<a href="index_class.html#knnsearch-overloads"><code>Index</code></a>, where <code>true</code> means <em>filtered out</em>. Keep this
-distinction in mind when choosing an overload.</p>
+<p><strong>Polarity warning:</strong> <code>Filter::CheckValid(id)</code> returns <code>true</code> to <strong>keep</strong> a candidate. By contrast, <code>Bitset</code> and <code>std::function&lt;bool(int64_t)&gt;</code> pre-filters on <a href="index_class.html#knnsearch-overloads"><code>Index::KnnSearch</code></a> treat <code>true</code> as <strong>filtered out</strong>.</p>
 </blockquote>
 <div class="table-wrapper">
 <table>
@@ -503,48 +688,63 @@ distinction in mind when choosing an overload.</p>
 <tr><th>Member</th><th>Purpose</th></tr>
 </thead>
 <tbody>
-<tr><td><code>CheckValid(int64_t id)</code></td><td>Core predicate. <code>true</code> keeps the id in results.</td></tr>
-<tr><td><code>CheckValid(const char* data)</code></td><td>Predicate over an element’s extra-info bytes. Defaults to <code>true</code>.</td></tr>
-<tr><td><code>ValidRatio()</code></td><td>Estimated fraction of vectors that pass; lets the engine pick a strategy.</td></tr>
-<tr><td><code>FilterDistribution()</code></td><td><code>RELATED_TO_VECTOR</code> hints validity correlates with vector position.</td></tr>
-<tr><td><code>GetValidIds(...)</code></td><td>Optionally expose the explicit valid-id set.</td></tr>
+<tr><td><code>CheckValid(int64_t id)</code></td><td>Pure virtual ID predicate; returning <code>true</code> allows <code>id</code> into results.</td></tr>
+<tr><td><code>CheckValid(const char* data)</code></td><td>Optional predicate over an element’s extra-info bytes (<code>true</code> by default).</td></tr>
+<tr><td><code>ValidRatio()</code></td><td>Estimated pass ratio (<code>1.0F</code> means unfiltered), guiding search traversal strategy.</td></tr>
+<tr><td><code>FilterDistribution()</code></td><td><code>RELATED_TO_VECTOR</code> hints that filter validity correlates with vector locality.</td></tr>
+<tr><td><code>GetValidIds(valid_ids, count)</code></td><td>Optionally exposes an explicit array of allowed IDs.</td></tr>
+<tr><td><code>GetValidBitmap(size)</code></td><td>Optionally returns a byte-per-ID validity table (<code>!= 0</code> keeps) in the checked ID space.</td></tr>
 </tbody>
 </table>
 </div>
-<p>See <code>examples/cpp/301_feature_filter.cpp</code>.</p>
+<p>For parallel search with stateful evaluators, a <code>Filter</code> subclass can also inherit <code>ConcurrentFilterProvider</code> (<code>include/vsag/concurrent_filter.h</code>) and implement <code>TryLease(uint32_t maximum) const</code> to hand out exclusive per-slot <code>FilterPtr</code> evaluators in a <code>ConcurrentFilterLease</code>. See <code>examples/cpp/301_feature_filter.cpp</code>.</p>
 <h2 id="bitset"><a class="header" href="#bitset"><code>Bitset</code></a></h2>
-<p>Declared in <code>vsag/bitset.h</code>. A compact set of bit flags keyed by position, held through <code>BitsetPtr</code>.
-It is used both as a filtering input and as a utility (e.g. the result of
-<a href="types.html#utility-functions"><code>l2_and_filtering</code></a>).</p>
-<pre><code class="language-cpp">static BitsetPtr Random(int64_t length);  // random bitset of the given length
-static BitsetPtr Make();                  // empty bitset
+<p>Declared in <code>include/vsag/bitset.h</code> and held via <code>BitsetPtr</code> (<code>std::shared_ptr&lt;Bitset&gt;</code>). Used as an exclusion mask in search pre-filters and returned by <a href="types.html#utility-functions"><code>l2_and_filtering</code></a>.</p>
+<pre><code class="language-cpp">static BitsetPtr Random(int64_t length);
+static BitsetPtr Make();
 
-void Set(int64_t pos, bool value);
-void Set(int64_t pos);       // = Set(pos, true)
-bool Test(int64_t pos) const;
-uint64_t Count();            // number of set bits
-std::string Dump();          // debug dump
+virtual void Set(int64_t pos, bool value) = 0;
+void Set(int64_t pos);                      // Set(pos, true)
+virtual bool Test(int64_t pos) const = 0;
+virtual uint64_t Count() = 0;               // number of bits set to true
+virtual std::string Dump() = 0;
 </code></pre>
 <blockquote>
-<p>When a <code>Bitset</code> is used as a search pre-filter (<code>bitset_filter_</code>, or the <code>invalid</code> argument of
-<code>KnnSearch</code> / <code>RangeSearch</code>), <code>Test(id) == true</code> means the id is <strong>filtered out</strong>.</p>
+<p>When passed as <code>SearchRequest::bitset_filter_</code> or the <code>invalid</code> argument of <code>KnnSearch</code> / <code>RangeSearch</code>, <code>Test(id) == true</code> means <code>id</code> is <strong>excluded</strong>.</p>
 </blockquote>
 <h2 id="iteratorcontext"><a class="header" href="#iteratorcontext"><code>IteratorContext</code></a></h2>
-<p>Declared in <code>vsag/iterator_context.h</code>. An opaque handle that stores the position of an in-progress
-iterator search so that subsequent calls resume where the previous one stopped.</p>
+<p>Declared in <code>include/vsag/iterator_context.h</code>. Opaque state handle allocated by VSAG on the first page of an iterator search so subsequent <code>SearchWithRequest</code> or <code>KnnSearch</code> calls resume traversal.</p>
 <pre><code class="language-cpp">class IteratorContext {
 public:
     virtual ~IteratorContext() = default;
 };
 </code></pre>
-<p>You do not construct or inspect it directly. VSAG allocates it on the first iterator search; pass the
-same handle back (via <code>SearchRequest::p_iter_ctx_</code>, or the <code>KnnSearch</code> iterator overload) on each
-subsequent call, and set the last-search flag on the final call so the engine can release it. See
-<a href="../advanced/iterator_search.html">Iterator Search</a>.</p>
+<p>Initialize <code>vsag::IteratorContext* ctx = nullptr;</code>, pass <code>&amp;ctx</code> in <code>SearchRequest::p_iter_ctx_</code> (with <code>enable_iterator_search_ = true</code>), and <code>delete ctx;</code> once pagination finishes. See <a href="../scenarios/query_modes.html#iterator-search">Iterator Search</a>.</p>
+<h2 id="searchsession"><a class="header" href="#searchsession"><code>SearchSession</code></a></h2>
+<p>Declared in <code>include/vsag/search_session.h</code> and created via <a href="index_class.html#opensearchsession"><code>Index::OpenSearchSession</code></a>. <code>SearchSession</code> provides an RAII, single-consumer continuation cursor over a fixed query (currently backed by <code>hgraph</code>):</p>
+<pre><code class="language-cpp">struct SearchSessionNextOptions {
+    uint64_t max_candidates{10};
+    std::string search_parameters{R"({"hgraph":{"ef_search":100}})"};
+    FilterPtr filter{nullptr};
+};
+
+class SearchSession {
+public:
+    virtual ~SearchSession() noexcept = default;
+    virtual tl::expected&lt;DatasetPtr, Error&gt; Next(uint64_t max_candidates) = 0;
+    virtual tl::expected&lt;DatasetPtr, Error&gt; Next(const SearchSessionNextOptions&amp; options) = 0;
+    virtual bool HasMore() const noexcept = 0;
+    virtual void Close() noexcept = 0;
+};
+</code></pre>
+<ul>
+<li>Each <code>Next(...)</code> call returns up to <code>max_candidates</code> newly delivered neighbors sorted within that page; already delivered IDs never repeat.</li>
+<li><code>Next(options)</code> overrides <code>search_parameters</code> and <code>filter</code> for that call only without mutating the session’s open-time defaults, and re-evaluates previously rejected undelivered vertices under the new filter.</li>
+<li>Do not mutate the index or call <code>Next</code> / <code>HasMore</code> / <code>Close</code> concurrently on the same session. Stop pagination when a page returns empty for your current filter as well as when <code>HasMore()</code> becomes <code>false</code>. See <code>examples/cpp/332_feature_search_session.cpp</code>.</li>
+</ul>
 <h2 id="searchparam-deprecated"><a class="header" href="#searchparam-deprecated"><code>SearchParam</code> (deprecated)</a></h2>
-<p>Declared in <code>vsag/search_param.h</code>. <code>SearchParam</code> predates <code>SearchRequest</code> and is retained only for
-the deprecated <code>KnnSearch(query, k, SearchParam&amp;)</code> overload.</p>
-<pre><code class="language-cpp">struct SearchParam {  // [[deprecated]] use SearchRequest
+<p>Declared in <code>include/vsag/search_param.h</code> and retained only for the deprecated <code>Index::KnnSearch(query, k, SearchParam&amp;)</code> overload:</p>
+<pre><code class="language-cpp">struct SearchParam {  // [[deprecated("Use SearchRequest instead")]]
     bool is_iter_filter{false};
     bool is_last_search{false};
     const std::string&amp; parameters;
@@ -553,14 +753,12 @@ the deprecated <code>KnnSearch(query, k, SearchParam&amp;)</code> overload.</p>
     IteratorContext* iter_ctx{nullptr};
 };
 </code></pre>
-<p><strong>Prefer <a href="#searchrequest"><code>SearchRequest</code></a> + <a href="index_class.html#searchwithrequest"><code>SearchWithRequest</code></a>
-for all new code.</strong> <code>SearchParam</code> holds <code>parameters</code> by reference, so the referenced string must
-outlive the call.</p>
+<p>Use <a href="#searchrequest"><code>SearchRequest</code></a> and <a href="index_class.html#searchwithrequest"><code>Index::SearchWithRequest</code></a> for all new code. Note that <code>SearchParam::parameters</code> is a reference, so the backing <code>std::string</code> must outlive the search call.</p>
 <h2 id="see-also"><a class="header" href="#see-also">See also</a></h2>
 <ul>
-<li><a href="index_class.html">Index</a> — the search methods that consume these types.</li>
-<li><a href="dataset.html">Dataset</a> — building the <code>query_</code> and reading results.</li>
-<li><a href="types.html">Auxiliary Types</a> — attribute value types used by attribute filters.</li>
+<li><a href="index_class.html">Index</a> — <code>SearchWithRequest</code>, <code>OpenSearchSession</code>, <code>KnnSearch</code>, and <code>RangeSearch</code>.</li>
+<li><a href="dataset.html">Dataset</a> — constructing <code>query_</code> datasets and inspecting result metrics.</li>
+<li><a href="types.html">Auxiliary Types</a> — <code>AttributeSet</code> and <code>AttrValueType</code> for hybrid search.</li>
 </ul>
 
                     </main>

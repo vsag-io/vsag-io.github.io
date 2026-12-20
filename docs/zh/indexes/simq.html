@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-74594e1f.js";
+            window.path_to_searchindex_js = "../searchindex-3c07eac1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba16e64.js"></script>
+        <script src="../toc-1a5699f5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,288 +524,266 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="simq"><a class="header" href="#simq">SIMQ</a></h1>
-<p>SIMQ（Single Index for Multi-vector Query）是 VSAG 面向 <strong>多向量（multi-vector）</strong>
-检索的索引——适用于每篇文档由一组 token 级向量（而非单个 embedding）表示的
-数据场景。这种模式常见于 ColBERT 等 late-interaction 模型，其中文档由每个 token
-对应一个向量表示，相关性通过 <strong>MaxSim</strong>（各查询 token 的最大相似度之和）计算。</p>
+                        <!-- vsag-doc
+tier: 1
+category: index
+status: recommended
+languages: cpp
+-->
+<h1 id="simq"><a class="header" href="#simq">SIMQ</a></h1>
+<p>SIMQ（Single Index for Multi-vector Query）是 VSAG 面向晚交互（late-interaction）多向量检索（如 ColBERT）的默认两阶段索引，其中每篇文档与查询均由变长 token 向量集合表示。它通过量化代表图（<code>coarse_k</code>）为每个查询 token 快速路由候选文档，再对前 <code>rerank_k</code> 篇候选文档按内积距离执行 MaxSim 精排打分。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>能力项</th><th>取值</th></tr>
+</thead>
+<tbody>
+<tr><td>工厂名称</td><td><code>"simq"</code></td></tr>
+<tr><td>层级 / 状态</td><td>Tier 1 — 推荐默认索引（多向量 MaxSim 检索；仅 C++）</td></tr>
+<tr><td>支持的 <code>dtype</code></td><td><code>float32</code>（<code>Dataset::MultiVectors</code>）、<code>float16</code>（<code>Dataset::Float16MultiVectors</code>）</td></tr>
+<tr><td>支持的 <code>metric_type</code></td><td><code>ip</code>（文档距离等于各查询 token 在文档 token 上最小 <code>1 - inner_product</code> 之和）</td></tr>
+<tr><td>Token 存储与精排</td><td><code>fp32</code>、<code>fp16</code>、<code>bf16</code>、<code>sq8_uniform</code>、<code>int8</code>，或静态 <code>rabitq_split</code>（兼容别名 <code>rabitq_split_3_5</code>）</td></tr>
+<tr><td>支持的操作</td><td><code>Build</code>、<code>Add</code>（调用 <code>SetImmutable</code> 后或启用 <code>rabitq_split</code> 时除外）、<code>KnnSearch</code>、<code>RangeSearch</code>、<code>CalcDistanceById</code>、<code>SetImmutable</code></td></tr>
+<tr><td>持久化接口</td><td><code>Serialize</code> / <code>Deserialize</code>（调用 <code>SetImmutable()</code> 后输出紧凑 v4 格式；不支持 <code>SerializeStreaming</code>）</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="适用场景与选型边界"><a class="header" href="#适用场景与选型边界">适用场景与选型边界</a></h2>
 <ul>
-<li>源码：<code>src/algorithm/simq/</code></li>
+<li><strong>优先选择 SIMQ</strong>：中大规模多向量语料的在线检索，全量暴力 MaxSim 开销过高，需要通过两阶段粗排路由加候选精排将延迟降至亚线性级别。</li>
+<li><strong>改选 <a href="warp.html">WARP</a></strong>：数千篇以内的小规模多向量集合、生成精确 MaxSim 召回真值、使用 <code>l2</code> 多向量度量、需要 <code>MARK_REMOVE</code> 删除，或需要 <code>SerializeStreaming</code> / <code>Index::Load</code> 的场景。</li>
+<li><strong>改选其他模态索引</strong>：每篇文档仅对应单条稠密向量时选 <strong><a href="hgraph.html">HGraph</a></strong> 或 <strong><a href="ivf.html">IVF</a></strong>；稀疏词项权重向量选 <strong><a href="sindi_v2.html">SINDI_V2</a></strong>。</li>
 </ul>
-<h2 id="工作原理"><a class="header" href="#工作原理">工作原理</a></h2>
-<ol>
-<li><strong>图驱动 token 分区。</strong> token 编码存入临时池，抽样真实 token 建立初始 HGraph（默认用 PiPNN 批量构建）；其余 token 通过图搜索分配到分区，过大分区动态切分。这不是迭代 k-means。</li>
-<li><strong>代表图粗排。</strong> 每个分区选择真实成员 token 作为代表，用量化 HGraph 为各查询 token 路由，展开分区文档列表并聚合粗排分数。</li>
-<li><strong>MaxSim 精排。</strong> 默认读取前 <code>rerank_k</code> 个候选文档的存储编码并解码，在存储表示上计算 MaxSim。使用有损量化时，这不等于对原始 FP32 输入的精确打分。</li>
-</ol>
-<p>嵌套 HGraph 默认使用 <code>graph_type="pipnn"</code> 进行一次性批量构建，构建速度优于 NSW 但需要稠密浮点输入。</p>
-<p>每篇可达的代表图范围内的文档在一次查询中只进入粗排候选集一次，即使累计粗排分数为零，或不同查询 token 的分数贡献相互抵消。在极小型数据集或特定量化下，PiPNN 的聚类中心数可能少于文档数 —— 缺失聚类的文档仍保证结果唯一有效，但单次查询的候选数可能较少。</p>
-<p>两阶段检索在候选召回、量化误差、内存和延迟之间提供权衡。</p>
-<h2 id="快速开始"><a class="header" href="#快速开始">快速开始</a></h2>
+<h2 id="快速示例"><a class="header" href="#快速示例">快速示例</a></h2>
+<p>多向量数据结构（<code>vsag::MultiVector</code>、<code>vsag::MultiVector16</code> 与 <code>Dataset::MultiVectorDim</code>）当前仅在 C++17+（<code>include/vsag/dataset.h</code>）中提供。推荐在单个连续缓冲区中集中存放所有 token 并设置 <code>Owner(false)</code>，避免逐篇文档独立分配堆内存：</p>
 <pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
-std::string build_params = R"({
-    "dtype": "float32",
-    "metric_type": "ip",
-    "dim": 256,
-    "index_param": {
-        "base_io_type": "async_io",
-        "base_file_path": "/path/to/simq_base_codes.bin",
-        "init_cluster_ratio": 0.1,
-        "max_cluster_size": 160,
-        "split_start_idx": 80,
-        "random_seed": 42,
-        "coarse_k": 50,
-        "rerank_k": 1000
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;random&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+int main() {
+    constexpr int64_t num_docs = 200;
+    constexpr int64_t dim = 32;
+    std::mt19937 rng(42);
+    std::uniform_real_distribution&lt;float&gt; val_dist(0.0F, 1.0F);
+    std::uniform_int_distribution&lt;uint32_t&gt; tok_dist(4, 16);
+
+    std::vector&lt;int64_t&gt; ids(num_docs);
+    std::vector&lt;uint32_t&gt; doc_lens(num_docs);
+    uint64_t total_tokens = 0;
+    for (int64_t i = 0; i &lt; num_docs; ++i) {
+        ids[i] = i;
+        doc_lens[i] = tok_dist(rng);
+        total_tokens += doc_lens[i];
     }
-})";
-auto index = vsag::Factory::CreateIndex("simq", build_params).value();
 
-// 使用 MultiVector 构建数据集。
-// 每篇文档包含可变数量的 token 向量，每个向量维度为 dim。
-std::vector&lt;vsag::MultiVector&gt; base_mvs(num_docs);
-std::vector&lt;int64_t&gt; ids(num_docs);
-for (int64_t i = 0; i &lt; num_docs; ++i) {
-    base_mvs[i].len_ = doc_token_counts[i];             // 文档 i 的 token 数量
-    base_mvs[i].vectors_ = doc_token_vectors[i];        // 扁平数组：len_ * dim 个 float
-    ids[i] = i;
-}
-auto base = vsag::Dataset::Make();
-base-&gt;NumElements(num_docs)
-    -&gt;Dim(dim)
-    -&gt;Ids(ids.data())
-    -&gt;MultiVectors(base_mvs.data())
-    -&gt;MultiVectorDim(dim)
-    -&gt;Owner(false);
-index-&gt;Build(base);
-
-// 使用多向量查询进行检索。
-vsag::MultiVector query_mv;
-query_mv.len_ = query_token_count;
-query_mv.vectors_ = query_token_vectors;
-auto query = vsag::Dataset::Make();
-query-&gt;NumElements(1)
-    -&gt;Dim(dim)
-    -&gt;MultiVectors(&amp;query_mv)
-    -&gt;MultiVectorDim(dim)
-    -&gt;Owner(false);
-
-std::string search_params = R"({
-    "simq": {
-        "coarse_k": 600,
-        "rerank_k": 5000
+    std::vector&lt;float&gt; token_pool(total_tokens * static_cast&lt;uint64_t&gt;(dim));
+    for (float&amp; v : token_pool) {
+        v = val_dist(rng);
     }
-})";
-auto result = index-&gt;KnnSearch(query, /*topk=*/100, search_params).value();
+    std::vector&lt;vsag::MultiVector&gt; base_mvs(num_docs);
+    float* cursor = token_pool.data();
+    for (int64_t i = 0; i &lt; num_docs; ++i) {
+        base_mvs[i].len_ = doc_lens[i];
+        base_mvs[i].vectors_ = cursor;
+        cursor += static_cast&lt;uint64_t&gt;(doc_lens[i]) * static_cast&lt;uint64_t&gt;(dim);
+    }
 
-// 读取结果。
-const int64_t* result_ids = result-&gt;GetIds();
-const float* result_dists = result-&gt;GetDistances();
-int64_t result_count = result-&gt;GetDim();
-for (int64_t i = 0; i &lt; result_count; ++i) {
-    int64_t id = result_ids[i];
-    float dist = result_dists[i];
+    const std::string build_params = R"({
+        "dtype": "float32",
+        "metric_type": "ip",
+        "dim": 32,
+        "index_param": {
+            "base_io_type": "memory_io",
+            "quantization_type": "fp16",
+            "init_cluster_ratio": 0.2,
+            "max_cluster_size": 64,
+            "split_start_idx": 32,
+            "coarse_k": 8,
+            "rerank_k": 50
+        }
+    })";
+    auto index_res = vsag::Factory::CreateIndex("simq", build_params);
+    if (!index_res.has_value()) {
+        std::cerr &lt;&lt; index_res.error().message &lt;&lt; "\n";
+        return 1;
+    }
+    auto index = index_res.value();
+
+    auto base = vsag::Dataset::Make();
+    base-&gt;NumElements(num_docs)-&gt;Dim(dim)-&gt;Ids(ids.data())
+        -&gt;MultiVectors(base_mvs.data())-&gt;MultiVectorDim(dim)-&gt;Owner(false);
+    if (auto built = index-&gt;Build(base); !built.has_value()) {
+        std::cerr &lt;&lt; built.error().message &lt;&lt; "\n";
+        return 1;
+    }
+
+    constexpr uint32_t query_tokens = 5;
+    std::vector&lt;float&gt; query_buf(static_cast&lt;uint64_t&gt;(query_tokens) * dim, 0.5F);
+    vsag::MultiVector query_mv{query_tokens, query_buf.data()};
+    auto query = vsag::Dataset::Make();
+    query-&gt;NumElements(1)-&gt;Dim(dim)
+        -&gt;MultiVectors(&amp;query_mv)-&gt;MultiVectorDim(dim)-&gt;Owner(false);
+
+    auto result = index-&gt;KnnSearch(
+        query, /*topk=*/10, R"({"simq": {"coarse_k": 16, "rerank_k": 80}})").value();
+    std::cout &lt;&lt; "top-1 id=" &lt;&lt; result-&gt;GetIds()[0]
+              &lt;&lt; " dist=" &lt;&lt; result-&gt;GetDistances()[0] &lt;&lt; "\n";
+    return 0;
 }
 </code></pre>
+<h3 id="半精度float16多向量输入"><a class="header" href="#半精度float16多向量输入">半精度（<code>float16</code>）多向量输入</a></h3>
+<p>设置 <code>"dtype": "float16"</code> 时，底库与查询均通过 <code>vsag::MultiVector16</code> 与 <code>Dataset::Float16MultiVectors(...)</code> 传入连续的 IEEE 754 binary16 位模式（<code>uint16_t*</code>）；切勿在同一 <code>Dataset</code> 上同时设置 <code>MultiVectors</code> 与 <code>Float16MultiVectors</code>：</p>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+#include &lt;cstdint&gt;
+#include &lt;vector&gt;
+
+void AttachFp16MultiVectors(const vsag::DatasetPtr&amp; base,
+                            const vsag::DatasetPtr&amp; query,
+                            int64_t dim,
+                            const std::vector&lt;uint32_t&gt;&amp; doc_lens,
+                            const std::vector&lt;uint16_t*&gt;&amp; doc_bits,
+                            uint32_t query_len,
+                            uint16_t* query_bits,
+                            std::vector&lt;vsag::MultiVector16&gt;&amp; half_docs,
+                            vsag::MultiVector16&amp; half_query) {
+    half_docs.resize(doc_lens.size());
+    for (uint64_t i = 0; i &lt; doc_lens.size(); ++i) {
+        half_docs[i] = {doc_lens[i], doc_bits[i]};
+    }
+    base-&gt;Dim(dim)-&gt;Float16MultiVectors(half_docs.data())-&gt;MultiVectorDim(dim)-&gt;Owner(false);
+
+    half_query = {query_len, query_bits};
+    query-&gt;NumElements(1)-&gt;Dim(dim)-&gt;Float16MultiVectors(&amp;half_query)-&gt;MultiVectorDim(dim)-&gt;Owner(false);
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>结构体字段</th><th>类型</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>len_</code></td><td><code>uint32_t</code></td><td>当前文档或查询包含的 token 向量数量。</td></tr>
+<tr><td><code>vectors_</code></td><td><code>float*</code>（<code>MultiVector</code>）或 <code>uint16_t*</code>（<code>MultiVector16</code>）</td><td>指向 <code>len_ * MultiVectorDim()</code> 个连续 <code>float</code> 或 IEEE binary16 半精度位模式。</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="可运行示例"><a class="header" href="#可运行示例">可运行示例</a></h3>
+<ul>
+<li>SIMQ 与 WARP 精确基线对照指南：<a href="../scenarios/multi_vector_search.html">多向量检索</a>。</li>
+<li>独立 C++ 示例程序：<code>examples/cpp/114_index_simq.cpp</code>。</li>
+</ul>
 <h2 id="构建参数"><a class="header" href="#构建参数">构建参数</a></h2>
-<p>SIMQ 专属构建参数放在 <code>index_param</code> 下；通用字段保留在顶层。
-使用 FP16 输入时，将 <code>dtype</code> 设为 <code>"float16"</code>，并在底库和查询数据中使用 <code>Dataset::Float16MultiVectors(...)</code> 传入 <code>vsag::MultiVector16</code> 记录。每条记录指向连续的 <code>len_ * dim</code> 个 IEEE binary16 位模式（<code>uint16_t</code>），不是整数坐标。<code>MultiVectorDim(dim)</code> 的设置与 FP32 示例相同。不要在同一个 Dataset 中同时设置两种多向量字段。</p>
-<p>将上例中的 FP32 载荷设置替换为以下代码（在 Build 或搜索前设置）。<code>doc_token_bits[i]</code> 和 <code>query_token_bits</code> 指向已有的 <code>uint16_t</code> FP16 缓冲区。</p>
-<pre><code class="language-cpp">std::vector&lt;vsag::MultiVector16&gt; half_docs(num_docs);
-for (int64_t i = 0; i &lt; num_docs; ++i) {
-    half_docs[i] = {doc_token_counts[i], doc_token_bits[i]};
-}
-base-&gt;Float16MultiVectors(half_docs.data());
+<p>SIMQ 专有构建选项位于 <code>index_param</code> 内（传入未定义键会直接报错）。顶层需指定 <code>"dtype"</code>（<code>"float32"</code> 或 <code>"float16"</code>）、<code>"metric_type": "ip"</code> 与正整数 token 维度 <code>"dim"</code>（与 <code>MultiVectorDim(dim)</code> 一致）；可显式设置 <code>"repr": "multi_vector"</code>，而 <code>"extra_info_size"</code> 应保持默认 <code>0</code>（SIMQ 不读写 extra info）。</p>
+<h3 id="聚类切分代表图与默认检索预算"><a class="header" href="#聚类切分代表图与默认检索预算">聚类切分、代表图与默认检索预算</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>init_cluster_ratio</code></td><td>float</td><td><code>0.2</code></td><td>抽样作为初始聚类种子的底库 token 比例，范围 <code>(0.0, 1.0]</code>。</td></tr>
+<tr><td><code>max_cluster_size</code></td><td>int64</td><td><code>64</code></td><td>触发 token 分区切分的簇内 token 数阈值（须 <code>&gt; 1</code>）。</td></tr>
+<tr><td><code>split_start_idx</code></td><td>int64</td><td><code>32</code></td><td>溢出分区按距离排序后拆出新分区的起始下标，范围 <code>(1, max_cluster_size)</code>。</td></tr>
+<tr><td><code>split_delay_seconds</code></td><td>double</td><td><code>0.0</code></td><td>增量 <code>Add</code> 首次溢出后延迟切分的非负秒数（<code>0.0</code> 表示立即切分）。</td></tr>
+<tr><td><code>random_seed</code></td><td>int64</td><td><code>42</code></td><td>初始 token 打乱与最多 4096 条量化训练采样的随机种子。</td></tr>
+<tr><td><code>enable_build_centroid_updates</code></td><td>bool</td><td><code>false</code></td><td>初次 <code>Build</code> 并行插入 token 时动态更新簇中心，并以簇均值构建最终代表图。</td></tr>
+<tr><td><code>build_thread_count</code></td><td>uint64</td><td><code>1</code></td><td>聚类与内部构建图 / 代表图使用的工作线程数（建议 <code>&gt;= 1</code>）。</td></tr>
+<tr><td><code>support_duplicate</code></td><td>bool</td><td><code>false</code></td><td>允许编码完全相同的代表向量共享同一个代表 HGraph 节点。</td></tr>
+<tr><td><code>deduplicate_storage</code></td><td>bool</td><td><code>false</code></td><td>在代表 HGraph 内共享重复向量的物理编码槽位（须同时开启 <code>support_duplicate: true</code>）。</td></tr>
+<tr><td><code>coarse_k</code></td><td>int64</td><td><code>8</code></td><td>每个查询 token 默认探测的最近代表簇数（<code>&gt; 0</code>），可在查询时按请求覆盖。</td></tr>
+<tr><td><code>rerank_k</code></td><td>int64</td><td><code>100</code></td><td>默认送入 MaxSim 精排的候选文档上限（<code>&gt; 0</code>），可在查询时按请求覆盖。</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="token-量化分离编码精排与-io"><a class="header" href="#token-量化分离编码精排与-io">Token 量化、分离编码精排与 IO</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>文档 token 与代表图的存储量化类型：<code>"fp32"</code>、<code>"fp16"</code>、<code>"bf16"</code>、<code>"sq8_uniform"</code> 或 <code>"int8"</code>。</td></tr>
+<tr><td><code>rerank_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td><code>"fp32"</code> 沿用 <code>quantization_type</code> 存储；<code>"rabitq_split"</code>（或兼容别名 <code>"rabitq_split_3_5"</code>）启用静态分离编码精排。</td></tr>
+<tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td>未设置</td><td><code>"rabitq_split"</code> 必填：常驻内存的过滤位宽 <code>x</code>（范围 <code>[1, 7]</code>）。</td></tr>
+<tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>未设置</td><td><code>"rabitq_split"</code> 必填：补充位宽 <code>y</code>（范围 <code>[1, 7]</code>，且 <code>x + y &lt;= 8</code>）。</td></tr>
+<tr><td><code>rabitq_bits_per_dim_query</code></td><td>int</td><td><code>32</code></td><td><code>"rabitq_split"</code> 可选查询位宽（仅支持 <code>32</code>）。</td></tr>
+<tr><td><code>base_io_type</code></td><td>string</td><td><code>"async_io"</code></td><td>文档 token 编码 IO 后端：<code>async_io</code>、<code>uring_io</code>、<code>buffer_io</code>、<code>mmap_io</code>、<code>memory_io</code>、<code>block_memory_io</code> 或 <code>reader_io</code>。</td></tr>
+<tr><td><code>base_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td><code>base_io_type</code> 采用磁盘后端（<code>async_io</code>、<code>uring_io</code>、<code>buffer_io</code>、<code>mmap_io</code>）时的文件路径。</td></tr>
+<tr><td><code>base_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>为 <code>async_io</code>、<code>uring_io</code>、<code>buffer_io</code> 或 <code>reader_io</code> 启用 128 KiB 页粒度的 LRU 读缓存。</td></tr>
+<tr><td><code>base_cache_total_size</code></td><td>uint64</td><td><code>268435456</code></td><td>读缓存字节上限（默认 256 MiB，按 128 KiB 页向下取整；不足一页时自动关闭缓存）。</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="静态-rabitq-分离编码精排rabitq_split"><a class="header" href="#静态-rabitq-分离编码精排rabitq_split">静态 RaBitQ 分离编码精排（<code>rabitq_split</code>）</a></h3>
+<p>在 <code>dtype: "float32"</code>、<code>metric_type: "ip"</code> 且 <code>quantization_type: "fp32"</code> 的前提下，将 <code>rerank_quantization_type</code> 设为 <code>"rabitq_split"</code> 并配置 <code>rabitq_bits_per_dim_base</code>（<code>x</code>）与 <code>rabitq_bits_per_dim_precise</code>（<code>y</code>，满足 <code>x + y &lt;= 8</code>，如 <code>3 + 5</code> 或 <code>2 + 6</code>）。此时 <code>x</code> 位过滤记录常驻内存，<code>y</code> 位补充记录存放在 <code>base_io_type</code>（支持 <code>memory_io</code>、<code>block_memory_io</code>、<code>buffer_io</code> 与 <code>async_io</code>），KNN 检索可通过概率下界剪枝（<code>rabitq_pruning: true</code>）跳过不必要的补充记录读取；详见 <a href="../quantization/rabitq_split.html">RaBitQ x+y 拆分</a>。</p>
+<ul>
+<li>文档与查询 token 必须为有限数值，且 L2 范数平方不超过 <code>FLT_MAX / 2^24</code>。</li>
+<li>分离编码仅支持静态 <code>Build</code>：构建前后与反序列化后均不支持 <code>Add</code>。兼容模式 <code>"rabitq_split_3_5"</code> 固定采用 <code>3 + 5</code> 位宽，不接受 <code>rabitq_bits_per_dim_*</code> 字段。</li>
+</ul>
+<h2 id="搜索参数"><a class="header" href="#搜索参数">搜索参数</a></h2>
+<p>检索参数传入 <code>"simq"</code> 子对象。仅对 <code>KnnSearch</code>，可附加与 <code>"simq"</code> 平级的有限顶层浮点键 <code>"threshold"</code>，仅保留最终返回距离 <code>&lt;= threshold</code> 的文档（<code>RangeSearch</code> 改用接口参数 <code>radius</code> 与 <code>limited_size</code>）。共享解析器虽接受 <code>parallelism</code>、<code>factor</code> 与 <code>enable_reorder</code>，但 SIMQ 忽略这三项。</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>参数</th><th>类型</th><th>默认值</th><th>说明</th></tr>
+</thead>
+<tbody>
+<tr><td><code>coarse_k</code></td><td>int64</td><td><code>-1</code>（沿用构建值）</td><td>正数覆盖每个查询 token 探测的代表簇数（省略或 <code>&lt;= 0</code> 时回退到构建值）。</td></tr>
+<tr><td><code>rerank_k</code></td><td>int64</td><td><code>-1</code>（沿用构建值）</td><td>正数覆盖进入 MaxSim 精排的最大候选文档数（省略或 <code>&lt;= 0</code> 时回退到构建值）。</td></tr>
+<tr><td><code>rabitq_pruning</code></td><td>bool</td><td><code>true</code></td><td>仅 <code>rabitq_split</code> KNN：用概率下界剪枝补充码读取（<code>false</code> 对保留候选做全量 8 位打分；<code>RangeSearch</code> 忽略）。</td></tr>
+<tr><td><code>adaptive_rerank</code></td><td>bool</td><td><code>false</code></td><td>忽略 <code>rerank_k</code> 上限，对粗排召回的全部候选做分离编码剪枝（仅支持开启 <code>rabitq_pruning: true</code> 的 <code>rabitq_split</code> KNN）。</td></tr>
+<tr><td><code>timeout_ms</code></td><td>int64</td><td>不限</td><td>在粗排后及精排批次间检查的毫秒级软超时预算（省略表示不限时；<code>&lt;= 0</code> 会立即超时）。</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="搜索统计指标"><a class="header" href="#搜索统计指标">搜索统计指标</a></h3>
+<p><code>KnnSearch</code> 与 <code>RangeSearch</code> 均会在结果 <code>Dataset</code> 上附带 JSON 统计对象，便于区分粗排候选池过窄、过滤淘汰与精排截断的影响：</p>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
-vsag::MultiVector16 half_query{query_token_count, query_token_bits};
-query-&gt;Float16MultiVectors(&amp;half_query);
-</code></pre>
-<h3 id="顶层通用字段"><a class="header" href="#顶层通用字段">顶层通用字段</a></h3>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>参数</th><th>类型</th><th>默认值</th><th>约束与作用</th></tr>
-</thead>
-<tbody>
-<tr><td><code>dim</code></td><td>int</td><td>必填</td><td>正整数；所有文档和查询 token 的维度。</td></tr>
-<tr><td><code>dtype</code></td><td>string</td><td>必填</td><td>可为 <code>"float32"</code> 或 <code>"float16"</code>；描述输入标量类型，而非存储量化器。</td></tr>
-<tr><td><code>metric_type</code></td><td>string</td><td>必填</td><td>必须为 <code>"ip"</code>。</td></tr>
-<tr><td><code>repr</code></td><td>string</td><td><code>"dense"</code>（通用解析器默认值）</td><td>可选通用布局字段；可显式用 <code>"multi_vector"</code> 描述数据。SIMQ 的 Build/Add/检索接口要求使用与 <code>dtype</code> 对应的多向量字段，不能传入单个稠密向量。</td></tr>
-<tr><td><code>extra_info_size</code></td><td>int</td><td><code>0</code></td><td>共享解析器接受整数，无非负检查；正值会初始化继承的 extra-info 存储，但 SIMQ Build/Add 与检索不填充或返回它。本工作流请保持 <code>0</code>。</td></tr>
-<tr><td><code>use_old_serial_format</code></td><td>bool</td><td><code>false</code></td><td>通用兼容标志；SIMQ 不消费此字段来选择序列化格式。</td></tr>
-</tbody>
-</table>
-</div>
-<h3 id="index_param-下的字段"><a class="header" href="#index_param-下的字段"><code>index_param</code> 下的字段</a></h3>
-<p>下表列出全部 20 个 SIMQ 公开构建字段；<code>index_param</code> 下的其他键会被拒绝。</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>参数</th><th>类型</th><th>默认值</th><th>约束与作用</th></tr>
-</thead>
-<tbody>
-<tr><td><code>base_io_type</code></td><td>string</td><td><code>"async_io"</code></td><td>文档 token 编码后端：<code>async_io</code>、<code>uring_io</code>、<code>buffer_io</code>、<code>mmap_io</code>、<code>memory_io</code>、<code>block_memory_io</code> 或 <code>reader_io</code>；注意下方 IO 限制。</td></tr>
-<tr><td><code>base_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>磁盘存储（<code>async_io</code>、<code>uring_io</code>、<code>buffer_io</code>、<code>mmap_io</code>）需提供可用文件路径；默认值仅为占位符。</td></tr>
-<tr><td><code>base_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td>为 <code>async_io</code>、<code>uring_io</code>、<code>buffer_io</code>、<code>reader_io</code> 启用可选 LRU 页缓存。<code>memory_io</code>、<code>block_memory_io</code>、<code>mmap_io</code> 使用 <code>NoCache</code>，忽略此开关。</td></tr>
-<tr><td><code>base_cache_total_size</code></td><td>unsigned int</td><td><code>268435456</code>（256 MiB）</td><td>缓存字节预算，必须为非负整数；容量按 128 KiB 页向下取整，小于一页（含 <code>0</code>）时即使开启也不缓存。作用于文档编码 IO 实例，不是代表图缓存。</td></tr>
-<tr><td><code>quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>工厂支持的文档/图存储类型：<code>fp32</code>、<code>fp16</code>、<code>bf16</code>、<code>sq8_uniform</code>、<code>int8</code>；注意下方 <code>int8</code> 限制，与输入 <code>dtype</code> 独立。</td></tr>
-<tr><td><code>rerank_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td>默认保留 <code>quantization_type</code> 选择的原有存储格式。<code>rabitq_split</code> 要求 FP32 输入和 FP32 粗排量化，以可配置的 RaBitQ 分离编码存储文档 token；<code>rabitq_split_3_5</code> 是旧的固定 3+5 模式；仅支持静态 Build。</td></tr>
-<tr><td><code>rabitq_bits_per_dim_base</code></td><td>integer</td><td>—</td><td><code>rabitq_split</code> 必填；常驻过滤位宽（1–7）。</td></tr>
-<tr><td><code>rabitq_bits_per_dim_precise</code></td><td>integer</td><td>—</td><td><code>rabitq_split</code> 必填；补充位宽（1–7），与过滤位宽之和不得超过 8。</td></tr>
-<tr><td><code>rabitq_bits_per_dim_query</code></td><td>integer</td><td><code>32</code></td><td><code>rabitq_split</code> 可选；仅支持 32。</td></tr>
-<tr><td><code>build_thread_count</code></td><td>unsigned int</td><td><code>1</code></td><td>共享解析器接受非负整数，SIMQ 无额外正数检查；建议使用 <code>&gt;= 1</code>。控制构建图、代表图与聚类工作，不是每次查询的并行度开关；聚类至少使用一个 worker。</td></tr>
-<tr><td><code>enable_build_centroid_updates</code></td><td>bool</td><td><code>false</code></td><td>在初次 Build 时支持并行插入 token，随插入更新簇中心，最终用簇均值构建代表图。默认使用固定种子中心聚类，为每个簇选择一个代表 token。</td></tr>
-<tr><td><code>init_cluster_ratio</code></td><td>float</td><td><code>0.2</code></td><td>范围 <code>(0, 1]</code>；初始种子 token 的采样比例。较小值通常产生更少、更大的分区。</td></tr>
-<tr><td><code>max_cluster_size</code></td><td>int</td><td><code>64</code></td><td>必须 <code>&gt; 1</code>；触发分区切分的 token 数阈值，不是文档数上限。</td></tr>
-<tr><td><code>split_start_idx</code></td><td>int</td><td><code>32</code></td><td>范围 <code>(1, max_cluster_size)</code>；溢出分区按距离排序后，新分区的起始位置。</td></tr>
-<tr><td><code>random_seed</code></td><td>int</td><td><code>42</code></td><td>初始 token 打乱及文档模型有界训练采样的随机种子；SIMQ 无额外范围检查。</td></tr>
-<tr><td><code>coarse_k</code></td><td>int</td><td><code>8</code></td><td>必须 <code>&gt; 0</code>；默认每个查询 token 搜索的最近代表簇数，检索时不超过可用簇数。</td></tr>
-<tr><td><code>rerank_k</code></td><td>int</td><td><code>100</code></td><td>必须 <code>&gt; 0</code>；默认进入 MaxSim 精排的候选文档数上限，检索时不超过文档总数。</td></tr>
-<tr><td><code>split_delay_seconds</code></td><td>float</td><td><code>0.0</code></td><td>必须 <code>&gt;= 0</code>；增量 <code>Add</code> 首次溢出后，等待该时长才允许切分；<code>0</code> 表示立即切分。待切分项在 <code>Add</code> 中检查，不存在后台定时器，也不推迟初次 Build 聚类切分。</td></tr>
-<tr><td><code>support_duplicate</code></td><td>bool</td><td><code>false</code></td><td>相同代表向量可共享代表 HGraph 节点；不对文档 ID 去重，也不在构建内部 HGraph 中抑制重复 token。</td></tr>
-<tr><td><code>deduplicate_storage</code></td><td>bool</td><td><code>false</code></td><td>要求 <code>support_duplicate: true</code>；共享代表 HGraph 中的重复向量编码槽位，不是文档 token 存储去重。</td></tr>
-</tbody>
-</table>
-</div>
-<p><strong>IO 限制。</strong> 原生 <code>uring_io</code> 需要 liburing；缺少时使用 buffered 后端回退。
-工厂识别 <code>reader_io</code>，但它是只读的外部 Reader 后端，需要绑定非空 Reader；
-仅在 JSON 中选择此类型不提供可写的 Build/Add 存储，不能把所有可识别的 IO 类型当作可互换的构建后端。</p>
-<p><strong>量化限制。</strong> 工厂支持 <code>int8</code>，但当前编码器直接复制输入原始字节，并不执行数值上的
-FP32 到 int8 转换。因此不能将其宣传为 FP32 token 值的常规标量压缩。
-FP32 工作流优先选择 <code>fp32</code>、<code>fp16</code>、<code>bf16</code>、<code>sq8_uniform</code>，并以实际数据验证存储精度。</p>
-<blockquote>
-<p><strong>聚类参数的选择。</strong> <code>init_cluster_ratio</code> 与 <code>max_cluster_size</code> 共同控制
-簇的数量与大小。较小的 <code>init_cluster_ratio</code> 搭配较大的 <code>max_cluster_size</code>
-会产生更少的簇，粗排更快但召回降低。建议以 <code>init_cluster_ratio = 0.1</code>–<code>0.2</code>、
-<code>max_cluster_size = 2 × split_start_idx</code> 为起点，再通过检索参数调优。</p>
-</blockquote>
-<h2 id="检索参数"><a class="header" href="#检索参数">检索参数</a></h2>
-<p>在 <code>simq</code> 子对象中设置以下搜索参数：</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>参数</th><th>类型</th><th>默认值</th><th>约束与作用</th></tr>
-</thead>
-<tbody>
-<tr><td><code>coarse_k</code></td><td>int</td><td><code>-1</code> → 构建值</td><td>正数覆盖构建值；省略或 <code>&lt;= 0</code> 时回退到构建值。每个查询 token 探测更多簇会扩大候选范围，通常也增加延迟。</td></tr>
-<tr><td><code>rerank_k</code></td><td>int</td><td><code>-1</code> → 构建值</td><td>正数覆盖构建值；省略或 <code>&lt;= 0</code> 时回退到构建值。更多候选会增加 MaxSim IO/计算，与请求的 <code>topk</code>/范围输出数独立。</td></tr>
-<tr><td><code>adaptive_rerank</code></td><td>bool</td><td><code>false</code></td><td>开启后忽略构建和查询时的 <code>rerank_k</code> 上限，对粗排召回的全部候选执行剪枝。可能提高召回率，但增加 CPU 和内存开销。仅支持开启 <code>rabitq_pruning</code> 的分离编码 KNN，其他组合会报错。</td></tr>
-<tr><td><code>rabitq_pruning</code></td><td>bool</td><td><code>true</code></td><td>仅影响分离编码模式下的 KNN；利用概率下界减少补充编码读取，可能改变 top-k。<code>false</code> 对所有保留候选使用完整 8 位存储编码精排；范围搜索忽略此开关。</td></tr>
-<tr><td><code>timeout_ms</code></td><td>int</td><td>省略（无截止时间）</td><td>毫秒计的软耗时预算。字段存在即启用计时；解析器无正数检查，因此 <code>&lt;= 0</code> 表示预算立即耗尽，不是“关闭超时”。可能返回部分或空结果。</td></tr>
-</tbody>
-</table>
-</div>
-<p>SIMQ 在空索引（KNN 或范围搜索）或 <code>k = 0</code>（KNN）提前返回前解析并校验搜索参数。
-因此，<code>adaptive_rerank</code> 不是布尔值等参数错误可能导致返回 <code>INVALID_ARGUMENT</code>，而非空结果。</p>
-<p>分离编码 KNN 开启剪枝后，若计算距离下界时超时，搜索将返回<strong>空结果</strong>（<code>is_timeout = true</code>），因为下界不能作为精排分数。
-开启 <code>adaptive_rerank</code> 后需扫描全部粗排候选，在相同 <code>timeout_ms</code> 预算下更容易超时。</p>
-<p>计时在粗排前开始，但不会中断代表图搜索或正在进行的 IO/MaxSim 工作。
-粗排后、精排工作单元之间（KNN 每批最多 32 篇文档，范围搜索每次一篇）以及返回前检查预算。
-粗排阶段超时会清空粗排候选。这不是严格的墙钟延迟上界；请检查返回统计中的 <code>is_timeout</code> 标志。</p>
-<p>共享解析器还接受 <code>simq</code> 内的以下字段，但 SIMQ 的两条检索路径均不消费它们：</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>参数</th><th>类型</th><th>解析默认值</th><th>SIMQ 作用</th></tr>
-</thead>
-<tbody>
-<tr><td><code>parallelism</code></td><td>int</td><td><code>1</code></td><td>忽略；共享解析器会把非正值归一为 <code>1</code>。</td></tr>
-<tr><td><code>factor</code></td><td>float</td><td><code>0.0</code></td><td>忽略；SIMQ 无范围检查。请改用 <code>rerank_k</code> 调节候选数。</td></tr>
-<tr><td><code>enable_reorder</code></td><td>bool</td><td><code>true</code></td><td>忽略，包括 <code>false</code>；SIMQ 始终对保留候选执行 MaxSim 精排。</td></tr>
-</tbody>
-</table>
-</div>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>根级参数</th><th>类型</th><th>默认值</th><th>约束与作用</th></tr>
-</thead>
-<tbody>
-<tr><td><code>threshold</code></td><td>float</td><td>省略</td><td>仅 KNN：最终距离的有限、包含边界的上限；详见下文。</td></tr>
-</tbody>
-</table>
-</div>
-<p><strong>仅 KNN</strong> 支持可选的根级 <code>threshold</code>（float，默认省略），必须是有限 JSON 数字。
-它是<strong>最终返回距离</strong>的包含边界的上限，不是粗排截断阈值或相似度下限；仅有限且
-<code>&lt;= threshold</code> 的距离通过。允许负阈值，返回数量可能少于 <code>topk</code>。
-SIMQ 距离是对每个查询 token 在存储文档 token 上求最小 <code>1 - inner_product</code> 后求和，
-并非单向量 IP 距离。参见 <a href="../guide/quickstart.html#json-参数结构">5 分钟快速上手</a>。
-<code>RangeSearch</code> 使用 <code>radius</code> 参数，不消费根级 <code>threshold</code>；<code>limited_size</code> 限制范围输出数量，
-不控制由 <code>rerank_k</code> 限定的候选池。</p>
-<pre><code class="language-cpp">auto result = index-&gt;KnnSearch(
-    query, topk,
-    R"({"threshold": 4.0, "simq": {"coarse_k": 600, "rerank_k": 5000, "timeout_ms": 100}})").value();
-</code></pre>
-<h2 id="搜索统计"><a class="header" href="#搜索统计">搜索统计</a></h2>
-<p><code>KnnSearch</code> 与 <code>RangeSearch</code> 会在返回的 dataset 上附带 JSON 统计对象。可以读取完整对象，
-也可以按 key 获取单项值：</p>
-<pre><code class="language-cpp">std::cout &lt;&lt; result-&gt;GetStatistics() &lt;&lt; '\n';
-auto values = result-&gt;GetStatistics(
-    {"simq_coarse_candidate_count", "simq_rerank_candidate_count"});
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+void PrintSimqStats(const vsag::DatasetPtr&amp; result) {
+    std::cout &lt;&lt; result-&gt;GetStatistics() &lt;&lt; "\n";
+    std::vector&lt;std::string&gt; counters = result-&gt;GetStatistics(
+        {"simq_coarse_candidate_count", "simq_rerank_candidate_count"});
+    std::cout &lt;&lt; "coarse=" &lt;&lt; counters[0] &lt;&lt; " rerank=" &lt;&lt; counters[1] &lt;&lt; "\n";
+}
 </code></pre>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Key</th><th>含义</th></tr>
+<tr><th>统计键</th><th>含义</th></tr>
 </thead>
 <tbody>
-<tr><td><code>dist_cmp</code></td><td>精排阶段完整存储编码的 MaxSim 距离计算次数（不含分离编码下界计算）</td></tr>
-<tr><td><code>simq_coarse_dist_cmp</code></td><td>代表图搜索执行的距离计算次数</td></tr>
-<tr><td><code>simq_coarse_probe_count</code></td><td>所有 query token 探测的代表簇数量</td></tr>
-<tr><td><code>simq_coarse_candidate_count</code></td><td>粗排产生且尚未应用 <code>rerank_k</code> 的唯一文档候选数</td></tr>
-<tr><td><code>simq_rerank_candidate_count</code></td><td>剪枝前保留的候选数（自适应模式不受 <code>rerank_k</code> 限制）</td></tr>
-<tr><td><code>simq_filtered_candidate_count</code></td><td>被调用方 filter 排除的精排候选数</td></tr>
-<tr><td><code>simq_result_count</code></td><td>精排并应用 range/top-k 限制后最终返回的结果数</td></tr>
-<tr><td><code>simq_limited_size_applied</code></td><td><code>RangeSearch</code> 是否因 <code>limited_size</code> 截断结果</td></tr>
+<tr><td><code>dist_cmp</code></td><td>精排阶段在完整存储编码上执行的 MaxSim 距离计算次数（不含分离编码下界筛查）。</td></tr>
+<tr><td><code>simq_coarse_dist_cmp</code></td><td>代表图 token 搜索阶段执行的距离计算次数。</td></tr>
+<tr><td><code>simq_coarse_probe_count</code></td><td>所有查询 token 累计探测的代表簇总数。</td></tr>
+<tr><td><code>simq_coarse_candidate_count</code></td><td>应用 <code>rerank_k</code> 截断前粗排召回的去重候选文档数。</td></tr>
+<tr><td><code>simq_rerank_candidate_count</code></td><td>分离编码剪枝前保留的精排候选数（<code>adaptive_rerank: true</code> 时不受 <code>rerank_k</code> 限制）。</td></tr>
+<tr><td><code>simq_filtered_candidate_count</code></td><td>精排阶段被调用方 <code>Filter</code> 拒绝的候选数。</td></tr>
+<tr><td><code>simq_result_count</code></td><td>精排并应用 <code>topk</code> / <code>limited_size</code> 截断后最终返回的结果数。</td></tr>
+<tr><td><code>simq_limited_size_applied</code></td><td><code>RangeSearch</code> 结果是否因 <code>limited_size</code> 被截断。</td></tr>
 </tbody>
 </table>
 </div>
-<p>这些计数器可以在调节召回和延迟时，区分候选池过窄、过滤、精排和输出上限各自的影响。</p>
-<h2 id="何时选择-simq"><a class="header" href="#何时选择-simq">何时选择 SIMQ</a></h2>
+<h2 id="工作原理"><a class="header" href="#工作原理">工作原理</a></h2>
+<p><code>Build</code> 阶段，SIMQ 先对输入 token 编码并按 <code>init_cluster_ratio</code> 抽样种子 token 批量构建初始分区 HGraph，再将其余 token 路由至最近分区，并对超过 <code>max_cluster_size</code> 的溢出分区在 <code>split_start_idx</code> 处动态切分。随后每个分区选出一个代表 token（开启 <code>enable_build_centroid_updates: true</code> 时取簇均值）构建量化代表 HGraph，同时将完整文档 token 集合写入 <code>base_io_type</code>。查询时，每个查询 token 在代表图上探测 <code>coarse_k</code> 个簇并将关联文档去重合并为粗排候选池；接着 SIMQ 从内存或磁盘读取前 <code>rerank_k</code> 篇候选文档，在存储编码上计算 MaxSim 距离（<code>sum_q min_d (1 - &lt;q, d&gt;)</code>）并返回最终 <code>topk</code> 文档。</p>
+<h2 id="约束与常见问题"><a class="header" href="#约束与常见问题">约束与常见问题</a></h2>
 <ul>
-<li><strong>Late-interaction 检索</strong>：使用 ColBERT 等模型，每篇文档是一组 token 向量，
-相关性通过 MaxSim 计算。</li>
-<li><strong>多向量粒度匹配</strong>：单 embedding 丢失过多信息，需要 token 级细粒度匹配。</li>
-<li><strong>大规模多向量语料</strong>：暴力 MaxSim 检索过慢，需要粗排 + 精排的两阶段管线
-来平衡召回与延迟。</li>
+<li><strong><code>base_io_type</code> 默认为 <code>"async_io"</code></strong>：纯内存索引请显式设为 <code>"memory_io"</code> 或 <code>"block_memory_io"</code>；使用磁盘后端时务必提供独立的 <code>"base_file_path"</code>。<code>"reader_io"</code> 为只读外部绑定后端，不能用于 <code>Build</code> 或 <code>Add</code>。</li>
+<li><strong>共享连续缓冲区务必配合 <code>Owner(false)</code></strong>：多向量 <code>Dataset</code> 若设为 <code>Owner(true)</code>，析构时会逐个释放每条记录的 <code>vectors_</code> 指针，指向同一扁平数组切片会导致崩溃。</li>
+<li><strong>浮点输入请勿选用 <code>quantization_type: "int8"</code></strong>：当前 <code>"int8"</code> 编码器直接按原始字节拷贝输入，不会对 <code>float32</code> 数值做标量压缩；请选用 <code>"fp32"</code>、<code>"fp16"</code>、<code>"bf16"</code> 或 <code>"sq8_uniform"</code>。</li>
+<li><strong><code>rabitq_split</code> 剪枝下的超时返回</strong>：<code>timeout_ms &lt;= 0</code> 代表预算立即耗尽（不限时请直接省略该键）；<code>rabitq_split</code> KNN 若在下界扫描阶段超时会返回空结果（<code>is_timeout = true</code>），因为概率下界不能直接作为精排分数输出。</li>
+<li><strong>单条查询限制与 <code>SetImmutable()</code> 快照压缩</strong>：<code>KnnSearch</code> 与 <code>RangeSearch</code> 要求 <code>NumElements(1)</code>，且不支持 <code>Remove</code> 与 <code>SerializeStreaming</code>。只读索引在 <code>Serialize</code> 前调用 <code>SetImmutable()</code> 可释放构建期维护向量并输出紧凑的 v4 格式。</li>
+<li><strong>聚类参数经验起点</strong>：建议从 <code>init_cluster_ratio = 0.1</code>–<code>0.2</code>、<code>max_cluster_size = 2 * split_start_idx</code> 起步以保证切分均衡；调高召回时优先增大查询侧的 <code>rerank_k</code>。</li>
 </ul>
-<p>SIMQ 接受 <code>float32</code> 和 <code>float16</code> 多向量数据，仅支持内积相似度。
-<strong>不支持</strong> 单稠密向量或稀疏向量（请使用 HGraph 或 SINDI）。</p>
-<h2 id="实践建议"><a class="header" href="#实践建议">实践建议</a></h2>
-<ul>
-<li><strong>调整 <code>coarse_k</code> 与 <code>rerank_k</code>。</strong> 增大 <code>coarse_k</code> 扩大簇级候选范围；
-增大 <code>rerank_k</code> 让更多文档进入基于存储表示的 MaxSim 打分。实践中 <code>rerank_k</code> 对召回的影响
-更大，但每个额外候选都需要访问存储和完整的 MaxSim 计算，延迟也会增加。</li>
-<li><strong>IO 类型选择。</strong> 语料规模超出内存时使用 <code>async_io</code>；多向量数据可以放入
-内存时，使用 <code>memory_io</code> 或 <code>block_memory_io</code> 获得最低的精排延迟。</li>
-<li><strong>簇大小配置。</strong> 将 <code>max_cluster_size</code> 设为 <code>split_start_idx</code> 的约两倍。切分位置
-决定了簇溢出时 token 向量的分配方式，居中设置可使两半保持平衡。</li>
-</ul>
-<h2 id="multivector-字段说明"><a class="header" href="#multivector-字段说明">MultiVector 字段说明</a></h2>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>字段</th><th>类型</th><th>说明</th></tr>
-</thead>
-<tbody>
-<tr><td><code>len_</code></td><td><code>uint32_t</code></td><td>当前文档或查询包含的 token 向量数量</td></tr>
-<tr><td><code>vectors_</code></td><td><code>float*</code>（<code>MultiVector</code>）或 <code>uint16_t*</code>（<code>MultiVector16</code>）</td><td><code>len_ * dim</code> 个 FP32 值或 FP16 位模式的连续数组</td></tr>
-</tbody>
-</table>
-</div>
-<h2 id="相关文档"><a class="header" href="#相关文档">相关文档</a></h2>
-<ul>
-<li><a href="../guide/quickstart.html">5 分钟快速上手</a></li>
-<li><a href="../resources/index_parameters.html">索引参数</a></li>
-</ul>
-<h2 id="量化构建与增量导入"><a class="header" href="#量化构建与增量导入">量化构建与增量导入</a></h2>
-<p>Dataset 输入类型与存储量化独立。SIMQ 在分区构建前编码 token，通过量化器原生 code-to-code 距离维护分区；构建图与代表图均使用量化 base 存储，不配置 FP32 精排副本。图插入/查询接口和均值累加仍使用有界 FP32 临时解码，不是完全免解码构建。</p>
-<p>构建不再创建全量 FP32 token 打平副本，而使用临时编码池、token 地址元数据及每个最多 4096 个 token 的训练/暂存缓冲。编码池在 Build 返回前与文档编码存储重复存在；用户持有的输入及 O(tokens) 元数据仍占内存。Build 将最多 4096 个 token 的确定性样本传给文档量化器的 Train 方法（数据更多时有放回抽样）；是否学习数据相关状态取决于量化器。后续 Add 复用文档模型，不重新训练。两个 HGraph 各自拥有量化模型，不混用不同模型的编码字节。</p>
-<p>可以使用 <code>Build(首批)</code> 后分批 <code>Add(后续批次)</code>，首批应覆盖后续数据分布。量化和增量构建不保证与全量 FP32 构建产生相同分区或召回，请使用真实负载评估。SIMQ 的 metric 仅支持内积。FP16 输入不需要全量展开为 FP32，但单个 token 或查询仍可能在计算时转为 FP32。</p>
-<h3 id="静态分离编码精排"><a class="header" href="#静态分离编码精排">静态分离编码精排</a></h3>
-<p>在 <code>index_param</code> 中设置 <code>rerank_quantization_type: "rabitq_split"</code>、<code>rabitq_bits_per_dim_base: 3</code>、<code>rabitq_bits_per_dim_precise: 5</code>，要求 <code>dtype: "float32"</code>、<code>metric_type: "ip"</code> 和 <code>quantization_type: "fp32"</code>。支持 <code>memory_io</code>、<code>block_memory_io</code>、<code>buffer_io</code>、<code>async_io</code>。过滤记录常驻内存，补充记录使用指定后端；可选择 1+7、2+6、3+5、4+4 等组合，权衡内存占用和补充记录 I/O。旧模式 <code>rabitq_split_3_5</code> 不接受位宽参数，仍兼容 3+5 版本 3 索引；加载时位宽必须一致。粗排图仍为 FP32。文档与查询 token 必须为有限值，且 L2 范数平方不得超过 <code>FLT_MAX / 2^24</code>；该保守限制为质心中心化后的 FP32 中间计算预留余量。该模式有损，下界为概率下界，不保证确定性 top-k；关闭剪枝仍按量化表示打分，而非原始输入。Build 前后及 Deserialize 后均不支持 <code>Add</code>。</p>
-<h3 id="序列化兼容性"><a class="header" href="#序列化兼容性">序列化兼容性</a></h3>
-<p>新版本可加载历史无版本标记的 SIMQ 索引，构造时维度与文档量化格式必须一致。历史代表图保持 FP32，保留加载前搜索行为；加载时以有界向量缓冲重建文档模型下的代表编码，并通过 O(tokens) 遍历更新距离。后续增量分区轨迹不保证与旧实现一致。重新保存会记录实际代表图量化格式和新元数据。普通索引在 SetImmutable 前写入 SIMQ 格式版本 1，分离编码索引在 SetImmutable 前写入版本 3。SetImmutable 后两种存储均使用精简版本 4，显式记录存储布局、保留查询统计信息，并省略仅用于构建维护的向量。匹配参数时仍可读取版本 0–3；分离编码加载时要求匹配精排量化格式；不支持的版本及维度/量化不匹配会被拒绝；不保证旧程序读取新文件。</p>
 
                     </main>
 
@@ -595,7 +793,7 @@ auto values = result-&gt;GetStatistics(
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../indexes/pyramid.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../indexes/lazy_hgraph.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -609,7 +807,7 @@ auto values = result-&gt;GetStatistics(
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../indexes/pyramid.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../indexes/lazy_hgraph.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

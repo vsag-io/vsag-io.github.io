@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,45 +524,60 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="index-parameters"><a class="header" href="#index-parameters">Index Parameters</a></h1>
-<p>This page summarises cross-index defaults and the top-level common fields. Each index page
-carries the complete list of public build and search keys for that index; the source remains
-the final authority:</p>
-<ul>
-<li>Build parameter keys: <code>src/constants.cpp</code></li>
-<li>Public constants: <code>include/vsag/constants.h</code></li>
-<li>Per-index examples: the <code>examples/cpp/*_index_*.cpp</code> files (e.g. <code>103_index_hgraph.cpp</code>).</li>
-</ul>
-<h2 id="common-fields"><a class="header" href="#common-fields">Common Fields</a></h2>
-<p>Every index accepts these top-level fields at build time. <code>dtype</code> and <code>metric_type</code> are required;
-<code>repr</code> is optional. <code>dim</code> is required for non-sparse data and defaults to <code>4096</code> for
-<code>dtype: "sparse"</code> when omitted:</p>
+                        <!-- vsag-doc
+tier: 1
+category: api
+status: recommended
+languages: cpp, python, c, typescript
+-->
+<h1 id="index-parameters"><a class="header" href="#index-parameters">Index Parameters</a></h1>
+<p>VSAG configures index creation and query execution with two JSON strings shared across C++, Python (<code>pyvsag</code>), C, and TypeScript (<code>vsag</code>). This page summarizes the top-level Build and Search JSON envelopes, machine-readable JSON Schemas, shared cross-index quantization and IO keys, and core per-index parameters.</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Field</th><th>Values</th><th>Description</th></tr>
+<tr><th>Resource</th><th>Location</th></tr>
 </thead>
 <tbody>
-<tr><td><code>dim</code></td><td>positive integer</td><td>Vector dimensionality; cannot change after build</td></tr>
-<tr><td><code>dtype</code></td><td><code>float32</code> / <code>fp16</code> / <code>bf16</code> / <code>int8</code> / <code>sparse</code></td><td>Scalar value type. <code>sparse</code> is retained for sparse-index compatibility.</td></tr>
-<tr><td><code>repr</code></td><td><code>dense</code> / <code>sparse</code> / <code>multi_vector</code></td><td>Optional data layout. When omitted, VSAG infers <code>sparse</code> from <code>dtype: "sparse"</code> and otherwise uses <code>dense</code>.</td></tr>
-<tr><td><code>metric_type</code></td><td><code>l2</code> / <code>ip</code> / <code>cosine</code></td><td>Distance metric</td></tr>
+<tr><td>Online JSON Schemas</td><td><a href="https://vsag.io/docs/schemas/">https://vsag.io/docs/schemas/</a> (<code>index-build.schema.json</code>, <code>index-search.schema.json</code>)</td></tr>
+<tr><td>In-repo JSON Schemas</td><td><code>docs/schemas/index-build.schema.json</code>, <code>docs/schemas/index-search.schema.json</code>, <code>docs/schemas/README.md</code></td></tr>
+<tr><td>Public C++ constants</td><td><code>include/vsag/constants.h</code></td></tr>
+<tr><td>Related guides</td><td><a href="../indexes/">Indexes</a>, <a href="../quantization/">Quantization</a>, <a href="../tuning/selection_guide.html">Index and Quantizer Selection Guide</a></td></tr>
 </tbody>
 </table>
 </div>
-<p><code>dtype</code> and <code>repr</code> describe different properties: <code>dtype</code> is the scalar encoding, while <code>repr</code>
-is the record layout. <code>dtype: "sparse"</code> requires <code>repr: "sparse"</code> when <code>repr</code> is explicit.
-Use <code>repr: "multi_vector"</code> with a supported multi-vector index and a scalar <code>dtype</code> such as
-<code>float32</code>.</p>
-<h2 id="hgraph"><a class="header" href="#hgraph">HGraph</a></h2>
-<p>HGraph places its build parameters under the generic <code>index_param</code> key (see
-<code>examples/cpp/103_index_hgraph.cpp</code>); the <code>hgraph</code> key is reserved for search-time parameters.</p>
+<h2 id="json-schemas"><a class="header" href="#json-schemas">JSON Schemas</a></h2>
+<p>Every build and search JSON parameter is modeled in <a href="https://json-schema.org/draft/2020-12/schema">JSON Schema Draft 2020-12</a> under <code>docs/schemas/</code> and published at <a href="https://vsag.io/docs/schemas/">https://vsag.io/docs/schemas/</a>:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Schema</th><th>Online URL</th><th>Scope</th></tr>
+</thead>
+<tbody>
+<tr><td><code>docs/schemas/index-build.schema.json</code></td><td><a href="https://vsag.io/docs/schemas/index-build.schema.json">https://vsag.io/docs/schemas/index-build.schema.json</a></td><td>Master Build JSON envelope across all index factory names.</td></tr>
+<tr><td><code>docs/schemas/index-search.schema.json</code></td><td><a href="https://vsag.io/docs/schemas/index-search.schema.json">https://vsag.io/docs/schemas/index-search.schema.json</a></td><td>Master Search JSON envelope across <code>KnnSearch</code> and <code>RangeSearch</code>.</td></tr>
+<tr><td><code>docs/schemas/hgraph.schema.json</code></td><td><a href="https://vsag.io/docs/schemas/hgraph.schema.json">https://vsag.io/docs/schemas/hgraph.schema.json</a></td><td>Tier 1 <code>"hgraph"</code> build (<code>#/$defs/build</code>) and search (<code>#/$defs/search</code>).</td></tr>
+<tr><td><code>docs/schemas/ivf.schema.json</code></td><td><a href="https://vsag.io/docs/schemas/ivf.schema.json">https://vsag.io/docs/schemas/ivf.schema.json</a></td><td>Tier 1 <code>"ivf"</code> build and search definitions.</td></tr>
+<tr><td><code>docs/schemas/sindi_v2.schema.json</code></td><td><a href="https://vsag.io/docs/schemas/sindi_v2.schema.json">https://vsag.io/docs/schemas/sindi_v2.schema.json</a></td><td>Tier 1 <code>"sindi_v2"</code> sparse build and search definitions.</td></tr>
+<tr><td><code>docs/schemas/simq.schema.json</code></td><td><a href="https://vsag.io/docs/schemas/simq.schema.json">https://vsag.io/docs/schemas/simq.schema.json</a></td><td>Tier 1 <code>"simq"</code> multi-vector MaxSim build and search definitions.</td></tr>
+<tr><td><code>docs/schemas/lazy_hgraph.schema.json</code></td><td><a href="https://vsag.io/docs/schemas/lazy_hgraph.schema.json">https://vsag.io/docs/schemas/lazy_hgraph.schema.json</a></td><td>Tier 2 <code>"lazy_hgraph"</code> flat-to-HGraph build and search definitions.</td></tr>
+<tr><td><code>docs/schemas/pyramid.schema.json</code></td><td><a href="https://vsag.io/docs/schemas/pyramid.schema.json">https://vsag.io/docs/schemas/pyramid.schema.json</a></td><td>Tier 2 <code>"pyramid"</code> path-tree build and search definitions.</td></tr>
+<tr><td><code>docs/schemas/brute_force.schema.json</code></td><td><a href="https://vsag.io/docs/schemas/brute_force.schema.json">https://vsag.io/docs/schemas/brute_force.schema.json</a></td><td>Tier 2 <code>"brute_force"</code> flat build and root/<code>brute_force</code> search definitions.</td></tr>
+<tr><td><code>docs/schemas/warp.schema.json</code></td><td><a href="https://vsag.io/docs/schemas/warp.schema.json">https://vsag.io/docs/schemas/warp.schema.json</a></td><td>Tier 2 <code>"warp"</code> exact multi-vector MaxSim build and search definitions.</td></tr>
+<tr><td><code>docs/schemas/sindi.schema.json</code></td><td><a href="https://vsag.io/docs/schemas/sindi.schema.json">https://vsag.io/docs/schemas/sindi.schema.json</a></td><td>Tier 3 <code>[Legacy]</code> <code>"sindi"</code> build and search definitions (<code>"deprecated": true</code>).</td></tr>
+</tbody>
+</table>
+</div>
+<p>Each schema property carries <code>"x-vsag-tier"</code> (<code>1</code> for recommended defaults, <code>2</code> for specialized options, <code>3</code> for experimental or legacy keys) so editors, validators, and AI coding agents prioritize production defaults.</p>
+<h2 id="build-json-envelope"><a class="header" href="#build-json-envelope">Build JSON envelope</a></h2>
+<p>Pass the Build JSON string to <code>vsag::Factory::CreateIndex(name, json)</code>, <code>vsag::Engine::CreateIndex(name, json)</code>, <code>pyvsag.Index(name, json)</code>, <code>vsag_create_index</code>, or <code>new Index(name, json)</code>. Place dataset descriptors at the JSON root and nest index-specific options inside <code>"index_param"</code>:</p>
 <pre><code class="language-json">{
-    "dim": 128,
     "dtype": "float32",
     "metric_type": "l2",
+    "dim": 128,
     "index_param": {
-        "base_quantization_type": "fp32",
+        "base_quantization_type": "sq8",
+        "use_reorder": true,
+        "precise_quantization_type": "fp16",
         "max_degree": 32,
         "ef_construction": 400
     }
@@ -351,241 +586,418 @@ Use <code>repr: "multi_vector"</code> with a supported multi-vector index and a 
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Field</th><th>Typical</th><th>Description</th></tr>
+<tr><th>Root field</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>adaptive_pruning</code></td><td><code>false</code></td><td>Experimental NSW bottom forward/reverse L2 pruning; see <a href="../indexes/hgraph.html#experimental-adaptive-pruning">HGraph</a></td></tr>
-<tr><td><code>max_degree</code></td><td>16–48</td><td>Maximum out-degree per node</td></tr>
-<tr><td><code>mci_clique_retirement_interval</code></td><td><code>0</code> (off)</td><td>Nonnegative integer. For single-row Add, <code>1</code> checks redundant whole cliques after every insertion. Larger values trigger a full check at multiples of the physical row interval. See <a href="../advanced/hgraph_mci_companion.html">MCI maintenance</a>.</td></tr>
-<tr><td><code>ef_construction</code></td><td>200–500</td><td>Candidate set size during build; larger = higher recall, slower build</td></tr>
-<tr><td><code>alpha</code></td><td><code>1.0</code></td><td>Final robust-pruning factor; PiPNN requires a finite value at least <code>1.0</code></td></tr>
-<tr><td><code>base_quantization_type</code></td><td><code>fp32</code> / <code>fp16</code> / <code>bf16</code> / <code>sq8</code> / <code>sq8_local</code> / <code>sq4_local</code> / <code>sq4</code> / <code>pq</code> / <code>rabitq</code> / <code>saq</code> / <code>tq</code></td><td>Quantization of the base storage; see the <a href="../quantization/">Quantization chapter</a> for behavior and per-index restrictions</td></tr>
-<tr><td><code>use_reverse_edges</code></td><td><code>false</code></td><td>Track incoming neighbors for O(1) reverse-edge lookup; roughly doubles edge storage and is unsupported with compressed graph storage</td></tr>
-<tr><td><code>label_remap_type</code></td><td><code>pg</code></td><td>Label-map implementation: <code>pg</code> (default) or <code>robin</code></td></tr>
-<tr><td><code>reorder_source</code></td><td><code>precise</code></td><td>Reorder from the <code>precise</code> store or directly from <code>base</code>; RaBitQ x+y split, including <code>tq_chain="mrle, rabitq"</code>, selects <code>base</code> automatically</td></tr>
-<tr><td><code>persist_source_id</code></td><td><code>false</code></td><td>Include HGraph source-ID metadata in serialization; useful when a restored index must later export a build cache</td></tr>
-<tr><td><code>use_conjugate_graph</code></td><td><code>false</code></td><td>Enable HGraph feedback/pretraining and persist the auxiliary conjugate graph</td></tr>
-<tr><td><code>mrle_dim</code></td><td><code>0</code></td><td>MRLE output dimension in <code>[0, dim]</code>; <code>0</code> means input dimension</td></tr>
-<tr><td><code>fast_encode_rabitq</code></td><td><code>true</code></td><td>Use fast multi-bit RaBitQ encoding; <code>false</code> restores the exact encoder</td></tr>
-<tr><td><code>fast_encode_rabitq_rounds</code></td><td><code>6</code></td><td>Fast-encoder refinement rounds in <code>[1, 32]</code></td></tr>
+<tr><td><code>dtype</code></td><td>string</td><td>required</td><td>Input buffer scalar type: <code>"float32"</code>, <code>"float16"</code>, <code>"bfloat16"</code>, <code>"int8"</code>, or <code>"sparse"</code>.</td></tr>
+<tr><td><code>metric_type</code></td><td>string</td><td>required</td><td>Distance metric: <code>"l2"</code> (squared Euclidean), <code>"ip"</code> (<code>1 - dot</code>), or <code>"cosine"</code> (<code>1 - cos_sim</code>).</td></tr>
+<tr><td><code>dim</code></td><td>int</td><td>required (<code>4096</code> for <code>"sparse"</code>)</td><td>Positive vector or token dimension; required whenever <code>dtype</code> is not <code>"sparse"</code>.</td></tr>
+<tr><td><code>repr</code></td><td>string</td><td>inferred</td><td>Optional layout hint: <code>"dense"</code>, <code>"sparse"</code>, or <code>"multi_vector"</code> (<code>"sparse"</code> required if explicit with <code>dtype: "sparse"</code>).</td></tr>
+<tr><td><code>extra_info_size</code></td><td>int</td><td><code>0</code></td><td>Fixed byte width per vector for attached binary metadata (<code>0</code> disables); see <a href="../advanced/extra_info.html">Extra Info</a>.</td></tr>
+<tr><td><code>index_param</code></td><td>object</td><td><code>{}</code> (required on <code>"pyramid"</code>)</td><td>Index-specific construction, quantization, and storage IO options.</td></tr>
+<tr><td><code>lazy_hgraph</code></td><td>object</td><td>unset</td><td><code>"lazy_hgraph"</code> only: preferred top-level wrapper for <code>transition_threshold</code> and <code>hgraph</code>.</td></tr>
+<tr><td><code>lazy</code></td><td>object</td><td>unset</td><td>Optional <code>{"enabled": true, "transition_threshold": 1000}</code> wrapper on <code>"hgraph"</code> or <code>"ivf"</code>.</td></tr>
 </tbody>
 </table>
 </div>
-<p>For HGraph float32 L2/IP/cosine, <code>sq8_local</code> and <code>sq4_local</code> can select either <code>base_quantization_type</code> or <code>precise_quantization_type</code> (the latter requires <code>use_reorder: true</code>). See <a href="../quantization/sq.html#local-sq4--sq8-float32-l2-ip-and-cosine">local SQ4/SQ8</a> for memory, persistence and limitations.</p>
-<h3 id="saq-base-quantizer-parameters"><a class="header" href="#saq-base-quantizer-parameters">SAQ base-quantizer parameters</a></h3>
-<p>When <code>base_quantization_type</code> is <code>saq</code>, HGraph, IVF, and Pyramid accept the following parameters.
-They are part of the trained model state and must remain consistent when loading or merging
-compatible index states.</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Field</th><th>Type</th><th>Default</th><th>Valid values</th><th>Description</th></tr>
-</thead>
-<tbody>
-<tr><td><code>saq_avg_bits</code></td><td>float</td><td><code>4.0</code></td><td><code>[1, 8]</code></td><td>Average payload target per input dimension. The complete record reserves the same 12-byte allowance as equal-length multi-bit RaBitQ; SAQ’s 8-byte metadata per segment and byte-aligned bit planes are charged against that fixed record budget.</td></tr>
-<tr><td><code>saq_segment_count</code></td><td>unsigned integer</td><td><code>0</code></td><td><code>0</code> or a feasible positive value</td><td><code>0</code> jointly learns the segment count, 64-dimension-aligned boundaries, and bit widths. A positive value fixes evenly distributed aligned boundaries and still learns bit widths. Training rejects requests that cannot fit the dimension or record budget.</td></tr>
-<tr><td><code>saq_random_rotation</code></td><td>boolean</td><td><code>true</code></td><td><code>true</code> / <code>false</code></td><td>Apply a deterministic, persisted orthogonal rotation within every segment.</td></tr>
-</tbody>
-</table>
-</div>
-<p>See the <a href="../quantization/saq.html">SAQ guide</a> for record layout, metric semantics, persistence, and a
-complete HGraph example.</p>
-<h3 id="pipnn-build-parameters"><a class="header" href="#pipnn-build-parameters">PiPNN build parameters</a></h3>
-<p>When <code>graph_type</code> is <code>pipnn</code>, HGraph and Pyramid also accept the following build parameters under
-<code>index_param</code>. They share these defaults and validation rules:</p>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th>Field</th><th>Default</th><th>Description</th></tr>
-</thead>
-<tbody>
-<tr><td><code>pipnn_max_leaf_size</code></td><td><code>1024</code></td><td>Maximum partition leaf size, in <code>[2, 2147483647]</code>.</td></tr>
-<tr><td><code>pipnn_min_leaf_size</code></td><td><code>64</code></td><td>Target for merging undersized leaves; must be positive and no larger than <code>pipnn_max_leaf_size</code>.</td></tr>
-<tr><td><code>pipnn_leader_sample_rate</code></td><td><code>0.005</code></td><td>Fraction sampled as leaders, in <code>(0, 1]</code>; each partition uses <code>2</code> to <code>1000</code>, bounded by its point count.</td></tr>
-<tr><td><code>pipnn_fanout</code></td><td><code>[10, 2]</code></td><td>Positive nearest-leader fanout at successive partition levels; deeper levels use <code>1</code>.</td></tr>
-<tr><td><code>pipnn_leaf_neighbor_count</code></td><td><code>5</code></td><td>Positive nearest-candidate count per point and leaf; undersized leaves use at least <code>4</code>.</td></tr>
-<tr><td><code>pipnn_hash_plane_count</code></td><td><code>12</code></td><td>Direction-hash bits in <code>[1, 15]</code>; <code>max_degree &lt;= 2^pipnn_hash_plane_count</code>.</td></tr>
-<tr><td><code>pipnn_reservoir_size</code></td><td><code>64</code></td><td>Positive per-point candidate capacity before final pruning; effective capacity is <code>max(value, max_degree)</code> and must not exceed <code>65535</code>.</td></tr>
-<tr><td><code>pipnn_build_quantization_type</code></td><td><code>"fp32"</code></td><td>CPU PiPNN defaults to lossless initial construction. <code>"sq8_local"</code> uses per-vector asymmetric 8-bit quantization. <code>"rabitq"</code> builds from 8-bit RaBitQ scalar codes, then splits them into filter and supplement. With <code>rabitq_fused_datacell=true</code>, it uses cluster residuals and corrects cross-cluster distances for L2 and IP. Set <code>rabitq_fused_train_type="e_means"</code> for E-means training. Requires <code>fast_encode_rabitq=true</code> without PCA reduction, TQ or storage slot deduplication. Both quantized modes require <code>dim &lt;= 65535</code> and <code>pipnn_incremental_add=false</code>.</td></tr>
-</tbody>
-</table>
-</div>
-<p>The existing <code>alpha</code> field controls PiPNN’s final robust pruning. <code>ef_construction</code> only tunes NSW
-and has no effect on PiPNN.</p>
-<p>HGraph additionally supports the experimental L2-only options <code>pipnn_adaptive_pruning</code> (default <code>false</code>) and <code>pipnn_adaptive_pruning_adjust_step</code> (default <code>0.06</code>). They adapt the final per-point pruning threshold during initial <code>Build</code>; see <a href="../indexes/hgraph.html">HGraph adaptive PiPNN pruning</a>. Pyramid exposes the same two options; see its <a href="../indexes/pyramid.html#build-parameters">build parameter table</a>.</p>
-<p>At search time:</p>
-<pre><code class="language-json">{"hgraph": {"ef_search": 100}}
-</code></pre>
-<p><code>ef_search</code> accepts any positive signed 64-bit integer. It is no longer capped relative to
-<code>topk</code>; very large values can substantially increase latency and memory used by the frontier.
-<code>use_conjugate_graph_search</code> is a boolean (default <code>true</code>) that uses learned conjugate edges when
-the index was built with <code>use_conjugate_graph: true</code>.</p>
-<p>The <code>hgraph</code> search-param object also accepts <code>brute_force_threshold</code> (a float
-in <code>[0.0, 1.0]</code>, default <code>0.0</code>). When set above zero and the request carries a
-filter whose <code>ValidRatio()</code> is at most this threshold, HGraph skips the graph
-traversal and runs an exact scan over the surviving ids. See the
-<a href="../indexes/hgraph.html#brute-force-fallback-under-highly-selective-filters-brute_force_threshold">HGraph index page</a>
-for details.</p>
-<h2 id="lazyhgraph"><a class="header" href="#lazyhgraph">LazyHGraph</a></h2>
-<p>LazyHGraph can take its build parameters in a top-level <code>lazy_hgraph</code> object
-(preferred for clarity) or in the generic <code>index_param</code> object. The <code>hgraph</code>
-sub-object is forwarded to the internal HGraph used after transition.</p>
+<ul>
+<li><strong><code>dtype</code> vs. quantizer names:</strong> root <code>dtype</code> uses <code>"float16"</code> and <code>"bfloat16"</code> to describe input <code>Dataset</code> buffers, whereas <code>base_quantization_type</code> and <code>precise_quantization_type</code> inside <code>index_param</code> use <code>"fp16"</code> and <code>"bf16"</code> to select internal storage codecs.</li>
+<li><strong>Strict key validation:</strong> VSAG rejects unrecognized keys inside <code>index_param</code> with <code>INVALID_ARGUMENT</code>. Never place <code>max_degree</code>, <code>buckets_count</code>, or <code>base_quantization_type</code> at the JSON root.</li>
+</ul>
+<h2 id="search-json-envelope"><a class="header" href="#search-json-envelope">Search JSON envelope</a></h2>
+<p>Pass the Search JSON string to <code>KnnSearch</code>, <code>RangeSearch</code>, <code>SearchWithRequest</code>, <code>knn_search</code>, or <code>range_search</code>. Nest runtime traversal parameters under the index family key, and place the optional <code>KnnSearch</code> distance ceiling <code>"threshold"</code> at the JSON root:</p>
 <pre><code class="language-json">{
-    "dim": 128,
-    "dtype": "float32",
-    "metric_type": "l2",
-    "lazy_hgraph": {
-        "transition_threshold": 1000,
-        "hgraph": {
-            "base_quantization_type": "sq8",
-            "max_degree": 26,
-            "ef_construction": 100
-        }
+    "threshold": 4.0,
+    "hgraph": {
+        "ef_search": 100,
+        "brute_force_threshold": 0.02
     }
 }
 </code></pre>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Field</th><th>Typical</th><th>Description</th></tr>
+<tr><th>Index factory name</th><th>Search JSON wrapper</th><th>Mandatory inner key</th><th>Notes</th></tr>
 </thead>
 <tbody>
-<tr><td><code>transition_threshold</code></td><td><code>1000</code> or workload-specific</td><td>Positive vector count at which the index converts from exact flat search to HGraph</td></tr>
-<tr><td><code>hgraph</code></td><td>HGraph build object</td><td>Parameters for the graph phase; see <a href="../indexes/hgraph.html">HGraph</a></td></tr>
+<tr><td><code>"hgraph"</code>, <code>"lazy_hgraph"</code></td><td><code>{"hgraph": {...}}</code></td><td><code>ef_search</code></td><td><code>"lazy_hgraph"</code> uses <code>"hgraph"</code> across both flat and graph phases.</td></tr>
+<tr><td><code>"ivf"</code></td><td><code>{"ivf": {...}}</code></td><td><code>scan_buckets_count</code></td><td>Controls probed centroid buckets and coarse <code>factor</code> pool size.</td></tr>
+<tr><td><code>"sindi_v2"</code></td><td><code>{"sindi_v2": {...}}</code></td><td>none (<code>n_candidate</code> defaults to <code>0</code>)</td><td><code>n_candidate: 0</code> defaults the coarse pool to <code>topk</code>.</td></tr>
+<tr><td><code>"simq"</code></td><td><code>{"simq": {...}}</code></td><td>none (<code>coarse_k</code> / <code>rerank_k</code> inherit build values)</td><td>Positive values override build-time <code>coarse_k</code> and <code>rerank_k</code>.</td></tr>
+<tr><td><code>"pyramid"</code></td><td><code>{"pyramid": {...}}</code></td><td><code>ef_search</code></td><td>Enforces <code>1 &lt;= ef_search &lt;= max(100 * topk, 1000)</code> on <code>KnnSearch</code>.</td></tr>
+<tr><td><code>"brute_force"</code>, <code>"warp"</code></td><td>root <code>{"parallelism": 4}</code> or <code>{"brute_force": {...}}</code></td><td>none (<code>{}</code> uses defaults)</td><td>Do <strong>not</strong> nest WARP search options under <code>"warp"</code>.</td></tr>
+<tr><td><code>"sindi"</code> (<code>[Legacy]</code>)</td><td><code>{"sindi": {...}}</code></td><td>none (<code>n_candidate</code> defaults to <code>0</code>)</td><td>Legacy snapshot format; prefer <code>"sindi_v2"</code> for new sparse indexes.</td></tr>
 </tbody>
 </table>
 </div>
-<p>LazyHGraph only supports <code>dtype: "float32"</code>. Search parameters use the <code>hgraph</code>
-object, for example <code>{"hgraph": {"ef_search": 100}}</code>. See the
-<a href="../indexes/lazy_hgraph.html">LazyHGraph index page</a> for details.</p>
-<p>The <code>hgraph</code> search-param object also accepts the following filter-related parameters:</p>
+<h3 id="shared-runtime-search-keys"><a class="header" href="#shared-runtime-search-keys">Shared runtime search keys</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Description</th></tr>
+<tr><th>Parameter</th><th>Placement</th><th>Type</th><th>Default</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>skip_ratio</code></td><td>float</td><td><code>0.2</code></td><td>Controls the ratio of filtered-search candidate checks to skip, in range <code>[0.0, 1.0]</code>. Higher values mean more aggressive skipping, faster search, and potentially lower recall.</td></tr>
-<tr><td><code>skip_strategy</code></td><td>string</td><td><code>"deterministic_accumulative"</code></td><td>Skip strategy. Supports <code>"random"</code> and <code>"deterministic_accumulative"</code>.</td></tr>
+<tr><td><code>threshold</code></td><td>JSON root</td><td>float</td><td>unset</td><td>Finite <code>KnnSearch</code> distance ceiling; hits with <code>distance &gt; threshold</code> are discarded.</td></tr>
+<tr><td><code>parallelism</code></td><td>index object (or root on flat indexes)</td><td>int</td><td><code>1</code></td><td>Intra-query worker threads (<code>&lt;= 0</code> clamps to <code>1</code>; requires an <code>Engine</code> thread-pool <code>Resource</code>).</td></tr>
+<tr><td><code>timeout_ms</code></td><td>index object</td><td>int</td><td>unlimited</td><td>Best-effort per-query elapsed-time budget in milliseconds; omit to disable.</td></tr>
+<tr><td><code>enable_reorder</code></td><td><code>hgraph</code>, <code>ivf</code></td><td>bool</td><td><code>true</code></td><td>Rescore coarse candidates against precise codes when built with <code>use_reorder: true</code>.</td></tr>
+<tr><td><code>factor</code></td><td><code>hgraph</code>, <code>ivf</code>, <code>pyramid</code></td><td>float</td><td><code>0.0</code> (<code>hgraph</code>), <code>2.0</code> (<code>ivf</code>)</td><td>Coarse candidate pool multiplier (<code>factor * topk</code>) retained before precise reranking.</td></tr>
 </tbody>
 </table>
 </div>
-<h2 id="ivf"><a class="header" href="#ivf">IVF</a></h2>
-<pre><code class="language-json">{
-    "ivf": {
-        "buckets_count": 4096,
-        "base_quantization_type": "sq8"
-    }
-}
-</code></pre>
-<p>See the <a href="../indexes/ivf.html">IVF index page</a> for the full build-parameter table.</p>
-<h2 id="brute-force"><a class="header" href="#brute-force">Brute Force</a></h2>
-<pre><code class="language-json">{"brute_force": {}}
-</code></pre>
-<p>Quantization, IO, and thread-pool parameters are available under
-<code>index_param</code>. See the <a href="../indexes/brute_force.html">BruteForce index page</a>
-for the full parameter table.</p>
-<h2 id="pyramid"><a class="header" href="#pyramid">Pyramid</a></h2>
-<p>For fused RaBitQ, enable <code>rabitq_fused_datacell</code> and use <code>rabitq_fused_layout="external_supplement"</code>. The optional <code>rabitq_fused_train_type</code> accepts <code>kmeans</code> (default) or <code>e_means</code>. See <a href="../indexes/pyramid.html#pyramid-fused-split">Pyramid fused split</a> for the complete 3+5 configuration and disk loading parameters.</p>
-<p><code>adaptive_pruning</code> defaults to <code>false</code>. For experimental NSW bottom forward/reverse L2 pruning, see <a href="../indexes/pyramid.html#experimental-adaptive-nsw-pruning">Pyramid</a>.</p>
-<p>Pyramid build parameters also live under <code>index_param</code>:</p>
+<h2 id="common-cross-index-build-parameters"><a class="header" href="#common-cross-index-build-parameters">Common cross-index build parameters</a></h2>
+<p>Dense indexes (<a href="../indexes/hgraph.html">HGraph</a>, <a href="../indexes/ivf.html">IVF</a>, <a href="../indexes/lazy_hgraph.html">LazyHGraph</a> inside <code>hgraph</code>, <a href="../indexes/pyramid.html">Pyramid</a>, and <a href="../indexes/brute_force.html">BruteForce</a>) share a consistent set of quantization, IO, and attribute keys inside <code>index_param</code>.</p>
+<h3 id="quantization-and-reranking"><a class="header" href="#quantization-and-reranking">Quantization and reranking</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Supported indexes</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>base_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td><code>hgraph</code>, <code>ivf</code>, <code>lazy_hgraph</code>, <code>pyramid</code>, <code>brute_force</code>, <code>warp</code></td><td>Base traversal codec; Tier 1 defaults are <code>fp32</code>, <code>fp16</code>, <code>sq8</code>, <code>sq8_uniform</code>, and <code>rabitq</code>. See <a href="../quantization/">Quantization</a>.</td></tr>
+<tr><td><code>use_reorder</code></td><td>bool</td><td><code>false</code></td><td><code>hgraph</code>, <code>ivf</code>, <code>lazy_hgraph</code>, <code>pyramid</code>, <code>sindi_v2</code>, <code>sindi</code></td><td>Maintain a higher-precision store to rescore top coarse candidates.</td></tr>
+<tr><td><code>precise_quantization_type</code></td><td>string</td><td><code>"fp32"</code></td><td><code>hgraph</code>, <code>ivf</code>, <code>lazy_hgraph</code>, <code>pyramid</code></td><td>Rerank codec when <code>use_reorder: true</code> (<code>"fp32"</code>, <code>"fp16"</code>, <code>"bf16"</code>, or <code>"rabitq"</code> for <code>x+y</code> split).</td></tr>
+<tr><td><code>store_raw_vector</code></td><td>bool</td><td><code>false</code></td><td><code>hgraph</code>, <code>pyramid</code>, <code>brute_force</code></td><td>Retain unquantized raw vectors (or cosine norms on BruteForce) for <code>GetRawVectorByIds</code>.</td></tr>
+<tr><td><code>train_sample_count</code></td><td>int</td><td><code>65536</code></td><td><code>hgraph</code>, <code>ivf</code></td><td>Vectors sampled for quantizer and centroid training (<code>&gt;= 512</code> when set explicitly).</td></tr>
+<tr><td><code>use_attribute_filter</code></td><td>bool</td><td><code>false</code></td><td><code>hgraph</code>, <code>ivf</code>, <code>brute_force</code></td><td>Build attribute inverted lists for structured predicates; see <a href="../advanced/filtered_search.html">Filtering and Hybrid Search</a>.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="quantizer-tuning-keys"><a class="header" href="#quantizer-tuning-keys">Quantizer tuning keys</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Applies to</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>base_pq_dim</code></td><td>int</td><td><code>1</code></td><td><code>pq</code>, <code>pqfs</code></td><td>Subspace count; set explicitly to an exact divisor of <code>dim</code> (or reduced TQ dimension).</td></tr>
+<tr><td><code>sq4_uniform_trunc_rate</code></td><td>float</td><td><code>0.05</code></td><td><code>sq4_uniform</code> (<code>hgraph</code>, <code>lazy_hgraph</code>)</td><td>Symmetric outlier clipping fraction in <code>[0.0, 0.5]</code>.</td></tr>
+<tr><td><code>rabitq_bits_per_dim_base</code></td><td>int</td><td><code>1</code></td><td><code>rabitq</code>, <code>simq</code> (<code>rabitq_split</code>)</td><td>Base bits per dimension (<code>[1, 8]</code>), or filter bits <code>x</code> in <a href="../quantization/rabitq_split.html">RaBitQ x+y Split</a>.</td></tr>
+<tr><td><code>rabitq_bits_per_dim_precise</code></td><td>int</td><td>unset</td><td><code>rabitq</code> split, <code>simq</code> (<code>rabitq_split</code>)</td><td>Supplement bits <code>y</code> (<code>x + y &lt;= 8</code>); activates <code>x+y</code> split when paired with <code>use_reorder: true</code>.</td></tr>
+<tr><td><code>rabitq_bits_per_dim_query</code></td><td>int</td><td><code>32</code></td><td><code>rabitq</code>, <code>simq</code> (<code>rabitq_split</code>)</td><td>Query quantization bit width (<code>4</code> or <code>32</code>; split mode requires <code>32</code>).</td></tr>
+<tr><td><code>rabitq_use_fht</code></td><td>bool</td><td><code>false</code></td><td><code>rabitq</code> (<code>hgraph</code>, <code>ivf</code>, <code>pyramid</code>)</td><td>Apply Fast Hadamard Transform rotation before RaBitQ quantization.</td></tr>
+<tr><td><code>rabitq_pca_dim</code></td><td>int</td><td><code>0</code></td><td><code>rabitq</code>, <code>tq</code> (<code>pca</code>)</td><td>PCA output dimension (<code>0</code> keeps full input dimension).</td></tr>
+<tr><td><code>rabitq_error_rate</code></td><td>float</td><td><code>1.9</code></td><td><code>rabitq</code> (<code>hgraph</code>, <code>ivf</code>, <code>pyramid</code>)</td><td>Positive lower-bound error multiplier stored in RaBitQ codes.</td></tr>
+<tr><td><code>fast_encode_rabitq</code></td><td>bool</td><td><code>true</code></td><td><code>rabitq</code> (<code>hgraph</code>, <code>ivf</code>, <code>pyramid</code>)</td><td>Enable coordinate-adjustment fast encoding for multi-bit RaBitQ (<code>&gt; 1</code> bit).</td></tr>
+<tr><td><code>fast_encode_rabitq_rounds</code></td><td>int</td><td><code>6</code></td><td><code>rabitq</code> (<code>hgraph</code>, <code>ivf</code>, <code>pyramid</code>)</td><td>Coordinate-adjustment rounds in <code>[1, 32]</code> when <code>fast_encode_rabitq</code> is <code>true</code>.</td></tr>
+<tr><td><code>saq_avg_bits</code></td><td>float</td><td><code>4.0</code></td><td><code>saq</code> (<code>hgraph</code>, <code>ivf</code>, <code>pyramid</code>)</td><td>Target average bits per dimension in <code>[1.0, 8.0]</code>; see <a href="../quantization/saq.html">SAQ</a>.</td></tr>
+<tr><td><code>saq_segment_count</code></td><td>int</td><td><code>0</code></td><td><code>saq</code> (<code>hgraph</code>, <code>ivf</code>, <code>pyramid</code>)</td><td><code>0</code> learns 64-dim-aligned segment boundaries automatically; positive values fix segment count.</td></tr>
+<tr><td><code>saq_random_rotation</code></td><td>bool</td><td><code>true</code></td><td><code>saq</code> (<code>hgraph</code>, <code>ivf</code>, <code>pyramid</code>)</td><td>Apply a deterministic orthogonal rotation inside each SAQ segment.</td></tr>
+<tr><td><code>tq_chain</code></td><td>string</td><td>unset</td><td><code>tq</code> (<code>hgraph</code>, <code>lazy_hgraph</code>, <code>pyramid</code>)</td><td>Comma-separated pipeline ending in a terminal quantizer (such as <code>"pca, rom, sq8_uniform"</code>).</td></tr>
+<tr><td><code>mrle_dim</code></td><td>int</td><td><code>0</code></td><td><code>tq</code> (<code>mrle</code>)</td><td>Prefix output dimension in <code>[0, dim]</code> for an <code>mrle</code> stage (<code>0</code> keeps <code>dim</code>).</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="storage-io-and-block-read-caches"><a class="header" href="#storage-io-and-block-read-caches">Storage IO and block read caches</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Type</th><th>Default</th><th>Supported indexes</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>base_io_type</code></td><td>string</td><td><code>"block_memory_io"</code> (<code>"memory_io"</code> on <code>ivf</code>, <code>"async_io"</code> on <code>simq</code>)</td><td><code>hgraph</code>, <code>ivf</code>, <code>pyramid</code>, <code>brute_force</code>, <code>warp</code>, <code>simq</code></td><td>Base vector storage backend (<code>block_memory_io</code>, <code>memory_io</code>, <code>buffer_io</code>, <code>async_io</code>, <code>uring_io</code>, <code>mmap_io</code>, <code>reader_io</code>).</td></tr>
+<tr><td><code>precise_io_type</code></td><td>string</td><td><code>"block_memory_io"</code></td><td><code>hgraph</code>, <code>ivf</code>, <code>pyramid</code></td><td>Precise rerank storage backend (<code>hgraph</code> also accepts <code>user_defined_io</code>; <code>ivf</code> supports <code>reader_io</code>).</td></tr>
+<tr><td><code>base_supplement_io_type</code></td><td>string</td><td><code>base_io_type</code></td><td><code>hgraph</code>, <code>ivf</code>, <code>pyramid</code></td><td>Separate backend (such as <code>"async_io"</code>) for RaBitQ <code>x+y</code> split <code>y</code>-bit supplement records.</td></tr>
+<tr><td><code>base_file_path</code>, <code>precise_file_path</code></td><td>string</td><td><code>"./default_file_path"</code></td><td>disk-backed <code>*_io_type</code></td><td>Backing file path; always assign distinct paths per index and component. See <a href="../scenarios/disk_search.html">Disk-Backed Search</a>.</td></tr>
+<tr><td><code>base_enable_read_cache</code>, <code>precise_enable_read_cache</code></td><td>bool</td><td><code>false</code></td><td><code>hgraph</code>, <code>ivf</code> (<code>base_*</code> also on <code>simq</code>)</td><td>Enable the in-memory block LRU read cache on disk-backed IO backends.</td></tr>
+<tr><td><code>base_cache_total_size</code>, <code>precise_cache_total_size</code></td><td>uint64</td><td><code>268435456</code></td><td><code>hgraph</code>, <code>ivf</code> (<code>base_*</code> also on <code>simq</code>)</td><td>Block read-cache byte budget (default 256 MiB).</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="tier-1-index-parameters-recommended-defaults"><a class="header" href="#tier-1-index-parameters-recommended-defaults">Tier 1 index parameters (recommended defaults)</a></h2>
+<h3 id="hgraph-hgraph"><a class="header" href="#hgraph-hgraph">HGraph (<code>"hgraph"</code>)</a></h3>
+<p>General-purpose hierarchical proximity graph for dense single-vector search (<code>examples/cpp/103_index_hgraph.cpp</code>). Full parameter catalog: <a href="../indexes/hgraph.html">HGraph</a>.</p>
 <pre><code class="language-json">{
     "dtype": "float32",
     "metric_type": "l2",
     "dim": 128,
     "index_param": {
         "base_quantization_type": "sq8",
-        "max_degree": 24,
-        "ef_construction": 300,
-        "store_paths": true
-    }
-}
-</code></pre>
-<p>For <code>graph_type: "pipnn"</code>, see the shared
-<a href="#pipnn-build-parameters">PiPNN build parameters</a> above.</p>
-<p><code>store_paths</code> is a top-level Pyramid build parameter and defaults to <code>false</code>. Enable it when
-<code>GetDataByIdsWithFlag</code> must return the original default or named-hierarchy paths with
-<code>DATA_FLAG_PATH</code>; see the
-<a href="../indexes/pyramid.html#build-parameters">Pyramid parameter table</a> for its completeness and
-persistence semantics.</p>
-<p>MRLE with split RaBitQ uses <code>base_quantization_type: "tq"</code>,
-<code>tq_chain: "mrle, rabitq"</code>, <code>mrle_dim</code>, and the
-<code>rabitq_bits_per_dim_base</code>/<code>rabitq_bits_per_dim_precise</code> pair. It reorders from the split base codes. Original FP32 vectors are <strong>not</strong> retained for this
-combination: Pyramid only auto-enables <code>store_raw_vector</code> when the transform quantizer needs raw
-vectors <em>and</em> the case is not MRLE with a RaBitQ split (<code>RequiresRawVectorForTransformQuantizer</code>
-and not <code>RequiresRawVectorForMRLERaBitQSplit</code>). HGraph differs and does auto-enable it for this
-exact combination. See the
-<a href="../indexes/pyramid.html#mrle-with-split-rabitq">Pyramid page</a> for a complete configuration and
-storage/recall tradeoffs.</p>
-<h2 id="sindi-sparse-vectors"><a class="header" href="#sindi-sparse-vectors">SINDI (sparse vectors)</a></h2>
-<pre><code class="language-json">{
-    "dtype": "sparse",
-    "metric_type": "ip",
-    "dim": 1024,
-    "index_param": {
-        "term_id_limit": 30000,
-        "doc_prune_ratio": 0.1
-    }
-}
-</code></pre>
-<p>See the <a href="../indexes/sindi.html">SINDI page</a> for <code>use_quantization</code>, immutable builds, and search
-parameters such as <code>n_candidate</code>.</p>
-<h2 id="sindi_v2-sparse-vectors"><a class="header" href="#sindi_v2-sparse-vectors">SINDI_V2 (sparse vectors)</a></h2>
-<p>SINDI_V2 supports all SINDI features with both in-memory and disk-based I/O.</p>
-<pre><code class="language-json">{
-    "dtype": "sparse",
-    "metric_type": "ip",
-    "dim": 1024,
-    "index_param": {
-        "term_id_limit": 30000,
         "use_reorder": true,
+        "precise_quantization_type": "fp16",
+        "max_degree": 32,
+        "ef_construction": 400
+    }
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Phase</th><th>Type</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>max_degree</code></td><td>build</td><td>int</td><td><code>64</code></td><td>Maximum bottom-layer out-degree in <code>[4, max(dim, 128)]</code> (typical <code>16</code>–<code>64</code>).</td></tr>
+<tr><td><code>ef_construction</code></td><td>build</td><td>int</td><td><code>400</code></td><td>Build beam width in <code>[max_degree, max(1000, 100 * max_degree)]</code>.</td></tr>
+<tr><td><code>build_thread_count</code></td><td>build</td><td>int</td><td><code>100</code></td><td>Worker threads for parallel graph construction.</td></tr>
+<tr><td><code>graph_type</code></td><td>build</td><td>string</td><td><code>"nsw"</code></td><td>Graph builder: <code>"nsw"</code> (incremental), <code>"odescent"</code> (batch), or Tier 3 <code>"pipnn"</code>.</td></tr>
+<tr><td><code>support_force_remove</code></td><td>build</td><td>bool</td><td><code>false</code></td><td>Enable physical deletion and graph repair (<code>RemoveMode::FORCE_REMOVE</code>).</td></tr>
+<tr><td><code>ef_search</code></td><td>search (<code>"hgraph"</code>)</td><td>int64</td><td>required</td><td>Search candidate beam width (<code>&gt;= 1</code>; keep <code>&gt;= topk</code>).</td></tr>
+<tr><td><code>brute_force_threshold</code></td><td>search (<code>"hgraph"</code>)</td><td>float</td><td><code>0.0</code></td><td>Filter <code>ValidRatio()</code> cutoff in <code>[0.0, 1.0]</code> triggering exact flat-scan fallback.</td></tr>
+<tr><td><code>early_stop</code></td><td>search (<code>"hgraph"</code>)</td><td>object</td><td>unset</td><td>L2/cosine distance-ratio early stop: <code>{"type": "distance", "alpha": 1.15}</code>.</td></tr>
+<tr><td><code>skip_ratio</code></td><td>search (<code>"hgraph"</code>)</td><td>float</td><td><code>0.2</code></td><td>Invalid-candidate filter skip ratio in <code>[0.0, 1.0]</code> (<code>skip_strategy</code>: <code>"deterministic_accumulative"</code> or <code>"random"</code>).</td></tr>
+<tr><td><code>rabitq_one_bit_search</code></td><td>search (<code>"hgraph"</code>)</td><td>bool</td><td><code>false</code></td><td>Enable RaBitQ filter-bit traversal and lower-bound screening.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="ivf-ivf"><a class="header" href="#ivf-ivf">IVF (<code>"ivf"</code>)</a></h3>
+<p>Centroid-partitioned inverted-file index for batch throughput and tight-RAM dense corpora (<code>examples/cpp/106_index_ivf.cpp</code>). Full parameter catalog: <a href="../indexes/ivf.html">IVF</a>.</p>
+<pre><code class="language-json">{
+    "dtype": "float32",
+    "metric_type": "l2",
+    "dim": 128,
+    "index_param": {
+        "partition_strategy_type": "ivf",
+        "ivf_train_type": "kmeans",
+        "buckets_count": 256,
+        "base_quantization_type": "sq8",
+        "use_residual": true,
+        "use_reorder": true,
+        "precise_quantization_type": "fp16"
+    }
+}
+</code></pre>
+<pre><code class="language-json">{
+    "ivf": {
+        "scan_buckets_count": 16,
+        "factor": 2.0
+    }
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Phase</th><th>Type</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>partition_strategy_type</code></td><td>build</td><td>string</td><td><code>"ivf"</code></td><td><code>"ivf"</code> (single-level centroids) or <code>"gno_imi"</code> (two-level product centroids).</td></tr>
+<tr><td><code>buckets_count</code></td><td>build</td><td>int</td><td><code>10</code></td><td>Total inverted-list buckets under <code>"ivf"</code> (typically <code>sqrt(N)</code> to <code>4 * sqrt(N)</code>).</td></tr>
+<tr><td><code>ivf_train_type</code></td><td>build</td><td>string</td><td><code>"kmeans"</code></td><td>Centroid trainer: <code>"kmeans"</code>, <code>"e_means"</code>, <code>"kmedoids"</code> (<code>float32</code>), or <code>"random"</code>.</td></tr>
+<tr><td><code>use_residual</code></td><td>build</td><td>bool</td><td><code>false</code></td><td>Encode vectors as centroid residuals (<code>x - c</code>).</td></tr>
+<tr><td><code>precise_codes_layout</code></td><td>build</td><td>string</td><td><code>"flat"</code></td><td>Precise store layout: <code>"flat"</code> or bucket-colocated <code>"bucket"</code> (<code>buckets_per_data: 1</code>).</td></tr>
+<tr><td><code>thread_count</code></td><td>build</td><td>int</td><td><code>1</code></td><td>Internal worker thread pool size for IVF build tasks.</td></tr>
+<tr><td><code>scan_buckets_count</code></td><td>search (<code>"ivf"</code>)</td><td>int64</td><td>required</td><td>Number of nearest buckets probed per query.</td></tr>
+<tr><td><code>factor</code></td><td>search (<code>"ivf"</code>)</td><td>float</td><td><code>2.0</code></td><td>Coarse candidate pool multiplier (<code>factor * topk</code>) retained before reranking.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="sindi_v2-sindi_v2"><a class="header" href="#sindi_v2-sindi_v2">SINDI_V2 (<code>"sindi_v2"</code>)</a></h3>
+<p>Term-first sparse inverted index for BM25 and learned sparse vectors across memory and disk IO (<code>examples/cpp/109_index_sindi.cpp</code>). Full parameter catalog: <a href="../indexes/sindi_v2.html">SINDI_V2</a>.</p>
+<pre><code class="language-json">{
+    "dtype": "sparse",
+    "metric_type": "ip",
+    "index_param": {
+        "term_id_limit": 30000,
+        "window_size": 50000,
+        "doc_prune_ratio": 0.1,
+        "use_quantization": "fp16",
+        "use_reorder": true,
+        "rerank_type": "fp32",
         "term_io": {
-            "type": "async_io",
-            "file_path": "/path/to/sindi_v2.terms"
+            "type": "memory_io"
         },
         "rerank_io": {
-            "type": "async_io",
-            "file_path": "/path/to/sindi_v2.rerank"
+            "type": "block_memory_io"
         }
     }
 }
 </code></pre>
-<p>See the <a href="../indexes/sindi_v2.html">SINDI_V2 page</a> for build parameters and search parameters such as
-<code>n_candidate</code> and <code>filter_callback_limit</code>.</p>
-<h2 id="simq-multi-vector-retrieval"><a class="header" href="#simq-multi-vector-retrieval">SIMQ (multi-vector retrieval)</a></h2>
-<p>SIMQ requires top-level <code>dim &gt; 0</code>, <code>dtype: "float32"</code> (or <code>"float16"</code> for regular mode), and <code>metric_type: "ip"</code>;
-<code>repr: "multi_vector"</code> can describe the layout explicitly. Its 20 public build fields live under
-<code>index_param</code>: <code>base_io_type</code>, <code>base_file_path</code>, <code>base_enable_read_cache</code>, <code>base_cache_total_size</code>,
-<code>quantization_type</code>, <code>rerank_quantization_type</code>, <code>rabitq_bits_per_dim_base</code>, <code>rabitq_bits_per_dim_precise</code>,
-<code>rabitq_bits_per_dim_query</code>, <code>build_thread_count</code>, <code>enable_build_centroid_updates</code>,
-<code>init_cluster_ratio</code>, <code>max_cluster_size</code>,
-<code>split_start_idx</code>, <code>random_seed</code>, <code>coarse_k</code>, <code>rerank_k</code>, <code>split_delay_seconds</code>,
-<code>support_duplicate</code>, and <code>deduplicate_storage</code>.</p>
-<p>Both KNN and range search accept <code>simq.coarse_k</code>, <code>simq.rerank_k</code> (omitted/non-positive values
-use build defaults), and soft <code>simq.timeout_ms</code>. Split reranking (<code>rabitq_split</code>) requires
-FP32 input/coarse quantization and supports static Build only. Filter and supplement bit widths are each
-1–7, must sum to at most 8, and the query uses 32 bits (default and only supported value).
-<code>rabitq_split_3_5</code> is the legacy fixed 3+5 alias. KNN-only <code>simq.rabitq_pruning</code> defaults to
-<code>true</code> (probabilistic pruning); <code>false</code> refines all retained candidates. For split KNN with pruning enabled, set <code>simq.adaptive_rerank</code> (default <code>false</code>) to <code>true</code> to bypass the <code>rerank_k</code> cap.
-Root-level finite <code>threshold</code> limits KNN final
-distances only; range search uses <code>radius</code>. Shared <code>parallelism</code>, <code>factor</code>, and <code>enable_reorder</code>
-are parsed inside <code>simq</code> but ignored; MaxSim reranking cannot be disabled. See the
-<a href="../indexes/simq.html">SIMQ parameter tables</a> for defaults, constraints, storage/quantization caveats,
-and the distinction between input dtype and storage format.</p>
-<h2 id="runtime-parameters"><a class="header" href="#runtime-parameters">Runtime Parameters</a></h2>
-<p>Beyond build-time parameters, <code>Index::Tune</code> and <code>SearchParam</code> tweak runtime settings such as
-<code>ef_search</code> and <code>nprobe</code>. See <a href="../advanced/optimizer.html">Optimizer</a> and the
-<code>examples/cpp/3xx_feature_*.cpp</code> examples.</p>
+<pre><code class="language-json">{
+    "sindi_v2": {
+        "n_candidate": 50,
+        "query_prune_ratio": 0.0
+    }
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Phase</th><th>Type</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>term_id_limit</code></td><td>build</td><td>uint32</td><td><code>1000000</code></td><td>Vocabulary bound in <code>(0, 50000000]</code> (<code>&gt;= max_term_id + 1</code> unless <code>remap_term_ids: true</code>).</td></tr>
+<tr><td><code>window_size</code></td><td>build</td><td>uint32</td><td><code>50000</code></td><td>Documents grouped per posting window, in <code>[10000, 60000]</code>.</td></tr>
+<tr><td><code>doc_prune_ratio</code></td><td>build</td><td>float</td><td><code>0.0</code></td><td>Lowest-weight mass fraction pruned per document during ingestion, in <code>[0.0, 1.0)</code>.</td></tr>
+<tr><td><code>use_quantization</code></td><td>build</td><td>bool or <code>"fp16"</code></td><td><code>false</code></td><td>Posting weight codec: <code>false</code> (<code>fp32</code>), <code>true</code> (<code>sq8</code>), or <code>"fp16"</code>.</td></tr>
+<tr><td><code>rerank_type</code></td><td>build</td><td>string</td><td><code>"fp32"</code></td><td>Forward rerank format when <code>use_reorder: true</code>: <code>"fp32"</code>, <code>"fp16"</code>, or <code>"dmq8"</code>.</td></tr>
+<tr><td><code>remap_term_ids</code></td><td>build</td><td>bool</td><td><code>false</code></td><td>Map wide or sparse external <code>uint32</code> term IDs into compact internal IDs.</td></tr>
+<tr><td><code>term_io</code></td><td>build</td><td>object</td><td><code>{"type": "reader_io"}</code></td><td>Posting backend: set <code>"memory_io"</code> or file-backed <code>"async_io"</code> / <code>"mmap_io"</code> / <code>"buffer_io"</code> when building.</td></tr>
+<tr><td><code>rerank_io</code></td><td>build</td><td>object</td><td><code>{"type": "block_memory_io"}</code></td><td>Forward rerank backend (<code>block_memory_io</code>, <code>reader_io</code>, <code>mmap_io</code>, <code>buffer_io</code>, <code>async_io</code>).</td></tr>
+<tr><td><code>n_candidate</code></td><td>search (<code>"sindi_v2"</code>)</td><td>uint32</td><td><code>0</code></td><td>Coarse candidate pool before reranking (<code>0</code> uses <code>topk</code>).</td></tr>
+<tr><td><code>query_prune_ratio</code></td><td>search (<code>"sindi_v2"</code>)</td><td>float</td><td><code>0.0</code></td><td>Lowest-weight query term mass skipped before scanning postings, in <code>[0.0, 1.0)</code>.</td></tr>
+<tr><td><code>filter_callback_limit</code></td><td>search (<code>"sindi_v2"</code>)</td><td>uint64</td><td><code>0</code></td><td>Maximum <code>Filter::CheckValid</code> calls per filtered query (<code>0</code> means unlimited).</td></tr>
+<tr><td><code>window_parallelism</code></td><td>search (<code>"sindi_v2"</code>)</td><td>uint32</td><td><code>1</code></td><td>Parallel KNN slots (<code>[1, 16]</code>) on immutable in-memory indexes with <code>SearchResource</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="simq-simq"><a class="header" href="#simq-simq">SIMQ (<code>"simq"</code>)</a></h3>
+<p>Two-stage representative-graph token routing and MaxSim reranking for multi-vector retrieval in C++ (<code>examples/cpp/114_index_simq.cpp</code>). Requires <code>metric_type: "ip"</code> and <code>dtype</code> in <code>{"float32", "float16"}</code>. Full parameter catalog: <a href="../indexes/simq.html">SIMQ</a>.</p>
+<pre><code class="language-json">{
+    "dtype": "float32",
+    "metric_type": "ip",
+    "dim": 128,
+    "repr": "multi_vector",
+    "index_param": {
+        "base_io_type": "memory_io",
+        "quantization_type": "fp16",
+        "init_cluster_ratio": 0.2,
+        "max_cluster_size": 64,
+        "split_start_idx": 32,
+        "coarse_k": 8,
+        "rerank_k": 100
+    }
+}
+</code></pre>
+<pre><code class="language-json">{
+    "simq": {
+        "coarse_k": 16,
+        "rerank_k": 120
+    }
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Phase</th><th>Type</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>base_io_type</code></td><td>build</td><td>string</td><td><code>"async_io"</code></td><td>Document-token backend; override to <code>"memory_io"</code> or <code>"block_memory_io"</code> for pure RAM builds.</td></tr>
+<tr><td><code>quantization_type</code></td><td>build</td><td>string</td><td><code>"fp32"</code></td><td>Token storage codec: <code>"fp32"</code>, <code>"fp16"</code>, <code>"bf16"</code>, <code>"sq8_uniform"</code>, or <code>"int8"</code>.</td></tr>
+<tr><td><code>rerank_quantization_type</code></td><td>build</td><td>string</td><td><code>"fp32"</code></td><td><code>"fp32"</code> keeps <code>quantization_type</code>; <code>"rabitq_split"</code> enables static <code>x+y</code> split reranking.</td></tr>
+<tr><td><code>init_cluster_ratio</code></td><td>build</td><td>float</td><td><code>0.2</code></td><td>Fraction of base tokens sampled as initial cluster seeds, in <code>(0.0, 1.0]</code>.</td></tr>
+<tr><td><code>max_cluster_size</code></td><td>build</td><td>int64</td><td><code>64</code></td><td>Token-count threshold (<code>&gt; 1</code>) triggering cluster splitting.</td></tr>
+<tr><td><code>split_start_idx</code></td><td>build</td><td>int64</td><td><code>32</code></td><td>Split offset in <code>(1, max_cluster_size)</code> within the distance-sorted overflowing cluster.</td></tr>
+<tr><td><code>coarse_k</code></td><td>build &amp; <code>"simq"</code> search</td><td>int64</td><td><code>8</code> (search <code>-1</code> uses build)</td><td>Representative clusters probed per query token.</td></tr>
+<tr><td><code>rerank_k</code></td><td>build &amp; <code>"simq"</code> search</td><td>int64</td><td><code>100</code> (search <code>-1</code> uses build)</td><td>Maximum candidate documents rescored with MaxSim.</td></tr>
+<tr><td><code>rabitq_pruning</code></td><td>search (<code>"simq"</code>)</td><td>bool</td><td><code>true</code></td><td>Prune <code>rabitq_split</code> KNN supplement reads using probabilistic lower bounds.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="tier-2-index-parameters-specialized"><a class="header" href="#tier-2-index-parameters-specialized">Tier 2 index parameters (specialized)</a></h2>
+<h3 id="lazyhgraph-lazy_hgraph"><a class="header" href="#lazyhgraph-lazy_hgraph">LazyHGraph (<code>"lazy_hgraph"</code>)</a></h3>
+<p>Serves exact flat scans on tiny tables and promotes in place to HGraph at <code>transition_threshold</code> (<code>examples/cpp/111_index_lazy_hgraph.cpp</code>). Queries always use the <code>"hgraph"</code> search wrapper. Full parameter catalog: <a href="../indexes/lazy_hgraph.html">LazyHGraph</a>.</p>
+<pre><code class="language-json">{
+    "dtype": "float32",
+    "metric_type": "l2",
+    "dim": 128,
+    "lazy_hgraph": {
+        "transition_threshold": 1000,
+        "hgraph": {
+            "base_quantization_type": "sq8",
+            "use_reorder": true,
+            "precise_quantization_type": "fp16",
+            "max_degree": 32,
+            "ef_construction": 200
+        }
+    }
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Location</th><th>Type</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>transition_threshold</code></td><td><code>lazy_hgraph</code> (or <code>index_param</code>)</td><td>uint64</td><td><code>1000</code></td><td>Positive live-vector count (<code>&gt;= 1</code>) triggering one-way flat-to-HGraph promotion.</td></tr>
+<tr><td><code>hgraph</code></td><td><code>lazy_hgraph</code> (or <code>index_param</code>)</td><td>object</td><td><code>{}</code></td><td>Target <a href="../indexes/hgraph.html">HGraph</a> <code>index_param</code> object (<code>user_defined_io</code> unsupported).</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="pyramid-pyramid"><a class="header" href="#pyramid-pyramid">Pyramid (<code>"pyramid"</code>)</a></h3>
+<p>Path-partitioned hierarchical proximity graph for <code>/</code>-delimited multi-tenant and catalog trees via <code>Dataset::Paths</code> (<code>examples/cpp/107_index_pyramid.cpp</code>). <code>index_param</code> is mandatory at creation time. Full parameter catalog: <a href="../indexes/pyramid.html">Pyramid</a>.</p>
+<pre><code class="language-json">{
+    "dtype": "float32",
+    "metric_type": "l2",
+    "dim": 128,
+    "index_param": {
+        "base_quantization_type": "sq8",
+        "use_reorder": true,
+        "precise_quantization_type": "fp16",
+        "max_degree": 32,
+        "ef_construction": 200,
+        "no_build_levels": [0],
+        "index_min_size": 32,
+        "store_paths": true
+    }
+}
+</code></pre>
+<pre><code class="language-json">{
+    "pyramid": {
+        "ef_search": 100,
+        "subindex_ef_search": 50
+    }
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Phase</th><th>Type</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>hierarchies</code></td><td>build</td><td>array</td><td><code>[]</code></td><td>Named path trees (<code>"site"</code> or <code>{"name": "site", ...}</code> per-hierarchy overrides).</td></tr>
+<tr><td><code>no_build_levels</code></td><td>build</td><td>int[]</td><td><code>[]</code></td><td>0-indexed tree levels (<code>0</code> is root) that skip sub-graph construction.</td></tr>
+<tr><td><code>index_min_size</code></td><td>build</td><td>int</td><td><code>0</code></td><td>Minimum partition size to construct a sub-graph (smaller nodes stay flat).</td></tr>
+<tr><td><code>root_graph_type</code></td><td>build</td><td>string</td><td><code>"single_layer"</code></td><td>Level-<code>0</code> root topology: <code>"single_layer"</code> or <code>"multi_layer"</code> (omit if <code>0</code> is in <code>no_build_levels</code>).</td></tr>
+<tr><td><code>store_paths</code></td><td>build</td><td>bool</td><td><code>false</code></td><td>Persist original input paths for <code>GetDataByIdsWithFlag(..., DATA_FLAG_PATH)</code>.</td></tr>
+<tr><td><code>ef_search</code></td><td>search (<code>"pyramid"</code>)</td><td>int</td><td>required</td><td>Beam ceiling and level-<code>0</code> root width (<code>1 &lt;= ef_search &lt;= max(100 * topk, 1000)</code> on <code>KnnSearch</code>).</td></tr>
+<tr><td><code>subindex_ef_search</code></td><td>search (<code>"pyramid"</code>)</td><td>int</td><td><code>50</code></td><td>Base beam width scaled adaptively across non-root sub-graphs.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="bruteforce-brute_force-and-warp-warp"><a class="header" href="#bruteforce-brute_force-and-warp-warp">BruteForce (<code>"brute_force"</code>) and WARP (<code>"warp"</code>)</a></h3>
+<p>Exhaustive exact baselines for single-vector (<a href="../indexes/brute_force.html">BruteForce</a>, <code>examples/cpp/105_index_brute_force.cpp</code>) and multi-vector MaxSim (<a href="../indexes/warp.html">WARP</a>, <code>examples/cpp/110_index_warp.cpp</code>) collections. <code>index_param</code> is optional on both, and queries take root-level options such as <code>{"parallelism": 4}</code> or <code>"{}"</code>:</p>
+<pre><code class="language-json">{
+    "dtype": "float32",
+    "metric_type": "l2",
+    "dim": 128
+}
+</code></pre>
+<pre><code class="language-json">{
+    "parallelism": 4
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th><code>"brute_force"</code></th><th><code>"warp"</code></th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>base_quantization_type</code></td><td>all dense quantizers except <code>tq</code>/<code>int8</code></td><td><code>fp32</code>, <code>fp16</code>, <code>bf16</code>, <code>sq8_uniform</code>, <code>int8</code></td><td><code>"fp32"</code></td><td>Vector or token storage codec.</td></tr>
+<tr><td><code>base_io_type</code>, <code>base_file_path</code></td><td>supported</td><td>supported</td><td><code>"block_memory_io"</code></td><td>Flat storage IO backend and disk file path.</td></tr>
+<tr><td><code>resize_increase_count_bit</code></td><td>supported</td><td>supported</td><td><code>10</code></td><td><code>log2</code> of capacity growth increment (<code>[1, 31]</code>).</td></tr>
+<tr><td><code>base_pq_dim</code>, <code>store_raw_vector</code>, <code>thread_count</code>, <code>use_attribute_filter</code></td><td>supported</td><td>rejected</td><td>see <a href="../indexes/brute_force.html">BruteForce</a></td><td>Single-vector BruteForce options (rejected by WARP).</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="runtime-parameter-tuning"><a class="header" href="#runtime-parameter-tuning">Runtime parameter tuning</a></h2>
+<p>After building an index, you can adjust runtime prefetch strides or switch select quantizer/reorder configurations online via <code>Index::Tune</code>; see <a href="../tuning/diagnostics.html#online-tuning-indextune">Online Optimization and Diagnostics</a>. For automated build and search parameter sweeps against recall and latency targets, see <a href="../tuning/autotune_and_eval.html">Automated Tuning and Evaluation</a>.</p>
+<h2 id="experimental-and-advanced-parameters-tier-3"><a class="header" href="#experimental-and-advanced-parameters-tier-3">Experimental and advanced parameters (Tier 3)</a></h2>
+<p>Tier 3 options (<code>"x-vsag-tier": 3</code> in <code>docs/schemas/index-build.schema.json</code> and <code>docs/schemas/index-search.schema.json</code>) are isolated from default configurations and carry explicit <code>[Experimental]</code> or <code>[Legacy]</code> markers:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Feature or index</th><th>Marker</th><th>Schema / keys</th><th>Canonical reference</th></tr>
+</thead>
+<tbody>
+<tr><td>Legacy SINDI (<code>"sindi"</code>)</td><td><code>[Legacy]</code></td><td><code>docs/schemas/sindi.schema.json</code> (<code>"deprecated": true</code>)</td><td><a href="../indexes/sindi.html">SINDI (Legacy)</a> — use <a href="../indexes/sindi_v2.html">SINDI_V2</a> for all new sparse indexes.</td></tr>
+<tr><td>PiPNN batch graph builder</td><td><code>[Experimental]</code></td><td><code>graph_type: "pipnn"</code>, <code>pipnn_*</code> (<code>hgraph</code>, <code>pyramid</code>)</td><td><a href="../indexes/hgraph.html#pipnn-batch-graph-construction">HGraph Tier 3</a>, <a href="../indexes/pyramid.html#pipnn-batch-and-incremental-construction">Pyramid Tier 3</a>.</td></tr>
+<tr><td>Adaptive L2 neighbor pruning</td><td><code>[Experimental]</code></td><td><code>adaptive_pruning*</code> (<code>hgraph</code>, <code>pyramid</code>)</td><td><a href="../indexes/adaptive_pruning.html">Adaptive Neighbor Pruning</a>.</td></tr>
+<tr><td>Fused RaBitQ &amp; MCI routing</td><td><code>[Experimental]</code></td><td><code>rabitq_fused_*</code>, <code>use_mci</code>, <code>mci_*</code>, <code>use_hybrid_traversal</code>, <code>use_pathseer</code></td><td><a href="../indexes/hgraph_mci_companion.html">HGraph MCI Companion</a>, <a href="../quantization/rabitq_split.html#experimental-and-legacy-variants-tier-3">RaBitQ x+y Split Tier 3</a>.</td></tr>
+<tr><td>Conjugate graph enhancement</td><td><code>[Experimental]</code></td><td><code>use_conjugate_graph</code>, <code>use_conjugate_graph_search</code> (<code>hgraph</code>)</td><td><a href="../indexes/enhance_graph.html">Graph Enhancement</a>.</td></tr>
+<tr><td>Local scalar quantizers &amp; SQ4</td><td><code>[Experimental]</code></td><td><code>sq8_local</code>, <code>sq4_local</code>, <code>sq4</code></td><td><a href="../quantization/sq.html#experimental-and-legacy-variants-tier-3">Scalar Quantization Tier 3</a>.</td></tr>
+<tr><td>SINDI_V2 parallel profiling</td><td><code>[Experimental]</code></td><td><code>parallel_rerank_reads</code>, <code>profile_search</code>, <code>diagnose_search</code>, <code>profile_cpu</code></td><td><a href="../indexes/sindi_v2.html#experimental-and-advanced-parameters-tier-3">SINDI_V2 Tier 3</a>.</td></tr>
+</tbody>
+</table>
+</div>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../indexes/index.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../quantization/quantization_transform.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../indexes/hgraph.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../api/index.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -595,11 +1007,11 @@ and the distinction between input dtype and storage format.</p>
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../indexes/index.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../quantization/quantization_transform.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../indexes/hgraph.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../api/index.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

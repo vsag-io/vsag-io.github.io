@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-74594e1f.js";
+            window.path_to_searchindex_js = "../searchindex-3c07eac1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba16e64.js"></script>
+        <script src="../toc-1a5699f5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,27 +524,32 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="搜索请求与过滤器"><a class="header" href="#搜索请求与过滤器">搜索请求与过滤器</a></h1>
-<p>本页介绍描述<em>如何</em>搜索的类型：统一的 <a href="#searchrequest"><code>SearchRequest</code></a>、过滤原语
-<a href="#filter"><code>Filter</code></a> 与 <a href="#bitset"><code>Bitset</code></a>，以及用于增量搜索的
-<a href="#iteratorcontext"><code>IteratorContext</code></a>。已废弃的 <a href="#searchparam已废弃"><code>SearchParam</code></a> 在末尾给出以便
-迁移。</p>
+                        <!-- vsag-doc
+tier: 1
+category: api
+status: recommended
+languages: cpp
+-->
+<h1 id="搜索请求与过滤器"><a class="header" href="#搜索请求与过滤器">搜索请求与过滤器</a></h1>
+<p>本页介绍控制相似性检索与候选过滤的公开类型：<a href="#searchrequest"><code>SearchRequest</code></a>、<a href="#filter"><code>Filter</code></a>（含 <code>ConcurrentFilterProvider</code>）、<a href="#bitset"><code>Bitset</code></a>、<a href="#iteratorcontext"><code>IteratorContext</code></a>、<a href="#searchsession"><code>SearchSession</code></a>，以及已废弃的 <a href="#searchparam已废弃"><code>SearchParam</code></a>。</p>
 <h2 id="searchrequest"><a class="header" href="#searchrequest"><code>SearchRequest</code></a></h2>
-<p>声明于 <code>vsag/search_request.h</code>。<code>SearchRequest</code> 是一个普通结构体，打包了
-<a href="index_class.html#searchwithrequest"><code>Index::SearchWithRequest</code></a> 的每一个选项。填入你需要的字段，其余
-保持默认即可。</p>
-<pre><code class="language-cpp">vsag::SearchRequest request;
-request.query_ = query;      // 含单个查询向量的 DatasetPtr
-request.mode_ = vsag::SearchMode::KNN_SEARCH;
-request.topk_ = 10;
-request.params_str_ = R"({"hgraph": {"ef_search": 100}})";
+<p>声明于 <code>include/vsag/search_request.h</code>。<code>SearchRequest</code> 将 <a href="index_class.html#searchwithrequest"><code>Index::SearchWithRequest</code></a> 的全部检索选项聚合在同一个值结构体中；按需填写字段，其余保持默认值即可。</p>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
 
-auto result = index-&gt;SearchWithRequest(request);
+tl::expected&lt;vsag::DatasetPtr, vsag::Error&gt;
+run_knn(const vsag::IndexPtr&amp; index, const vsag::DatasetPtr&amp; query) {
+    vsag::SearchRequest request;
+    request.query_ = query;  // 单条查询向量（HGraph/IVF 亦支持多行批量查询）
+    request.mode_ = vsag::SearchMode::KNN_SEARCH;
+    request.topk_ = 10;
+    request.params_str_ = R"({"hgraph": {"ef_search": 100}})";
+    return index-&gt;SearchWithRequest(request);
+}
 </code></pre>
 <h3 id="searchmode"><a class="header" href="#searchmode"><code>SearchMode</code></a></h3>
 <pre><code class="language-cpp">enum class SearchMode {
-    KNN_SEARCH = 1,    // 返回 top-k 个最近向量
-    RANGE_SEARCH = 2,  // 返回 radius_ 范围内的所有向量
+    KNN_SEARCH = 1,    // 返回 top-k 个最近邻向量
+    RANGE_SEARCH = 2,  // 返回距离不超过 radius_ 的全部向量
 };
 </code></pre>
 <h3 id="基础字段"><a class="header" href="#基础字段">基础字段</a></h3>
@@ -334,24 +559,30 @@ auto result = index-&gt;SearchWithRequest(request);
 <tr><th>字段</th><th>类型</th><th>默认值</th><th>含义</th></tr>
 </thead>
 <tbody>
-<tr><td><code>query_</code></td><td><code>DatasetPtr</code></td><td><code>nullptr</code></td><td>查询。HGraph 和 IVF KNN 请求支持多个查询向量，其他请求只允许一个。</td></tr>
-<tr><td><code>mode_</code></td><td><code>SearchMode</code></td><td><code>KNN_SEARCH</code></td><td>KNN 还是范围搜索。</td></tr>
-<tr><td><code>topk_</code></td><td><code>int64_t</code></td><td><code>10</code></td><td>要返回的邻居数（KNN 模式）。必须为正。</td></tr>
-<tr><td><code>radius_</code></td><td><code>float</code></td><td><code>0.5</code></td><td>距离阈值（范围模式）。非负。</td></tr>
-<tr><td><code>limited_size_</code></td><td><code>int64_t</code></td><td><code>-1</code></td><td>范围结果的上限；<code>-1</code> 表示不限。</td></tr>
-<tr><td><code>params_str_</code></td><td><code>std::string</code></td><td><code>""</code></td><td>算法特有的搜索参数 JSON（如 <code>ef_search</code>）。</td></tr>
+<tr><td><code>query_</code></td><td><code>DatasetPtr</code></td><td><code>nullptr</code></td><td>查询数据集；HGraph 与 IVF 的 KNN 模式支持多向量批量查询，其余请求要求单条查询。</td></tr>
+<tr><td><code>mode_</code></td><td><code>SearchMode</code></td><td><code>KNN_SEARCH</code></td><td>选择 KNN 检索（<code>KNN_SEARCH</code>）或范围检索（<code>RANGE_SEARCH</code>）。</td></tr>
+<tr><td><code>topk_</code></td><td><code>int64_t</code></td><td><code>10</code></td><td>KNN 模式返回的近邻数量（必须为正整数）。</td></tr>
+<tr><td><code>threshold_</code></td><td><code>std::optional&lt;float&gt;</code></td><td><code>std::nullopt</code></td><td>KNN 模式的可选闭区间距离上限（仅返回 <code>distance &lt;= *threshold_</code> 的结果）。</td></tr>
+<tr><td><code>radius_</code></td><td><code>float</code></td><td><code>0.5F</code></td><td>范围检索的最大距离阈值（必须非负）。</td></tr>
+<tr><td><code>limited_size_</code></td><td><code>int64_t</code></td><td><code>-1</code></td><td>范围检索的最大返回条数（<code>-1</code> 表示不限制）。</td></tr>
+<tr><td><code>params_str_</code></td><td><code>std::string</code></td><td><code>""</code></td><td>算法特有的运行期搜索 JSON 参数（如 <code>ef_search</code>、<code>scan_buckets_count</code>）。</td></tr>
 </tbody>
 </table>
 </div>
 <h3 id="自定义查询距离回调"><a class="header" href="#自定义查询距离回调">自定义查询距离回调</a></h3>
-<p><code>distance_batch_func_</code> 可选地让应用提供 query 到向量的分数。它接收稳定的外部向量 ID，
-因此闭包可以在 VSAG 之外持有 query 和该 query 的上下文：</p>
-<pre><code class="language-cpp">request.distance_batch_size_ = 32;
-request.distance_batch_func_ = [query](const int64_t* ids, uint64_t count, float* scores) {
-    for (uint64_t i = 0; i &lt; count; ++i) {
-        scores[i] = Score(query, ids[i]);
-    }
-};
+<p><code>distance_batch_func_</code> 允许应用代码直接按稳定的外部向量 ID 计算查询打分（有限值，越小越优），从而在 VSAG 外部维护自定义查询表示：</p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+#include &lt;vsag/vsag.h&gt;
+
+void
+attach_custom_scorer(vsag::SearchRequest&amp; request) {
+    request.distance_batch_size_ = 32;
+    request.distance_batch_func_ = [](const int64_t* ids, uint64_t count, float* scores) {
+        for (uint64_t i = 0; i &lt; count; ++i) {
+            scores[i] = static_cast&lt;float&gt;(ids[i] % 97);
+        }
+    };
+}
 </code></pre>
 <div class="table-wrapper">
 <table>
@@ -359,94 +590,64 @@ request.distance_batch_func_ = [query](const int64_t* ids, uint64_t count, float
 <tr><th>字段</th><th>类型</th><th>默认值</th><th>含义</th></tr>
 </thead>
 <tbody>
-<tr><td><code>distance_batch_func_</code></td><td><code>SearchDistanceBatchFunc</code></td><td><code>nullptr</code></td><td>按输入外部 ID 的顺序填写对应分数。分数越小越好，且必须是有限值。</td></tr>
-<tr><td><code>distance_batch_size_</code></td><td><code>uint64_t</code></td><td><code>1</code></td><td>单次回调的最大 ID 数。批量推理或外部数据访问应设置为 scorer 的高效批大小；设置回调时必须为正。</td></tr>
+<tr><td><code>distance_batch_func_</code></td><td><code>SearchDistanceBatchFunc</code></td><td><code>nullptr</code></td><td>按顺序为 <code>ids[0..count)</code> 写入有限距离分（值越小排序越靠前）。</td></tr>
+<tr><td><code>distance_batch_size_</code></td><td><code>uint64_t</code></td><td><code>1</code></td><td>单次回调提交的最大 ID 数量（启用回调时必须 <code>&gt;= 1</code>）。</td></tr>
+<tr><td><code>profile_</code></td><td><code>std::shared_ptr&lt;SearchProfile&gt;</code></td><td><code>nullptr</code></td><td>IVF 单查询自定义距离 KNN 的可选耗时与 CPU 剖析对象（<code>include/vsag/search_profile.h</code>）。</td></tr>
 </tbody>
 </table>
 </div>
-<p>回调仅属于当前请求，不参与序列化。它可以捕获 query。<code>hgraph</code> 的回调模式允许 <code>query_</code> 为 null，
-但 <code>ivf</code> 仍需要一个查询向量用于桶路由。回调在一次请求内必须稳定；若调用方启用并行执行则必须
-线程安全；不得抛异常，且只能写入有限分数。</p>
-<p><code>brute_force</code> 用该回调执行精确 KNN 和范围搜索。<code>hgraph</code> 仅支持 KNN：回调驱动图遍历和最终
-排序，但图仍由配置的内置 metric 构建，因此无法保证该回调分数下的 recall。HGraph 可能为保持
-图连通性而计算被过滤的遍历节点，但不会返回这些节点。
-回调 HGraph 不支持并行检索或 <code>brute_force_threshold</code>；这些配置会被拒绝，而不会静默改变检索语义。</p>
-<p><code>ivf</code> 支持带回调的 KNN，但必须提供一个非空的单查询向量。IVF 先以配置的内置 metric 选出
-<code>scan_buckets_count</code> 个桶，再对这些桶中的候选调用回调。回调决定候选排序，但无法召回未被选中的
-桶内向量；增大 <code>scan_buckets_count</code> 可提高 recall。回调 IVF 不支持范围搜索、<code>disable_bucket_scan</code>、
-bucket graph，这些配置会被拒绝。回调模式会自动关闭精排。其他索引不支持该回调。</p>
-<p>IVF 回调搜索在线程池可用时支持按搜索参数 <code>parallelism</code> 执行桶间并行，否则回退到串行。
-例如设置 <code>{"ivf":{"scan_buckets_count":8,"parallelism":4}}</code>。
-每个 worker 独立持有属性 Executor、批缓冲和结果堆，处理顺序为
-<strong>属性过滤 → 距离回调 → 局部 top-k 分数门槛判断 → 普通 filter → 入堆</strong>。
-只有局部堆未满或分数有机会改善结果时，才调用可能非常昂贵的普通 filter。
-只有通过该 filter 的候选才能入堆并收紧门槛；合并 worker 结果堆时不会再次调用 filter。</p>
-<p>启用并行搜索时，回调与普通 filter（包括共享或捕获的状态）都必须支持并发调用。
-filter 判定在一次请求内必须稳定，不能依赖调用顺序或其他 ID 是否已被检查。
-批组成和调用顺序可能变化，每个 ID 的分数不能依赖它们。<code>distance_batch_size_</code> 仍是单次调用的
-最大批宽，不是并发度上限。同分结果的 ID 可能随执行顺序变化。局部门槛可能比串行门槛宽松，
-因此并行搜索可能执行更多次 filter；分数剪枝节省的是 filter 与堆操作，不减少已提交给回调的距离计算。
-reasoning 中，已经评分的候选即使被分数门槛跳过也会记录为已访问；只有实际执行 filter 并被拒绝
-才记录过滤拒绝。诊断不会为了给分数剪枝候选分类而额外调用昂贵 filter。</p>
+<p>调用契约与各索引支持情况：</p>
+<ul>
+<li><strong>回调契约</strong>：单次请求内同一 ID 的分值必须稳定且为有限浮点数，不得依赖批次划分或调用顺序；开启 IVF <code>parallelism &gt; 1</code> 时回调与 <code>filter_</code> 均须线程安全。</li>
+<li><strong><code>brute_force</code></strong>：支持自定义回调下的精确 KNN 与范围搜索。</li>
+<li><strong><code>hgraph</code></strong>：仅支持单查询回调 KNN（允许 <code>query_</code> 为 <code>nullptr</code>）。回调驱动图遍历与结果排序，为保持图连通性可能评估被过滤节点但绝不将其返回；不支持并行检索或 <code>brute_force_threshold</code>。</li>
+<li><strong><code>ivf</code></strong>：支持单查询回调 KNN（自动关闭重排，拒绝范围搜索、<code>disable_bucket_scan</code> 与桶内子图检索）。常规 IVF 用 <code>query_</code> 和内置度量做桶路由；以 <code>kmedoids</code> 训练且未显式指定 <code>bucket_ids_</code> 的 IVF 则先通过该回调对所有中心点文档 ID 打分选桶，因此所有 medoid ID 必须保持可打分。</li>
+<li><strong>IVF 并行与 <code>SearchProfile</code></strong>：设置 <code>{"ivf":{"scan_buckets_count":8,"parallelism":4}}</code> 时，工作线程先执行属性过滤再调用打分回调，并仅对通过分数门槛的候选执行 <code>filter_</code>（当存在属性索引且未设超时时按全局分数顺序过滤）。为单次请求绑定独立的 <code>std::make_shared&lt;vsag::SearchProfile&gt;()</code>，检索返回后调用 <code>profile_-&gt;ToString()</code> 即可输出剖析报告。</li>
+</ul>
 <h3 id="ivf-桶路由"><a class="header" href="#ivf-桶路由">IVF 桶路由</a></h3>
-<p>IVF 可通过 <code>params_str_</code> 接收
-<code>{"ivf":{"scan_buckets_count":N,"disable_bucket_scan":true}}</code>。该仅路由模式按查询返回
-<code>N</code> 个 bucket ID，而非向量 label。<code>NumElements()</code> 为查询数，<code>Dim()</code> 为
-<code>scan_buckets_count</code>，<code>GetIds()</code> 包含桶 ID（空槽位为 <code>-1</code>），
-<code>GetDistances()</code> 为到各桶中心的距离。不扫描桶内向量，因此过滤器、<code>topk</code>、范围限制、精排和
-reasoning 选项均会被忽略。</p>
+<p>在 <code>params_str_</code> 中传入 <code>{"ivf":{"scan_buckets_count":N,"disable_bucket_scan":true}}</code> 会启用仅路由模式，结果 <code>Dataset</code> 返回选中的桶 ID 而非向量标签：<code>GetNumElements()</code> 为查询条数，<code>GetDim()</code> 为 <code>scan_buckets_count</code>，<code>GetIds()</code> 存放桶 ID（空槽位为 <code>-1</code>），<code>GetDistances()</code> 存放到桶中心的距离。此时所有过滤器、<code>topk_</code>、范围限制、重排与 <code>expected_labels_</code> 均被忽略。</p>
 <h3 id="ivf-桶-id-旁路"><a class="header" href="#ivf-桶-id-旁路">IVF 桶 ID 旁路</a></h3>
-<p><code>bucket_ids_</code> 字段允许调用方提供预选的桶 ID，绕过 IVF 的内部桶路由（<code>ClassifyDatasForSearch</code>）。
-当非空时，搜索跳过基于质心的选择，仅扫描指定的桶。</p>
+<p><code>bucket_ids_</code> 允许调用方直接指定待扫描的桶 ID，跳过 IVF 内部的中心点桶路由：</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>字段</th><th>类型</th><th>默认值</th><th>含义</th></tr>
 </thead>
 <tbody>
-<tr><td><code>bucket_ids_</code></td><td><code>std::vector&lt;std::vector&lt;int64_t&gt;&gt;</code></td><td><code>{}</code></td><td>用于绕过 IVF 路由的预选桶 ID。</td></tr>
+<tr><td><code>bucket_ids_</code></td><td><code>std::vector&lt;std::vector&lt;int64_t&gt;&gt;</code></td><td><code>{}</code></td><td>按查询行组织的预选桶 ID 列表；为空时执行默认 IVF 桶路由。</td></tr>
 </tbody>
 </table>
 </div>
-<p><strong>语义：</strong></p>
+<p><code>bucket_ids_</code> 非空时的约束：</p>
 <ul>
-<li><strong>空</strong>（默认）：使用正常的桶路由（<code>ClassifyDatasForSearch</code>）。</li>
-<li><strong>非空</strong>：跳过路由，仅扫描提供的桶 ID。</li>
-<li><strong>批量 IVF KNN</strong>：<code>bucket_ids_</code> 外层每项对应一个查询向量。
-结果为矩形：<code>NumElements()</code> 是查询数，<code>Dim()</code> 是 <code>topk_</code>。
-缺失邻居用 <code>-1</code> 和无穷距离填充。</li>
-</ul>
-<p><strong>约束：</strong></p>
-<ul>
-<li>批量 IVF 搜索仅支持 KNN；不支持自定义查询距离和 reasoning labels。</li>
-<li>非空外层向量必须为每个查询向量提供一个非空条目。</li>
-<li>每个桶 ID 必须在 <code>[0, bucket_count)</code> 范围内。</li>
-<li>重复的桶 ID 会被拒绝。</li>
-<li>与 <code>disable_bucket_scan</code> 模式不兼容。</li>
-<li>调用方负责桶 ID 的排序（不会自动排序）。</li>
+<li>支持单查询与批量 IVF KNN（返回 <code>GetNumElements() x topk_</code> 矩阵，缺失项填充 <code>-1</code> 与 <code>+infinity</code>）。</li>
+<li>外层向量长度必须等于查询条数，每条查询对应一个非空桶 ID 列表，桶 ID 须位于 <code>[0, bucket_count)</code> 范围内且无重复，扫描顺序由调用方决定。</li>
+<li>与 <code>disable_bucket_scan: true</code> 互斥；批量 IVF KNN 同时拒绝 <code>distance_batch_func_</code> 与 <code>expected_labels_</code>。</li>
 </ul>
 <h3 id="过滤字段"><a class="header" href="#过滤字段">过滤字段</a></h3>
-<p>有三种过滤机制可用；当启用了多于一种时，它们以逻辑**与（AND）**组合。</p>
+<p>同时启用多种过滤机制时，各过滤条件按逻辑**与（AND）**组合：</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>字段</th><th>类型</th><th>默认值</th><th>含义</th></tr>
 </thead>
 <tbody>
-<tr><td><code>enable_attribute_filter_</code></td><td><code>bool</code></td><td><code>false</code></td><td>启用 SQL 风格的属性过滤。</td></tr>
-<tr><td><code>attribute_filter_str_</code></td><td><code>std::string</code></td><td><code>""</code></td><td>过滤表达式（见下）。需要 <code>enable_attribute_filter_</code>。</td></tr>
-<tr><td><code>enable_filter_</code></td><td><code>bool</code></td><td><code>false</code></td><td>启用自定义 <a href="#filter"><code>Filter</code></a> 回调。</td></tr>
-<tr><td><code>filter_</code></td><td><code>FilterPtr</code></td><td><code>nullptr</code></td><td>filter 对象。需要 <code>enable_filter_</code>。</td></tr>
-<tr><td><code>enable_bitset_filter_</code></td><td><code>bool</code></td><td><code>false</code></td><td>启用 <a href="#bitset"><code>Bitset</code></a> 过滤。</td></tr>
-<tr><td><code>bitset_filter_</code></td><td><code>BitsetPtr</code></td><td><code>nullptr</code></td><td>bitset。<code>Test(id) == true</code> 表示<strong>排除</strong>该 id。需要 <code>enable_bitset_filter_</code>。</td></tr>
+<tr><td><code>enable_attribute_filter_</code></td><td><code>bool</code></td><td><code>false</code></td><td>启用结构化属性过滤。</td></tr>
+<tr><td><code>attribute_filter_str_</code></td><td><code>std::string</code></td><td><code>""</code></td><td>类 SQL 属性过滤表达式（<code>enable_attribute_filter_</code> 为 <code>true</code> 且 <code>expression_</code> 为空时解析）。</td></tr>
+<tr><td><code>expression_</code></td><td><code>ExprPtr</code></td><td><code>nullptr</code></td><td>由 <code>AstParse</code> 预解析的属性过滤语法树；非空时优先于 <code>attribute_filter_str_</code>。</td></tr>
+<tr><td><code>enable_filter_</code></td><td><code>bool</code></td><td><code>false</code></td><td>启用自定义 <a href="#filter"><code>Filter</code></a> 谓词过滤。</td></tr>
+<tr><td><code>filter_</code></td><td><code>FilterPtr</code></td><td><code>nullptr</code></td><td><code>Filter</code> 实例（<code>CheckValid(id) == true</code> 表示<strong>保留</strong>）。</td></tr>
+<tr><td><code>enable_bitset_filter_</code></td><td><code>bool</code></td><td><code>false</code></td><td>启用 <a href="#bitset"><code>Bitset</code></a> 位图过滤。</td></tr>
+<tr><td><code>bitset_filter_</code></td><td><code>BitsetPtr</code></td><td><code>nullptr</code></td><td><code>Bitset</code> 掩码（<code>Test(id) == true</code> 表示<strong>排除</strong>）。</td></tr>
 </tbody>
 </table>
 </div>
-<p><code>attribute_filter_str_</code> 的语法类似 SQL。示例：</p>
-<pre><code class="language-text">category = 'electronics' AND price != 1000
-multi_in(category, ['electronics', 'clothing']) AND multi_notin(color, ['red', 'blue'])
+<p>对于高频复用的属性过滤条件，可配合 <code>Index::GetAttrTypeSchema()</code> 调用 <code>AstParse</code>（声明于 <code>include/vsag/search_request.h</code>）预先解析一次：</p>
+<pre><code class="language-cpp">// ExprPtr AstParse(const std::string&amp; filter_condition_str, const AttrTypeSchema* schema = nullptr);
+auto expr = vsag::AstParse("category = 'electronics' AND price != 1000",
+                           index-&gt;GetAttrTypeSchema());
 </code></pre>
-<p>见 <a href="../advanced/filtered_search.html">过滤与混合搜索</a>。</p>
+<p>详见<a href="../advanced/filtered_search.html">过滤与混合搜索</a>。</p>
 <h3 id="资源与迭代器字段"><a class="header" href="#资源与迭代器字段">资源与迭代器字段</a></h3>
 <div class="table-wrapper">
 <table>
@@ -454,34 +655,32 @@ multi_in(category, ['electronics', 'clothing']) AND multi_notin(color, ['red', '
 <tr><th>字段</th><th>类型</th><th>默认值</th><th>含义</th></tr>
 </thead>
 <tbody>
-<tr><td><code>search_allocator_</code></td><td><code>Allocator*</code></td><td><code>nullptr</code></td><td>逐次搜索 allocator；为 null 时回退到索引 allocator。</td></tr>
-<tr><td><code>enable_iterator_search_</code></td><td><code>bool</code></td><td><code>false</code></td><td>启用增量（迭代式）搜索。</td></tr>
-<tr><td><code>p_iter_ctx_</code></td><td><code>IteratorContext**</code></td><td><code>nullptr</code></td><td>迭代状态的句柄，跨调用复用。</td></tr>
-<tr><td><code>is_last_search_</code></td><td><code>bool</code></td><td><code>false</code></td><td>标记迭代序列的最后一次调用。</td></tr>
-<tr><td><code>expected_labels_</code></td><td><code>std::vector&lt;int64_t&gt;</code></td><td><code>{}</code></td><td>期望出现在结果中的 id；启用对漏召回的推理分析。</td></tr>
+<tr><td><code>search_allocator_</code></td><td><code>Allocator*</code></td><td><code>nullptr</code></td><td>单次搜索临时内存分配器；为 <code>nullptr</code> 时使用索引绑定的分配器。</td></tr>
+<tr><td><code>enable_iterator_search_</code></td><td><code>bool</code></td><td><code>false</code></td><td>启用单查询 HGraph KNN 的迭代分页检索。</td></tr>
+<tr><td><code>p_iter_ctx_</code></td><td><code>IteratorContext**</code></td><td><code>nullptr</code></td><td>指向调用方 <code>IteratorContext*</code> 句柄的二级指针（首页传指向 <code>nullptr</code> 的指针）。</td></tr>
+<tr><td><code>is_last_search_</code></td><td><code>bool</code></td><td><code>false</code></td><td>标记迭代序列的最后一次拉取；分页结束后需 <code>delete</code> 该上下文指针。</td></tr>
+<tr><td><code>expected_labels_</code></td><td><code>std::vector&lt;int64_t&gt;</code></td><td><code>{}</code></td><td>期望召回的目标 ID 列表；非空时生成漏召回归因报告（<code>Dataset::GetReasoning()</code>）。</td></tr>
 </tbody>
 </table>
 </div>
-<p>见 <a href="../advanced/search_allocator.html">搜索路径 Allocator</a> 与
-<a href="../advanced/iterator_search.html">迭代式搜索</a>，allocator 示例见 <code>examples/cpp/313</code>/<code>314</code>。</p>
+<p>详见<a href="../tuning/runtime_integration.html#单次查询分配器">单次查询分配器</a>、<a href="../scenarios/query_modes.html#迭代式搜索">迭代式搜索</a>、<a href="../tuning/diagnostics.html#搜索归因分析">搜索归因分析</a>，以及示例 <code>examples/cpp/313_feature_search_allocator.cpp</code>、<code>examples/cpp/314_feature_hgraph_search_allocator.cpp</code> 与 <code>examples/cpp/327_feature_search_reasoning.cpp</code>。</p>
 <h2 id="filter"><a class="header" href="#filter"><code>Filter</code></a></h2>
-<p>声明于 <code>vsag/filter.h</code>。实现这个抽象类以表达任意的“是否保留该 id？”逻辑。通过 <code>FilterPtr</code>
-（<code>std::shared_ptr&lt;Filter&gt;</code>）持有它。</p>
+<p>声明于 <code>include/vsag/filter.h</code>（并发扩展声明于 <code>include/vsag/concurrent_filter.h</code>）。继承 <code>Filter</code> 可表达任意候选保留逻辑，并通过 <code>FilterPtr</code>（<code>std::shared_ptr&lt;Filter&gt;</code>）传递。</p>
 <pre><code class="language-cpp">class Filter {
 public:
     enum class Distribution { NONE = 0, RELATED_TO_VECTOR };
 
-    virtual bool CheckValid(int64_t id) const = 0;          // true  =&gt; 保留该 id
-    virtual bool CheckValid(const char* data) const;         // extra-info 变体（默认 true）
-    virtual float ValidRatio() const;                        // 保留比例（默认 1.0）
-    virtual Distribution FilterDistribution() const;         // 提示（默认 NONE）
+    virtual ~Filter() = default;
+    virtual bool CheckValid(int64_t id) const = 0;               // true =&gt; 保留该 id
+    virtual bool CheckValid(const char* data) const;              // extra-info 判定（默认 true）
+    virtual float ValidRatio() const;                             // 预估通过率 [0, 1]（默认 1.0F）
+    virtual Distribution FilterDistribution() const;              // 分布相关性提示（默认 NONE）
     virtual void GetValidIds(const int64_t** valid_ids, int64_t&amp; count) const;
+    virtual const uint8_t* GetValidBitmap(uint64_t* size) const;  // 可选稠密有效位字节表
 };
 </code></pre>
 <blockquote>
-<p><strong>约定：</strong> <code>Filter::CheckValid(id)</code> 返回 <code>true</code> 表示<strong>保留</strong>该向量。这与
-<a href="index_class.html#knnsearch-重载"><code>Index</code></a> 上的 <code>bitset</code> / <code>std::function&lt;bool(int64_t)&gt;</code> 预过滤重载
-相反 —— 在那些重载里 <code>true</code> 表示<em>被过滤掉</em>。选择重载时请牢记这一区别。</p>
+<p><strong>布尔极性提示</strong>：<code>Filter::CheckValid(id)</code> 返回 <code>true</code> 表示<strong>保留</strong>该候选；而 <a href="index_class.html#knnsearch-重载"><code>Index::KnnSearch</code></a> 的 <code>Bitset</code> 与 <code>std::function&lt;bool(int64_t)&gt;</code> 预过滤重载中返回 <code>true</code> 表示<strong>过滤排除</strong>。</p>
 </blockquote>
 <div class="table-wrapper">
 <table>
@@ -489,46 +688,63 @@ public:
 <tr><th>成员</th><th>用途</th></tr>
 </thead>
 <tbody>
-<tr><td><code>CheckValid(int64_t id)</code></td><td>核心谓词。<code>true</code> 使该 id 保留在结果中。</td></tr>
-<tr><td><code>CheckValid(const char* data)</code></td><td>对元素 extra-info 字节的谓词。默认为 <code>true</code>。</td></tr>
-<tr><td><code>ValidRatio()</code></td><td>预估通过的向量比例；让引擎选择策略。</td></tr>
-<tr><td><code>FilterDistribution()</code></td><td><code>RELATED_TO_VECTOR</code> 提示有效性与向量位置相关。</td></tr>
-<tr><td><code>GetValidIds(...)</code></td><td>可选地暴露显式的有效 id 集合。</td></tr>
+<tr><td><code>CheckValid(int64_t id)</code></td><td>纯虚核心谓词；返回 <code>true</code> 时允许该 <code>id</code> 进入检索结果。</td></tr>
+<tr><td><code>CheckValid(const char* data)</code></td><td>基于元素 extra-info 字节块的谓词（默认返回 <code>true</code>）。</td></tr>
+<tr><td><code>ValidRatio()</code></td><td>预估过滤通过率（<code>1.0F</code> 表示全通过），供检索引擎选择遍历策略。</td></tr>
+<tr><td><code>FilterDistribution()</code></td><td><code>RELATED_TO_VECTOR</code> 提示有效性与向量空间局部性相关。</td></tr>
+<tr><td><code>GetValidIds(valid_ids, count)</code></td><td>可选导出显式的合法 ID 数组。</td></tr>
+<tr><td><code>GetValidBitmap(size)</code></td><td>可选导出同一 ID 空间内按字节存储的稠密有效表（非零字节表示保留）。</td></tr>
 </tbody>
 </table>
 </div>
-<p>见 <code>examples/cpp/301_feature_filter.cpp</code>。</p>
+<p>若带状态的自定义 <code>Filter</code> 需要参与多线程并行检索，可同时继承 <code>ConcurrentFilterProvider</code>（<code>include/vsag/concurrent_filter.h</code>）并实现 <code>TryLease(uint32_t maximum) const</code>，通过 <code>ConcurrentFilterLease</code> 为每个并发执行槽位分发独占的 <code>FilterPtr</code> 实例。见 <code>examples/cpp/301_feature_filter.cpp</code>。</p>
 <h2 id="bitset"><a class="header" href="#bitset"><code>Bitset</code></a></h2>
-<p>声明于 <code>vsag/bitset.h</code>。一个按位置索引的紧凑位标志集合，通过 <code>BitsetPtr</code> 持有。它既用作过滤输入，也可
-作为工具（如 <a href="types.html#工具函数"><code>l2_and_filtering</code></a> 的返回值）。</p>
-<pre><code class="language-cpp">static BitsetPtr Random(int64_t length);  // 给定长度的随机 bitset
-static BitsetPtr Make();                  // 空 bitset
+<p>声明于 <code>include/vsag/bitset.h</code>，通过 <code>BitsetPtr</code>（<code>std::shared_ptr&lt;Bitset&gt;</code>）持有。既可作为搜索预过滤排除掩码，也是 <a href="types.html#工具函数"><code>l2_and_filtering</code></a> 的返回类型。</p>
+<pre><code class="language-cpp">static BitsetPtr Random(int64_t length);
+static BitsetPtr Make();
 
-void Set(int64_t pos, bool value);
-void Set(int64_t pos);       // = Set(pos, true)
-bool Test(int64_t pos) const;
-uint64_t Count();            // 置位的数量
-std::string Dump();          // 调试转储
+virtual void Set(int64_t pos, bool value) = 0;
+void Set(int64_t pos);                      // 等价于 Set(pos, true)
+virtual bool Test(int64_t pos) const = 0;
+virtual uint64_t Count() = 0;               // 置为 true 的总位数
+virtual std::string Dump() = 0;
 </code></pre>
 <blockquote>
-<p>当 <code>Bitset</code> 被用作搜索预过滤（<code>bitset_filter_</code>，或 <code>KnnSearch</code> / <code>RangeSearch</code> 的 <code>invalid</code> 参数）
-时，<code>Test(id) == true</code> 表示该 id 被<strong>过滤掉</strong>。</p>
+<p>当 <code>Bitset</code> 用作 <code>SearchRequest::bitset_filter_</code> 或 <code>KnnSearch</code> / <code>RangeSearch</code> 的 <code>invalid</code> 参数时，<code>Test(id) == true</code> 表示该 <code>id</code> 被<strong>排除</strong>。</p>
 </blockquote>
 <h2 id="iteratorcontext"><a class="header" href="#iteratorcontext"><code>IteratorContext</code></a></h2>
-<p>声明于 <code>vsag/iterator_context.h</code>。一个不透明句柄，保存进行中的迭代式搜索的位置，使后续调用能从上一次
-停止处继续。</p>
+<p>声明于 <code>include/vsag/iterator_context.h</code>。由 VSAG 在首次迭代检索时分配的不透明状态句柄，供后续 <code>SearchWithRequest</code> 或 <code>KnnSearch</code> 调用从上次中断处继续遍历。</p>
 <pre><code class="language-cpp">class IteratorContext {
 public:
     virtual ~IteratorContext() = default;
 };
 </code></pre>
-<p>你无需直接构造或检查它。VSAG 在首次迭代式搜索时分配它；在之后每次调用中把同一个句柄传回
-（通过 <code>SearchRequest::p_iter_ctx_</code>，或 <code>KnnSearch</code> 的迭代重载），并在最后一次调用时设置
-last-search 标志，以便引擎释放它。见 <a href="../advanced/iterator_search.html">迭代式搜索</a>。</p>
+<p>先声明 <code>vsag::IteratorContext* ctx = nullptr;</code>，将其地址 <code>&amp;ctx</code> 赋给 <code>SearchRequest::p_iter_ctx_</code>（并开启 <code>enable_iterator_search_ = true</code>），分页结束后调用 <code>delete ctx;</code> 释放。详见<a href="../scenarios/query_modes.html#迭代式搜索">迭代式搜索</a>。</p>
+<h2 id="searchsession"><a class="header" href="#searchsession"><code>SearchSession</code></a></h2>
+<p>声明于 <code>include/vsag/search_session.h</code>，通过 <a href="index_class.html#opensearchsession"><code>Index::OpenSearchSession</code></a> 创建。<code>SearchSession</code> 为固定查询提供 RAII 风格的单消费者续查会话（目前由 <code>hgraph</code> 支持）：</p>
+<pre><code class="language-cpp">struct SearchSessionNextOptions {
+    uint64_t max_candidates{10};
+    std::string search_parameters{R"({"hgraph":{"ef_search":100}})"};
+    FilterPtr filter{nullptr};
+};
+
+class SearchSession {
+public:
+    virtual ~SearchSession() noexcept = default;
+    virtual tl::expected&lt;DatasetPtr, Error&gt; Next(uint64_t max_candidates) = 0;
+    virtual tl::expected&lt;DatasetPtr, Error&gt; Next(const SearchSessionNextOptions&amp; options) = 0;
+    virtual bool HasMore() const noexcept = 0;
+    virtual void Close() noexcept = 0;
+};
+</code></pre>
+<ul>
+<li>每次 <code>Next(...)</code> 返回最多 <code>max_candidates</code> 条尚未交付过的候选结果（单页内按输出分数有序，已返回 ID 绝不重复）。</li>
+<li><code>Next(options)</code> 仅在当次调用中替换 <code>search_parameters</code> 与 <code>filter</code>，不改动打开会话时的默认参数，并会按新过滤条件重新评估此前已访问但未交付的候选点。</li>
+<li>会话存活期间禁止修改底层索引，也不可在同一会话上并发调用 <code>Next</code> / <code>HasMore</code> / <code>Close</code>。当某次过滤分页返回空集或 <code>HasMore()</code> 返回 <code>false</code> 时即可结束循环。见 <code>examples/cpp/332_feature_search_session.cpp</code>。</li>
+</ul>
 <h2 id="searchparam已废弃"><a class="header" href="#searchparam已废弃"><code>SearchParam</code>（已废弃）</a></h2>
-<p>声明于 <code>vsag/search_param.h</code>。<code>SearchParam</code> 早于 <code>SearchRequest</code>，仅为已废弃的
-<code>KnnSearch(query, k, SearchParam&amp;)</code> 重载而保留。</p>
-<pre><code class="language-cpp">struct SearchParam {  // [[deprecated]] 请改用 SearchRequest
+<p>声明于 <code>include/vsag/search_param.h</code>，仅为兼容已废弃的 <code>Index::KnnSearch(query, k, SearchParam&amp;)</code> 重载而保留：</p>
+<pre><code class="language-cpp">struct SearchParam {  // [[deprecated("Use SearchRequest instead")]]
     bool is_iter_filter{false};
     bool is_last_search{false};
     const std::string&amp; parameters;
@@ -537,14 +753,12 @@ last-search 标志，以便引擎释放它。见 <a href="../advanced/iterator_s
     IteratorContext* iter_ctx{nullptr};
 };
 </code></pre>
-<p><strong>所有新代码请优先使用 <a href="#searchrequest"><code>SearchRequest</code></a> +
-<a href="index_class.html#searchwithrequest"><code>SearchWithRequest</code></a>。</strong> <code>SearchParam</code> 以引用方式持有
-<code>parameters</code>，因此被引用的字符串必须比该调用活得更久。</p>
+<p>所有新代码请改用 <a href="#searchrequest"><code>SearchRequest</code></a> 与 <a href="index_class.html#searchwithrequest"><code>Index::SearchWithRequest</code></a>。注意 <code>SearchParam::parameters</code> 按引用绑定字符串，因此外部 <code>std::string</code> 的生命周期必须覆盖整个检索调用。</p>
 <h2 id="参见"><a class="header" href="#参见">参见</a></h2>
 <ul>
-<li><a href="index_class.html">Index</a> —— 消费这些类型的搜索方法。</li>
-<li><a href="dataset.html">Dataset</a> —— 构造 <code>query_</code> 并读取结果。</li>
-<li><a href="types.html">辅助类型</a> —— 属性过滤所用的属性值类型。</li>
+<li><a href="index_class.html">Index</a> —— <code>SearchWithRequest</code>、<code>OpenSearchSession</code>、<code>KnnSearch</code> 与 <code>RangeSearch</code>。</li>
+<li><a href="dataset.html">Dataset</a> —— 构造 <code>query_</code> 数据集并读取统计指标。</li>
+<li><a href="types.html">辅助类型</a> —— 结构化属性过滤使用的 <code>AttributeSet</code> 与 <code>AttrValueType</code>。</li>
 </ul>
 
                     </main>

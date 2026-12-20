@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-74594e1f.js";
+            window.path_to_searchindex_js = "../searchindex-3c07eac1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba16e64.js"></script>
+        <script src="../toc-1a5699f5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,52 +524,42 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="半精度浮点fp16--bf16"><a class="header" href="#半精度浮点fp16--bf16">半精度浮点（FP16 / BF16）</a></h1>
-<p><code>fp16</code> 与 <code>bf16</code> 把每个坐标用 16 位而非 32 位存储，把码内存减半且<strong>近似
-无损</strong>。它们没有量化器专属的 JSON 参数；二者的唯一差异是浮点格式自身的
-位布局。</p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/quantization/fp-bitlayout.svg" alt="FP32 / FP16 / BF16 位布局：符号位 / 指数位 / 尾数位宽度"><span class="img-wrapper"><img src="../figures/quantization/fp-bitlayout.svg" alt="FP32 / FP16 / BF16 位布局：符号位 / 指数位 / 尾数位宽度"></span></label></p>
-<blockquote>
-<p>实现：<code>src/quantization/scalar_quantization/half_precision_quantizer.cpp</code>，
-类型特征在 <code>half_precision_traits.h</code>。
-可运行示例：<code>examples/cpp/321_index_fp16_hgraph.cpp</code>。</p>
-</blockquote>
-<h2 id="fp16-与-bf16-一览"><a class="header" href="#fp16-与-bf16-一览">FP16 与 BF16 一览</a></h2>
+                        <!-- vsag-doc
+tier: 1
+category: quantizer
+status: recommended
+languages: cpp, python
+-->
+<h1 id="半精度浮点fp16--bf16"><a class="header" href="#半精度浮点fp16--bf16">半精度浮点（FP16 / BF16）</a></h1>
+<p><code>fp16</code>（Tier 1 推荐默认项）与 <code>bf16</code>（Tier 2 专用项）用 16 位而非 32 位存储每个向量坐标，无需量化训练即可相比 <a href="fp32.html"><code>fp32</code></a> 将向量编码内存直接减半。<code>fp16</code> 保留 10 位尾数，对归一化嵌入具有更高小数精度；<code>bf16</code> 保留与 <code>fp32</code> 相同的 8 位指数，适合动态范围较宽的未归一化特征。</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>格式</th><th>符号位</th><th>指数位</th><th>尾数位</th><th>有效范围</th><th>精度</th></tr>
+<tr><th>能力项</th><th>取值</th></tr>
 </thead>
 <tbody>
-<tr><td><code>fp16</code></td><td>1</td><td>5</td><td>10</td><td>~±6.55e4</td><td>约 3 位十进制</td></tr>
-<tr><td><code>bf16</code></td><td>1</td><td>8</td><td>7</td><td>与 <code>fp32</code> 相同（~±3.4e38）</td><td>约 2 位十进制</td></tr>
+<tr><td><code>base_quantization_type</code></td><td><code>"fp16"</code>、<code>"bf16"</code>（同样可作为 <code>precise_quantization_type</code>）</td></tr>
+<tr><td>分级 / 状态</td><td><code>fp16</code>：Tier 1 —— 推荐默认项；<code>bf16</code>：Tier 2 —— 专用项（宽动态范围）</td></tr>
+<tr><td>每维位数</td><td><code>16</code>（每条向量 <code>2 * dim</code> 字节）</td></tr>
+<tr><td>需要训练</td><td>否（<code>NEED_TRAIN</code> 为 <code>false</code>）</td></tr>
+<tr><td>支持度量</td><td><code>l2</code>、<code>ip</code>、<code>cosine</code></td></tr>
+<tr><td>支持索引</td><td><code>hgraph</code>、<code>ivf</code>、<code>lazy_hgraph</code>、<code>pyramid</code>、<code>brute_force</code>、<code>simq</code>、<code>warp</code></td></tr>
+<tr><td>推荐重排搭配</td><td>独立使用（<code>use_reorder: false</code>），或作为 4/8 比特基础量化器之上的 <code>precise_quantization_type: "fp16"</code> / <code>"bf16"</code></td></tr>
 </tbody>
 </table>
 </div>
-<p>实践含义：</p>
+<h2 id="适用场景与选型边界"><a class="header" href="#适用场景与选型边界">适用场景与选型边界</a></h2>
 <ul>
-<li><strong><code>fp16</code></strong> 保留更多尾数位——对取值大致在 <code>[-1, 1]</code> 的归一化嵌入精度更
-好。是 cosine 归一化向量的标准选择。</li>
-<li><strong><code>bf16</code></strong> 保留与 <code>fp32</code> 一致的指数范围——对原始、未归一化的特征（如
-加权和、累加器式嵌入）更安全。相对 <code>fp16</code>，在接近零的取值上损失一些
-精度。</li>
+<li><strong>选用 <code>fp16</code>（Tier 1）</strong>：面向归一化或取值有界（位于 <code>[-65504, 65504]</code> 内）的稠密嵌入，作为 <code>fp32</code> 的免训练 2 倍省内存替代项，或作为体积减半的精确重排存储（<code>precise_quantization_type: "fp16"</code>）。</li>
+<li><strong>选用 <code>bf16</code>（Tier 2）</strong>：原始未归一化特征、加权和或累加型特征的幅值可能超过 <code>6.55e4</code>（会导致 <code>fp16</code> 溢出）时。</li>
+<li><strong>改选 <a href="sq.html">SQ8</a> 或 <a href="sq_uniform.html">SQ8 Uniform</a></strong>：内存预算要求约 4 倍压缩（每维 1 字节）时。</li>
+<li><strong>改选 <a href="fp32.html">FP32</a></strong>：业务要求完全精确的 32 位浮点距离或无损原向量取回时。</li>
 </ul>
-<p>不确定时：归一化嵌入选 <code>fp16</code>，未归一化或范围较宽的数据选 <code>bf16</code>。</p>
-<h2 id="何时使用"><a class="header" href="#何时使用">何时使用</a></h2>
-<ul>
-<li>在 <code>fp32</code> 基线之上作为“即插即用“的内存优化。在标准基准（SIFT、GIST、
-Glove、句向量）上召回损失通常低于 1%。</li>
-<li>作为<strong>精确重排存储</strong>，体积仅为 fp32 的一半：
-<code>precise_quantization_type: "fp16"</code> 或 <code>"bf16"</code> 配合 <code>use_reorder: true</code>。</li>
-<li>高维浮点向量，32 位存储成为瓶颈时。</li>
-</ul>
-<h2 id="内存代价"><a class="header" href="#内存代价">内存代价</a></h2>
-<p>仅码本身每向量 <code>2 × dim</code> 字节。</p>
-<h2 id="参数"><a class="header" href="#参数">参数</a></h2>
-<p><code>fp16</code> 与 <code>bf16</code> 均没有量化器专属 JSON 参数。</p>
+<h2 id="标准-json-配置示例"><a class="header" href="#标准-json-配置示例">标准 JSON 配置示例</a></h2>
+<p>在 <code>float32</code> 输入向量上直接配置 <code>fp16</code>（VSAG 在入库与查询时自动完成格式转换）：</p>
 <pre><code class="language-json">{
     "dtype": "float32",
-    "metric_type": "l2",
+    "metric_type": "cosine",
     "dim": 768,
     "index_param": {
         "base_quantization_type": "fp16",
@@ -358,24 +568,76 @@ Glove、句向量）上召回损失通常低于 1%。</li>
     }
 }
 </code></pre>
-<p>将 <code>"fp16"</code> 替换为 <code>"bf16"</code> 即可切换格式。输入 <code>dtype</code> 仍是 <code>"float32"</code>：
-量化器会在运行时转换。</p>
-<h2 id="训练"><a class="header" href="#训练">训练</a></h2>
-<p>不需要。<code>fp16</code> 与 <code>bf16</code> 均不设置 <code>NEED_TRAIN</code>。</p>
-<h2 id="度量兼容性"><a class="header" href="#度量兼容性">度量兼容性</a></h2>
-<p><code>l2</code>、<code>ip</code>、<code>cosine</code>——全部支持。<code>cosine</code> 通过先归一化输入再以 16 位精度
-存储实现。</p>
-<h2 id="何时不要使用"><a class="header" href="#何时不要使用">何时<strong>不要</strong>使用</a></h2>
+<p>将 <code>"fp16"</code> 替换为 <code>"bf16"</code> 即可切换为 bfloat16 存储。若调用方自身已持有半精度缓冲，也可将顶层 <code>"dtype"</code> 设为 <code>"float16"</code>（<code>Dataset::Float16Vectors</code>）或 <code>"bfloat16"</code>（<code>Dataset::BFloat16Vectors</code>）。</p>
+<h3 id="c17-示例"><a class="header" href="#c17-示例">C++17 示例</a></h3>
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+int main() {
+    constexpr int64_t dim = 128;
+    constexpr int64_t num_vectors = 256;
+    std::vector&lt;int64_t&gt; ids(num_vectors);
+    std::vector&lt;float&gt; vectors(num_vectors * dim, 0.5F);
+    for (int64_t i = 0; i &lt; num_vectors; ++i) {
+        ids[i] = i;
+    }
+
+    const std::string params = R"({
+        "dtype": "float32",
+        "metric_type": "cosine",
+        "dim": 128,
+        "index_param": {
+            "base_quantization_type": "fp16",
+            "max_degree": 32,
+            "ef_construction": 200
+        }
+    })";
+    auto index = vsag::Factory::CreateIndex("hgraph", params).value();
+
+    auto base = vsag::Dataset::Make();
+    base-&gt;NumElements(num_vectors)-&gt;Dim(dim)-&gt;Ids(ids.data())
+        -&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    index-&gt;Build(base);
+
+    auto query = vsag::Dataset::Make();
+    query-&gt;NumElements(1)-&gt;Dim(dim)-&gt;Float32Vectors(vectors.data())-&gt;Owner(false);
+    auto res = index-&gt;KnnSearch(query, 5, R"({"hgraph": {"ef_search": 64}})").value();
+    std::cout &lt;&lt; "top-1 id=" &lt;&lt; res-&gt;GetIds()[0] &lt;&lt; "\n";
+    return 0;
+}
+</code></pre>
+<p>直接传入半精度缓冲的可运行示例参见 <code>examples/python/104_index_hgraph_fp16_bf16.py</code> 与 <code>examples/cpp/321_index_fp16_hgraph.cpp</code>。</p>
+<h2 id="参数说明"><a class="header" href="#参数说明">参数说明</a></h2>
+<p><code>fp16</code> 与 <code>bf16</code> 均无量化器专属 JSON 参数，仅通过 <code>base_quantization_type</code> 或 <code>precise_quantization_type</code> 选择具体位格式：</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>格式</th><th>分级</th><th>符号 / 指数 / 尾数位</th><th>有限值范围</th><th>近似十进制精度</th></tr>
+</thead>
+<tbody>
+<tr><td><code>"fp16"</code></td><td>Tier 1（<code>recommended</code>）</td><td><code>1 / 5 / 10</code> 位</td><td><code>±6.55e4</code></td><td>约 3.3 位有效数字</td></tr>
+<tr><td><code>"bf16"</code></td><td>Tier 2（<code>specialized</code>）</td><td><code>1 / 8 / 7</code> 位</td><td><code>±3.40e38</code>（同 <code>fp32</code>）</td><td>约 2.4 位有效数字</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="工作原理"><a class="header" href="#工作原理">工作原理</a></h2>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../figures/quantization/fp-bitlayout.svg" alt="FP32 / FP16 / BF16 位布局：符号位 / 指数位 / 尾数位宽度"><span class="img-wrapper"><img src="../figures/quantization/fp-bitlayout.svg" alt="FP32 / FP16 / BF16 位布局：符号位 / 指数位 / 尾数位宽度"></span></label></p>
+<p>入库时，每个坐标（<code>metric_type</code> 为 <code>"cosine"</code> 时先归一化）被舍入为 16 位 IEEE-754 binary16（<code>fp16</code>）或 bfloat16（<code>bf16</code>），紧凑排布为 <code>2 * dim</code> 字节记录。由于转换不依赖数据分布统计，两种格式均无需在 <code>Add</code> 前调用 <code>Train</code>。检索时，硬件 SIMD 内核（<code>AVX-512</code>、<code>AVX2</code> + <code>F16C</code>、<code>ARM NEON</code>）通过半精度指令或宽累加计算 <code>l2</code> 与 <code>ip</code> 距离。编码体积减半显著降低了随机图跳变时的内存带宽压力，常规嵌入数据集上的召回率损失通常低于 1%。</p>
+<h2 id="约束与常见问题"><a class="header" href="#约束与常见问题">约束与常见问题</a></h2>
 <ul>
-<li>当你还需要一个内存更激进的<em>基础</em>量化器（如 <code>sq8</code> 或 <code>pq</code>）——它们已经
-把存储压到远低于 2 字节/维。</li>
-<li>当你需要精确距离（用 <code>fp32</code>）。</li>
+<li><strong><code>fp16</code> 数值溢出上界</strong>：在 <code>l2</code> 与 <code>ip</code> 度量下，绝对值超过 <code>65,504</code> 的坐标在 <code>fp16</code> 中会溢出。若未归一化特征可能超出该范围，请改用 <code>"bf16"</code> 或 <code>"cosine"</code>。</li>
+<li><strong>区分顶层 <code>dtype</code> 与量化类型</strong>：顶层 <code>"dtype"</code> 声明调用方传给 <code>Dataset</code> 的输入缓冲区元素类型（<code>"float32"</code>、<code>"float16"</code> 或 <code>"bfloat16"</code>），而 <code>"base_quantization_type"</code> 独立控制索引内部编码格式。传入 <code>"dtype": "float32"</code> 时可直接配置 <code>"base_quantization_type": "fp16"</code>，无需在业务层预先转换数组。</li>
 </ul>
 <h2 id="相关页面"><a class="header" href="#相关页面">相关页面</a></h2>
 <ul>
 <li><a href="./">量化总览</a></li>
-<li><a href="../indexes/hgraph.html">HGraph 索引</a> —— <code>precise_quantization_type</code> 表</li>
-<li><a href="../advanced/memory.html">内存管理</a></li>
+<li><a href="fp32.html">FP32</a></li>
+<li><a href="sq.html">标量量化（SQ8）</a></li>
+<li><a href="../scenarios/disk_search.html">磁盘与低内存检索</a></li>
 </ul>
 
                     </main>

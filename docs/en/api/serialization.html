@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-3a42b917.js";
+            window.path_to_searchindex_js = "../searchindex-25275103.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a10f28cc.js"></script>
+        <script src="../toc-02e2fbfa.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,32 +524,52 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="serialization-types"><a class="header" href="#serialization-types">Serialization Types</a></h1>
-<p>VSAG can persist an index in two shapes: an in-memory <a href="#binaryset"><code>BinarySet</code></a> (a named collection
-of byte blobs) or, for on-disk / streaming scenarios, a <a href="#readerset"><code>ReaderSet</code></a> of lazy
-<a href="#reader"><code>Reader</code></a> objects. These types are the payloads passed to
-<a href="index_class.html#serialization"><code>Index::Serialize</code> / <code>Index::Deserialize</code></a>.</p>
-<p>For end-to-end workflows and stream-based serialization, see
-<a href="../advanced/serialization.html">Serialization</a> and <code>examples/cpp/401_persistent_kv.cpp</code> /
-<code>402_persistent_streaming.cpp</code>.</p>
-<h2 id="binary"><a class="header" href="#binary"><code>Binary</code></a></h2>
-<p>Declared in <code>vsag/binaryset.h</code>. A single named byte buffer with its length.</p>
-<pre><code class="language-cpp">struct Binary {
-    std::shared_ptr&lt;int8_t[]&gt; data;  // the bytes
-    uint64_t size;                   // number of bytes
+                        <!-- vsag-doc
+tier: 1
+category: api
+status: recommended
+languages: cpp
+-->
+<h1 id="serialization-types"><a class="header" href="#serialization-types">Serialization Types</a></h1>
+<p>VSAG supports single-file streaming snapshots (<a href="#loadparameters"><code>LoadParameters</code></a> with <a href="index_class.html#serialization"><code>Index::SerializeStreaming</code> / <code>Index::Load</code></a>), in-memory segment maps (<a href="#binaryset"><code>BinarySet</code></a>), on-demand reader maps (<a href="#readerset"><code>ReaderSet</code></a> / <a href="#reader"><code>Reader</code></a>), externally backed read/write storage (<a href="#userdefinedioset"><code>UserDefinedIOSet</code></a>), and chunked parallel persistence (<a href="#serializewriter-and-deserializereader"><code>SerializeWriter</code> and <code>DeserializeReader</code></a>).</p>
+<p>For end-to-end workflows and format selection, see <a href="../scenarios/persistence.html">Persistence and Loading</a> and runnable samples <code>examples/cpp/401_persistent_kv.cpp</code>, <code>examples/cpp/402_persistent_streaming.cpp</code>, and <code>examples/cpp/403_persistent_streaming_load.cpp</code>.</p>
+<h2 id="loadparameters"><a class="header" href="#loadparameters"><code>LoadParameters</code></a></h2>
+<p>Declared in <code>include/vsag/load_parameters.h</code>. Configures placement overrides (such as disk/memory IO types, file paths, read caches, and custom <code>ReaderPtr</code> handles) passed to <a href="index_class.html#serialization"><code>Index::Load</code></a> when loading a streaming snapshot.</p>
+<pre><code class="language-cpp">class LoadParameters {
+public:
+    LoadParameters();
+    LoadParameters(const char* json_string);
+    LoadParameters(const std::string&amp; json_string);
+
+    LoadParameters&amp; Set(const std::string&amp; key, const std::string&amp; value);
+    LoadParameters&amp; Set(const std::string&amp; key, const char* value);
+    LoadParameters&amp; Set(const std::string&amp; key, bool value);
+    LoadParameters&amp; Set(const std::string&amp; key, int64_t value);
+    LoadParameters&amp; Set(const std::string&amp; key, uint64_t value);
+    LoadParameters&amp; Set(const std::string&amp; key, double value);
+    LoadParameters&amp; Set(const std::string&amp; key, const LoadParameters&amp; value);
+
+    LoadParameters&amp; SetReader(const std::string&amp; key, ReaderPtr reader);
+    bool HasReader(const std::string&amp; key) const;
+    ReaderPtr GetReader(const std::string&amp; key) const;
+    std::string Dump() const;
 };
 </code></pre>
-<p>The <code>shared_ptr</code> owns the buffer, so a <code>Binary</code> can be copied and stored freely without worrying
-about lifetime.</p>
+<p>See <a href="../scenarios/persistence.html#streaming-serialization">LoadParameters placement overrides</a> and <code>examples/cpp/404_persistent_streaming_load_hybrid.cpp</code>.</p>
+<h2 id="binary"><a class="header" href="#binary"><code>Binary</code></a></h2>
+<p>Declared in <code>include/vsag/binaryset.h</code>. Holds one serialized byte buffer and its byte length:</p>
+<pre><code class="language-cpp">struct Binary {
+    std::shared_ptr&lt;int8_t[]&gt; data;  // shared ownership of the byte buffer
+    uint64_t size;                   // buffer size in bytes
+};
+</code></pre>
 <h2 id="binaryset"><a class="header" href="#binaryset"><code>BinarySet</code></a></h2>
-<p>Declared in <code>vsag/binaryset.h</code>. A string-keyed map of <code>Binary</code> blobs — the standard in-memory
-serialization container. An index serializes itself into several named parts (graph, vectors,
-quantizer, etc.), all gathered in one <code>BinarySet</code>.</p>
+<p>Declared in <code>include/vsag/binaryset.h</code>. String-keyed map of <code>Binary</code> buffers produced by <code>Index::Serialize()</code> and consumed by <code>Index::Deserialize(const BinarySet&amp;)</code>.</p>
 <pre><code class="language-cpp">class BinarySet {
 public:
-    void Set(const std::string&amp; name, Binary binary);   // store a blob
-    Binary Get(const std::string&amp; name) const;          // {nullptr, 0} if absent
-    std::vector&lt;std::string&gt; GetKeys() const;            // all stored names
+    void Set(const std::string&amp; name, Binary binary);
+    Binary Get(const std::string&amp; name) const;  // returns {nullptr, 0} if absent
+    std::vector&lt;std::string&gt; GetKeys() const;
     bool Contains(const std::string&amp; key) const;
 };
 </code></pre>
@@ -339,37 +579,39 @@ public:
 <tr><th>Method</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>Set(name, binary)</code></td><td>Stores <code>binary</code> under <code>name</code>, overwriting any existing entry.</td></tr>
-<tr><td><code>Get(name)</code></td><td>Returns the blob, or an empty <code>Binary{nullptr, 0}</code> if the name is absent.</td></tr>
-<tr><td><code>GetKeys()</code></td><td>Returns every stored name.</td></tr>
-<tr><td><code>Contains(key)</code></td><td>Whether a blob is stored under <code>key</code>.</td></tr>
+<tr><td><code>Set(name, binary)</code></td><td>Stores <code>binary</code> under <code>name</code>, replacing any existing entry.</td></tr>
+<tr><td><code>Get(name)</code></td><td>Returns the stored <code>Binary</code>, or <code>{nullptr, 0}</code> when <code>name</code> is absent.</td></tr>
+<tr><td><code>GetKeys()</code></td><td>Returns all stored component names.</td></tr>
+<tr><td><code>Contains(key)</code></td><td>Returns <code>true</code> when <code>key</code> exists in the set.</td></tr>
 </tbody>
 </table>
 </div>
-<pre><code class="language-cpp">// Serialize to a BinarySet, then persist each part however you like.
-auto serialized = index-&gt;Serialize();
-if (serialized.has_value()) {
-    vsag::BinarySet bs = serialized.value();
-    for (const auto&amp; key : bs.GetKeys()) {
-        vsag::Binary part = bs.Get(key);
-        // write part.data[0 .. part.size) to your store, keyed by `key`
+<pre><code class="language-cpp">#include &lt;vsag/vsag.h&gt;
+
+void
+export_segments(const vsag::IndexPtr&amp; index) {
+    auto serialized = index-&gt;Serialize();
+    if (serialized.has_value()) {
+        const vsag::BinarySet&amp; bs = serialized.value();
+        for (const auto&amp; key : bs.GetKeys()) {
+            vsag::Binary part = bs.Get(key);
+            (void)part;  // persist part.data[0 .. part.size) under `key`
+        }
     }
 }
 </code></pre>
-<p>To restore, rebuild the <code>BinarySet</code> from your store and call
-<a href="index_class.html#serialization"><code>Deserialize(const BinarySet&amp;)</code></a> on a fresh (empty) index.</p>
+<p>Restore by populating a <code>BinarySet</code> and calling <a href="index_class.html#serialization"><code>Index::Deserialize(const BinarySet&amp;)</code></a> on an empty index.</p>
 <h2 id="reader"><a class="header" href="#reader"><code>Reader</code></a></h2>
-<p>Declared in <code>vsag/readerset.h</code>. An abstract source of bytes that the index reads on demand — the
-basis for deserializing large, disk-resident indexes without loading everything into memory. Obtain a
-local-file reader from <a href="factory_engine.html#createlocalfilereader"><code>Factory::CreateLocalFileReader</code></a>,
-or implement <code>Reader</code> for a custom backend (object storage, mmap, etc.). Hold it through <code>ReaderPtr</code>
-(<code>std::shared_ptr&lt;Reader&gt;</code>).</p>
+<p>Declared in <code>include/vsag/readerset.h</code> and held via <code>ReaderPtr</code> (<code>std::shared_ptr&lt;Reader&gt;</code>). Abstract random-access byte source used to serve disk-backed or remote index segments on demand without loading every byte upfront. Create file or callback readers with <a href="factory_engine.html#createlocalfilereader"><code>Factory::CreateLocalFileReader</code></a> / <code>Factory::CreateReadFuncReader</code>, or subclass <code>Reader</code> directly.</p>
 <pre><code class="language-cpp">class Reader {
 public:
-    virtual void Read(uint64_t offset, uint64_t len, void* dest) = 0;                  // sync
-    virtual void AsyncRead(uint64_t offset, uint64_t len, void* dest, CallBack cb) = 0; // async
-    virtual bool MultiRead(uint8_t* dests, const uint64_t* lens,
-                           const uint64_t* offsets, uint64_t count);                    // batched
+    virtual ~Reader() = default;
+    virtual void Read(uint64_t offset, uint64_t len, void* dest) = 0;
+    virtual void AsyncRead(uint64_t offset, uint64_t len, void* dest, CallBack callback) = 0;
+    virtual bool MultiRead(uint8_t* dests,
+                           const uint64_t* lens,
+                           const uint64_t* offsets,
+                           uint64_t count);
     virtual uint64_t Size() const = 0;
 };
 </code></pre>
@@ -379,73 +621,144 @@ public:
 <tr><th>Method</th><th>Description</th></tr>
 </thead>
 <tbody>
-<tr><td><code>Read(offset, len, dest)</code></td><td>Synchronously copy <code>len</code> bytes from <code>offset</code> into <code>dest</code>. Thread-safe.</td></tr>
-<tr><td><code>AsyncRead(offset, len, dest, callback)</code></td><td>Asynchronous read; <code>callback</code> is invoked with an <a href="#ioerrorcode"><code>IOErrorCode</code></a> and message on completion.</td></tr>
-<tr><td><code>MultiRead(dests, lens, offsets, count)</code></td><td>Perform <code>count</code> synchronous reads in one call; returns <code>false</code> on any failure.</td></tr>
-<tr><td><code>Size()</code></td><td>Total size of the underlying source in bytes.</td></tr>
+<tr><td><code>Read(offset, len, dest)</code></td><td>Thread-safe synchronous copy of <code>len</code> bytes starting at <code>offset</code> into <code>dest</code>.</td></tr>
+<tr><td><code>AsyncRead(offset, len, dest, callback)</code></td><td>Asynchronous read invoking <code>callback</code> with <a href="#ioerrorcode"><code>IOErrorCode</code></a> upon completion.</td></tr>
+<tr><td><code>MultiRead(dests, lens, offsets, count)</code></td><td>Packs <code>count</code> synchronous reads contiguously into <code>dests</code>; returns <code>false</code> on error.</td></tr>
+<tr><td><code>Size()</code></td><td>Total logical size of the underlying byte source.</td></tr>
 </tbody>
 </table>
 </div>
 <h3 id="ioerrorcode"><a class="header" href="#ioerrorcode"><code>IOErrorCode</code></a></h3>
 <pre><code class="language-cpp">enum class IOErrorCode {
-    IO_SUCCESS = 0,  // operation succeeded
-    IO_ERROR = 1,    // general I/O error
-    IO_TIMEOUT = 2,  // operation timed out
+    IO_SUCCESS = 0,  // read completed without error
+    IO_ERROR = 1,    // general I/O failure
+    IO_TIMEOUT = 2,  // I/O request timed out
 };
 </code></pre>
 <h3 id="callback"><a class="header" href="#callback"><code>CallBack</code></a></h3>
 <pre><code class="language-cpp">using CallBack = std::function&lt;void(IOErrorCode code, const std::string&amp; message)&gt;;
 </code></pre>
-<p>The completion handler for <code>AsyncRead</code>.</p>
+<p>Completion callback signature passed to <code>Reader::AsyncRead</code>.</p>
 <h2 id="readerset"><a class="header" href="#readerset"><code>ReaderSet</code></a></h2>
-<p>Declared in <code>vsag/readerset.h</code>. A string-keyed map of <code>Reader</code> objects — the streaming analogue of
-<code>BinarySet</code>. Each named part of a serialized index maps to a <code>Reader</code> that fetches that part on
-demand. Pass a fully populated <code>ReaderSet</code> to
-<a href="index_class.html#serialization"><code>Deserialize(const ReaderSet&amp;)</code></a>.</p>
+<p>Declared in <code>include/vsag/readerset.h</code>. String-keyed map of <code>ReaderPtr</code> handles passed to <a href="index_class.html#serialization"><code>Index::Deserialize(const ReaderSet&amp;)</code></a>, mirroring <a href="#binaryset"><code>BinarySet</code></a> with lazy readers instead of in-memory buffers.</p>
 <pre><code class="language-cpp">class ReaderSet {
 public:
     void Set(const std::string&amp; name, ReaderPtr reader);
-    ReaderPtr Get(const std::string&amp; name) const;   // nullptr if absent
+    ReaderPtr Get(const std::string&amp; name) const;  // nullptr if absent
     std::vector&lt;std::string&gt; GetKeys() const;
     bool Contains(const std::string&amp; key) const;
 };
 </code></pre>
-<p>The method semantics mirror <a href="#binaryset"><code>BinarySet</code></a>, except values are <code>ReaderPtr</code> instead of
-<code>Binary</code>.</p>
-<pre><code class="language-cpp">vsag::ReaderSet readers;
-readers.Set("graph", vsag::Factory::CreateLocalFileReader("index.graph", 0, graph_size));
-readers.Set("vectors", vsag::Factory::CreateLocalFileReader("index.vectors", 0, vec_size));
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+#include &lt;string&gt;
+#include &lt;vsag/vsag.h&gt;
 
-auto fresh = vsag::Factory::CreateIndex("hgraph", params).value();
-fresh-&gt;Deserialize(readers);
+void
+restore_from_files(const std::string&amp; params, int64_t graph_size, int64_t vec_size) {
+    vsag::ReaderSet readers;
+    readers.Set("graph", vsag::Factory::CreateLocalFileReader("index.graph", 0, graph_size));
+    readers.Set("vectors", vsag::Factory::CreateLocalFileReader("index.vectors", 0, vec_size));
+
+    auto fresh = vsag::Factory::CreateIndex("hgraph", params).value();
+    auto status = fresh-&gt;Deserialize(readers);
+    (void)status;
+}
 </code></pre>
 <h3 id="optional-prefetch-hints-for-custom-readers"><a class="header" href="#optional-prefetch-hints-for-custom-readers">Optional prefetch hints for custom readers</a></h3>
-<p>A custom reader can additionally inherit from <code>ReaderPrefetcher</code>. This keeps the existing <code>Reader</code>
-ABI unchanged while allowing <code>reader_io</code> to forward best-effort search-time hints:</p>
-<pre><code class="language-cpp">class RemoteReader : public vsag::Reader, public vsag::ReaderPrefetcher {
-public:
-    void Read(uint64_t offset, uint64_t len, void* dest) override;
-    void AsyncRead(uint64_t offset, uint64_t len, void* dest, vsag::CallBack callback) override;
-    uint64_t Size() const override;
+<p>Custom readers can additionally inherit <code>ReaderPrefetcher</code> (<code>include/vsag/readerset.h</code>) so <code>"reader_io"</code> forwards best-effort search-time prefetch hints without changing the <code>Reader</code> vtable:</p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+#include &lt;memory&gt;
+#include &lt;vsag/vsag.h&gt;
 
-    void Prefetch(uint64_t offset, uint64_t len) override {
-        // Optionally enqueue a non-blocking range fetch. Do not let failures escape.
-        remote_cache.TryPrefetch(offset, len);
+class CustomPrefetchReader : public vsag::Reader, public vsag::ReaderPrefetcher {
+public:
+    void
+    Read(uint64_t /*offset*/, uint64_t /*len*/, void* /*dest*/) override {
+    }
+    void
+    AsyncRead(uint64_t /*offset*/,
+              uint64_t /*len*/,
+              void* /*dest*/,
+              vsag::CallBack callback) override {
+        callback(vsag::IOErrorCode::IO_SUCCESS, "");
+    }
+    uint64_t
+    Size() const override {
+        return 0;
+    }
+    void
+    Prefetch(uint64_t /*offset*/, uint64_t /*len*/) override {
+        // Enqueue non-blocking range prefetch; suppress hint failures.
     }
 };
 
-vsag::LoadParameters load_parameters;
-load_parameters.Set("precise_io_type", "reader_io")
-    .Set("precise_enable_prefetch_hint", true)
-    .SetReader("precise_reader", std::make_shared&lt;RemoteReader&gt;());
+inline vsag::LoadParameters
+make_prefetch_load_params() {
+    vsag::LoadParameters load_parameters;
+    load_parameters.Set("precise_io_type", "reader_io")
+        .Set("precise_enable_prefetch_hint", true)
+        .SetReader("precise_reader", std::make_shared&lt;CustomPrefetchReader&gt;());
+    return load_parameters;
+}
 </code></pre>
-<p>Readers that only implement <code>Reader</code> remain compatible; the enabled hint is then a safe no-op.
-See the runnable <code>examples/cpp/408_feature_reader_prefetch.cpp</code> example.</p>
+<p>Readers that implement only <code>Reader</code> remain compatible (<code>reader_io</code> safely treats prefetch hints as no-ops). See <code>examples/cpp/408_feature_reader_prefetch.cpp</code>.</p>
+<p><a id="userdefinedioset"></a></p>
+<h2 id="writer-and-userdefinedioset"><a class="header" href="#writer-and-userdefinedioset"><code>Writer</code> and <code>UserDefinedIOSet</code></a></h2>
+<p>Declared in <code>include/vsag/readerset.h</code>. Back indexes configured with <code>"user_defined_io"</code> using caller-managed random-access storage:</p>
+<pre><code class="language-cpp">using WriterPtr = std::shared_ptr&lt;Writer&gt;;
+
+class Writer {
+public:
+    virtual ~Writer() = default;
+    virtual void Write(uint64_t offset, uint64_t len, const void* source) = 0;
+    virtual void Resize(uint64_t size) = 0;
+};
+
+struct UserDefinedIOPair {
+    ReaderPtr reader;
+    WriterPtr writer;
+};
+
+class UserDefinedIOSet {
+public:
+    void Set(const std::string&amp; name, ReaderPtr reader, WriterPtr writer);
+    std::optional&lt;UserDefinedIOPair&gt; Get(const std::string&amp; name) const;
+    bool Contains(const std::string&amp; name) const;
+};
+</code></pre>
+<p>Create synchronized pairs from callbacks with <a href="factory_engine.html#createreadfuncreader-and-createuserdefinedio"><code>Factory::CreateUserDefinedIO</code></a> (or subclass <code>Reader</code> and <code>Writer</code>), register each named stream in <code>UserDefinedIOSet</code>, and pass the set to <code>Factory::CreateIndex</code> or <code>Engine::CreateIndex</code>. See <code>examples/cpp/200_user_defined_io.cpp</code>.</p>
+<h2 id="serializewriter-and-deserializereader"><a class="header" href="#serializewriter-and-deserializereader"><code>SerializeWriter</code> and <code>DeserializeReader</code></a></h2>
+<p>Declared in <code>include/vsag/serialize_writer.h</code> and <code>include/vsag/deserialize_reader.h</code>. Power Tier 2 chunked serialization (<code>Index::Serialize(SerializeWriter&amp;, chunk_size)</code>) and multi-threaded loading (<code>Index::ParallelDeserialize(DeserializeReader&amp;)</code>):</p>
+<pre><code class="language-cpp">constexpr uint64_t DEFAULT_SERIALIZE_CHUNK_SIZE = 128ULL * 1024 * 1024;
+
+class SerializeWriter {
+public:
+    virtual ~SerializeWriter() = default;
+    virtual void Write(const char* data, uint64_t size) = 0;
+    virtual std::string GetCompressorName() const;  // default "none"
+    virtual void BeginCompressedFrame();
+    virtual uint64_t EndCompressedFrame();          // returns compressed byte size
+};
+
+class DeserializeReader {
+public:
+    virtual ~DeserializeReader() = default;
+    virtual uint64_t Size() const = 0;
+    virtual void Read(uint64_t offset, uint64_t len, void* dest) = 0;
+    virtual void ReadDecompressed(uint64_t offset,
+                                  uint64_t compressed_size,
+                                  const std::function&lt;void(std::istream&amp;)&gt;&amp; consume);
+};
+</code></pre>
+<ul>
+<li>Plain writers implement <code>Write</code> and keep <code>GetCompressorName() == "none"</code>; compressing writers override <code>GetCompressorName()</code>, <code>BeginCompressedFrame()</code>, and <code>EndCompressedFrame()</code> (returning the exact compressed frame byte length).</li>
+<li><code>DeserializeReader::Read</code> and <code>ReadDecompressed</code> are invoked concurrently across non-overlapping byte ranges and must throw <code>std::exception</code> on out-of-bounds or corrupt reads (guarding <code>offset + len</code> against integer overflow). See <a href="../scenarios/persistence.html#chunked-and-parallel-loading">Chunked and parallel deserialization</a>.</li>
+</ul>
 <h2 id="see-also"><a class="header" href="#see-also">See also</a></h2>
 <ul>
-<li><a href="index_class.html#serialization">Index</a> — the <code>Serialize</code> / <code>Deserialize</code> method family.</li>
-<li><a href="factory_engine.html#createlocalfilereader">Factory &amp; Engine</a> — creating file-backed readers.</li>
-<li><a href="../advanced/serialization.html">Serialization</a> — full persistence guide.</li>
+<li><a href="index_class.html#serialization">Index</a> — <code>SerializeStreaming</code>, <code>Index::Load</code>, <code>Serialize</code>, <code>Deserialize</code>, and <code>ParallelDeserialize</code>.</li>
+<li><a href="factory_engine.html#createlocalfilereader">Factory &amp; Engine</a> — <code>CreateLocalFileReader</code>, <code>CreateReadFuncReader</code>, and <code>CreateUserDefinedIO</code>.</li>
+<li><a href="../scenarios/persistence.html">Persistence and Loading</a> — format selection and deployment patterns.</li>
 </ul>
 
                     </main>

@@ -20,13 +20,15 @@
           }
         </script>
         
-        <!-- Language toggle button injected into mdBook's top menu bar. -->
+        <!-- Language toggle and Copy Markdown buttons injected into mdBook's top menu bar. -->
         <!-- Shared across docs/{en,zh} and blog/{en,zh}. Keep these four copies in sync. -->
         <style>
-          #lang-toggle {
+          #lang-toggle,
+          #copy-md {
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            gap: 0.35em;
             min-width: 2.2em;
             height: 2.2em;
             padding: 0 0.55em;
@@ -41,14 +43,41 @@
             cursor: pointer;
             text-decoration: none;
             user-select: none;
+            white-space: nowrap;
           }
-          #lang-toggle:hover {
+          #lang-toggle:hover,
+          #copy-md:hover {
             color: var(--icons-hover);
             background: var(--theme-hover, rgba(0, 0, 0, 0.05));
           }
-          #lang-toggle[aria-busy="true"] {
+          #lang-toggle[aria-busy="true"],
+          #copy-md[aria-busy="true"] {
             opacity: 0.6;
             cursor: progress;
+          }
+          #copy-md[data-state="copied"] {
+            color: var(--icons-hover);
+          }
+          #copy-md svg {
+            width: 1em;
+            height: 1em;
+            flex-shrink: 0;
+          }
+          #copy-md-status {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+          }
+          @media (max-width: 600px) {
+            #copy-md:not([data-state]) .copy-md-text {
+              display: none;
+            }
           }
         </style>
         <script>
@@ -81,16 +110,187 @@
               return info.otherRoot + rest;
             }
         
-            function insertButton() {
-              var bar = document.querySelector('.right-buttons');
-              if (!bar) return false;
-              if (document.getElementById('lang-toggle')) return true;
+            function detectPageLang(info) {
+              if (info) return info.current;
+              var docLang = (document.documentElement && document.documentElement.lang) || '';
+              return docLang.toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+            }
         
-              var info = detect(window.location.pathname);
-              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
-              // hide the button in that case to avoid sending users to nonexistent URLs.
-              if (!info) return true;
+            function resolveMarkdownUrl(pathname) {
+              if (!pathname || /(?:^|\/)print\.html$/.test(pathname)) return null;
+              if (pathname.slice(-1) === '/') {
+                return pathname + 'README.md';
+              }
+              if (pathname === 'index.html' || pathname.slice(-11) === '/index.html') {
+                return pathname.slice(0, -10) + 'README.md';
+              }
+              if (pathname.slice(-5) === '.html') {
+                return pathname.slice(0, -5) + '.md';
+              }
+              if (pathname.slice(-3) === '.md') {
+                return pathname;
+              }
+              return pathname + '/README.md';
+            }
         
+            function copyViaTextarea(text, returnFocusEl) {
+              if (!document.body) return false;
+              var ta = document.createElement('textarea');
+              var copied = false;
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.setAttribute('aria-hidden', 'true');
+              ta.style.position = 'fixed';
+              ta.style.top = '0';
+              ta.style.left = '-9999px';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              try {
+                ta.setSelectionRange(0, ta.value.length);
+              } catch (e) {}
+              try {
+                copied = document.execCommand('copy');
+              } catch (e) {
+                copied = false;
+              }
+              document.body.removeChild(ta);
+              if (returnFocusEl && typeof returnFocusEl.focus === 'function') {
+                try {
+                  returnFocusEl.focus({ preventScroll: true });
+                } catch (e) {
+                  returnFocusEl.focus();
+                }
+              }
+              return copied;
+            }
+        
+            function copyTextToClipboard(text, returnFocusEl) {
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                return navigator.clipboard.writeText(text).then(
+                  function () { return true; },
+                  function () { return copyViaTextarea(text, returnFocusEl); }
+                );
+              }
+              return Promise.resolve(copyViaTextarea(text, returnFocusEl));
+            }
+        
+            function ensureLiveStatus() {
+              var el = document.getElementById('copy-md-status');
+              if (!el && document.body) {
+                el = document.createElement('div');
+                el.id = 'copy-md-status';
+                el.setAttribute('role', 'status');
+                el.setAttribute('aria-live', 'polite');
+                document.body.appendChild(el);
+              }
+              return el;
+            }
+        
+            function announceStatus(message) {
+              var statusEl = ensureLiveStatus();
+              if (!statusEl) return;
+              statusEl.textContent = '';
+              setTimeout(function () {
+                statusEl.textContent = message;
+              }, 30);
+            }
+        
+            function createCopyButton(info) {
+              var isZh = detectPageLang(info) === 'zh';
+              var defaultText = isZh ? '\u590d\u5236 Markdown' : 'Copy Markdown';
+              var defaultLabel = isZh ? '\u590d\u5236\u672c\u9875 Markdown' : 'Copy page as Markdown';
+              var copiedText = isZh ? '\u5df2\u590d\u5236' : 'Copied';
+              var copiedLabel = isZh ? '\u5df2\u590d\u5236 Markdown \u5230\u526a\u8d34\u677f' : 'Copied Markdown to clipboard';
+              var failedText = isZh ? '\u590d\u5236\u5931\u8d25' : 'Copy failed';
+              var failedLabel = isZh ? '\u590d\u5236 Markdown \u5931\u8d25' : 'Failed to copy Markdown';
+        
+              var btn = document.createElement('button');
+              btn.id = 'copy-md';
+              btn.type = 'button';
+              btn.lang = isZh ? 'zh' : 'en';
+              btn.title = defaultLabel;
+              btn.setAttribute('aria-label', defaultLabel);
+        
+              var svgNs = 'http://www.w3.org/2000/svg';
+              var icon = document.createElementNS(svgNs, 'svg');
+              icon.setAttribute('viewBox', '0 0 16 16');
+              icon.setAttribute('aria-hidden', 'true');
+              var iconPath = document.createElementNS(svgNs, 'path');
+              iconPath.setAttribute('fill', 'currentColor');
+              iconPath.setAttribute(
+                'd',
+                'M4 1.75C4 .784 4.784 0 5.75 0h7.5C14.216 0 15 .784 15 1.75v7.5A1.75 1.75 0 0 1 13.25 11h-1.5v-1.5h1.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5a.25.25 0 0 0-.25.25v1.5H4v-1.5ZM1.75 5h7.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25v-7.5C0 5.784.784 5 1.75 5Zm0 1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25h-7.5Z'
+              );
+              icon.appendChild(iconPath);
+        
+              var labelSpan = document.createElement('span');
+              labelSpan.className = 'copy-md-text';
+              labelSpan.textContent = defaultText;
+        
+              btn.appendChild(icon);
+              btn.appendChild(labelSpan);
+        
+              var flashTimer = null;
+              function resetState() {
+                labelSpan.textContent = defaultText;
+                btn.removeAttribute('data-state');
+                btn.title = defaultLabel;
+                btn.setAttribute('aria-label', defaultLabel);
+              }
+        
+              function flashState(state, text, announcement) {
+                if (flashTimer) {
+                  clearTimeout(flashTimer);
+                  flashTimer = null;
+                }
+                labelSpan.textContent = text;
+                btn.setAttribute('data-state', state);
+                btn.title = announcement;
+                btn.setAttribute('aria-label', announcement);
+                announceStatus(announcement);
+                flashTimer = setTimeout(resetState, 1600);
+              }
+        
+              btn.addEventListener('click', function () {
+                if (btn.getAttribute('aria-busy') === 'true') return;
+                var mdUrl = resolveMarkdownUrl(window.location.pathname);
+                if (!mdUrl) return;
+                btn.setAttribute('aria-busy', 'true');
+        
+                var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+                var timer = setTimeout(function () {
+                  if (controller) controller.abort();
+                }, 5000);
+                var opts = { credentials: 'same-origin' };
+                if (controller) opts.signal = controller.signal;
+        
+                fetch(mdUrl, opts).then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  var ct = (r.headers && typeof r.headers.get === 'function' && r.headers.get('content-type')) || '';
+                  if (ct.indexOf('text/html') !== -1) throw new Error('Unexpected HTML response');
+                  return r.text();
+                }).then(function (markdown) {
+                  clearTimeout(timer);
+                  return copyTextToClipboard(markdown, btn);
+                }).then(function (ok) {
+                  btn.removeAttribute('aria-busy');
+                  if (ok) {
+                    flashState('copied', copiedText, copiedLabel);
+                  } else {
+                    flashState('failed', failedText, failedLabel);
+                  }
+                }).catch(function () {
+                  clearTimeout(timer);
+                  btn.removeAttribute('aria-busy');
+                  flashState('failed', failedText, failedLabel);
+                });
+              });
+        
+              return btn;
+            }
+        
+            function createLangButton(info) {
               // Use a real <button> so keyboard activation (Enter/Space) and focus
               // styles match the other icons in mdBook's .right-buttons toolbar.
               var btn = document.createElement('button');
@@ -126,14 +326,34 @@
                 });
               });
         
-              bar.insertBefore(btn, bar.firstChild);
+              return btn;
+            }
+        
+            function insertButtons() {
+              var bar = document.querySelector('.right-buttons');
+              if (!bar) return false;
+        
+              var info = detect(window.location.pathname);
+              var langBtn = document.getElementById('lang-toggle');
+              // On local `mdbook serve`, paths look like "/" instead of "/docs/en/";
+              // hide #lang-toggle in that case to avoid sending users to nonexistent URLs.
+              if (!langBtn && info) {
+                langBtn = createLangButton(info);
+                bar.insertBefore(langBtn, bar.firstChild);
+              }
+        
+              if (!document.getElementById('copy-md') && info && resolveMarkdownUrl(window.location.pathname)) {
+                var copyBtn = createCopyButton(info);
+                bar.insertBefore(copyBtn, langBtn || bar.firstChild);
+              }
+        
               return true;
             }
         
             if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', insertButton);
+              document.addEventListener('DOMContentLoaded', insertButtons);
             } else {
-              insertButton();
+              insertButtons();
             }
           })();
         </script>
@@ -165,10 +385,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-74594e1f.js";
+            window.path_to_searchindex_js = "../searchindex-3c07eac1.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-9ba16e64.js"></script>
+        <script src="../toc-1a5699f5.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -304,133 +524,49 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <h1 id="贡献到-vsag"><a class="header" href="#贡献到-vsag">贡献到 VSAG</a></h1>
-<p>首先，感谢你愿意花时间为 VSAG 做贡献！正是像你一样的贡献者帮助 VSAG 项目变得更好。🎉</p>
-<blockquote>
-<p>如果你是第一次参与开源项目，我们非常推荐你跟着 <a href="https://github.com/firstcontributions/first-contributions/blob/main/docs/translations/README.zh-cn.md">这个项目</a> 了解开源贡献的基本流程。</p>
-</blockquote>
-<p>以下是为 VSAG 做贡献你可能需要知道的，了解这些有助于你更加轻松地为此项目做出贡献。</p>
+                        <!-- vsag-doc
+tier: 3
+category: project
+status: specialized
+-->
+<h1 id="贡献到-vsag"><a class="header" href="#贡献到-vsag">贡献到 VSAG</a></h1>
+<p>感谢你参与 VSAG 贡献。本页介绍如何报告问题、发起 Pull Request，以及通过代码审查与合并门禁。如果你是第一次参与开源贡献，可以先跟随 <a href="https://github.com/firstcontributions/first-contributions/blob/main/docs/translations/README.zh-cn.md">First Contributions 中文教程</a> 熟悉基本流程。</p>
 <h2 id="我可以做哪些贡献"><a class="header" href="#我可以做哪些贡献">我可以做哪些贡献</a></h2>
 <ol>
-<li>
-<p>【报告错误】要报告 bug 或者文档问题，请创建 bug issue 并提供问题的详细信息。如果你认为该问题需要被优先关注，请在问题评论中 @ VSAG开发组。</p>
-</li>
-<li>
-<p>【提议新功能】要提议新功能，请创建 feature request issue。描述预期的功能，并与 VSAG 开发组和社区讨论设计和实现。一旦 VSAG 开发组同意该计划，就可以按照 <a href="#贡献流程">贡献流程</a> 来实施它。</p>
-</li>
-<li>
-<p>【开发功能或者修复错误】要开发未实现的功能或者修复错误，请遵循 <a href="#贡献流程">贡献流程</a> 。如果你需要关于这个问题的更多背景信息，可以在该问题上发表评论并 @VSAG开发组。</p>
-</li>
+<li><strong>报告错误。</strong> 创建 bug Issue 并附上复现细节；如问题紧急，可在评论中 @ VSAG 开发组。</li>
+<li><strong>提议新功能。</strong> 创建 feature request Issue 说明预期行为，先与 VSAG 开发组和社区达成设计共识，再按<a href="#贡献流程">贡献流程</a>实现。</li>
+<li><strong>开发功能或修复错误。</strong> 认领一个开放 Issue 并按<a href="#贡献流程">贡献流程</a>开发；有疑问直接在 Issue 下评论并 @ VSAG 开发组。</li>
 </ol>
-<p>创建 Issue 或 PR 时，建议用 <a href="https://github.com/antgroup/vsag/blob/main/CONTRIBUTING.md#vsag-bot-slash-commands">VSAG Bot 命令</a> 设置能确认的标签。Issue 创建后在评论里发命令；PR 作者可以直接在正文中各写一行 <code>/kind</code> 和 <code>/version</code>。不确定版本时留给维护者分诊。</p>
-<p>如需<a href="https://github.com/antgroup/vsag/blob/main/CONTRIBUTING.md#ignoring-a-review-finding">忽略一条审查意见</a>，请直接在 Bot 的行内评论下回复 <code>/ignore &lt;理由&gt;</code>，不要发在 PR 主讨论区。PR 作者或白名单维护者可以忽略 P1/P2，只有白名单维护者可以忽略 P0。Bot 会自动解决该讨论，并更新同一条汇总评论，链接见 <code>@vsag-bot Review</code> 栏的 <code>Ignored: N (Ref)</code>。当前提交的审查完整且不再有阻塞项时，Bot 可提交 <strong>APPROVED</strong>，满足 PR CI 对它的审批要求。回复 <code>/unignore</code> 或重新打开讨论即可撤回。</p>
-<p>对于合入 <code>main</code> 分支的 PR，白名单维护者可通过 <code>/approve</code> 和 <code>/approve cancel</code> 管理<a href="https://github.com/antgroup/vsag/blob/main/CONTRIBUTING.md#maintainer-approval-and-automatic-squash-merge">维护者授权与自动 Squash Merge</a>。有效的 <code>/approve</code> 授权可跨新提交保持；白名单维护者本人提交的非 Draft PR 默认具备隐式授权，在双 Bot 审查（<code>@vsag-bot</code> 和 <code>@vsag-lgtm</code>）、必需分支检查（<code>DCO</code>、<code>Mergify Merge Protections</code>、<code>PR CI Gate</code>）和 <code>@vsag-bot</code> Risk Check 通过后，由 <code>@vsag-bot</code> 直接自动 Squash Merge。如暂不希望自动合入，请保持 PR 为 <strong>Draft</strong> 状态或添加 <code>kind/hold</code> 标签。存在未撤回 <code>/ignore</code> 意见的 PR 不会自动合入，将暂停等待维护者人工确认后合并。</p>
+<h2 id="审查与合并命令"><a class="header" href="#审查与合并命令">审查与合并命令</a></h2>
+<p><code>@vsag-bot</code> 支持斜杠命令，完整列表见 <a href="https://github.com/antgroup/vsag/blob/main/CONTRIBUTING.md#vsag-bot-slash-commands">VSAG Bot 命令</a>。</p>
+<ul>
+<li><strong>标签：</strong> 对已确认的标签，可在 Issue 评论中或在 PR 描述里单独成行写 <code>/kind</code> 与 <code>/version</code>；不确定的目标版本留给维护者分诊。</li>
+<li><strong>忽略审查意见：</strong> 直接在 Bot 的行内评论下回复 <code>/ignore &lt;理由&gt;</code>。PR 作者或白名单维护者可忽略 P1/P2，仅白名单维护者可忽略 P0。Bot 会自动解决该讨论，并在 <code>@vsag-bot Review</code> 栏汇总为 <code>Ignored: N (Ref)</code>；回复 <code>/unignore</code> 或重新打开讨论可撤回。详见<a href="https://github.com/antgroup/vsag/blob/main/CONTRIBUTING.md#ignoring-a-review-finding">忽略审查意见</a>。</li>
+<li><strong>维护者授权：</strong> 对目标分支为 <code>main</code> 的 PR，白名单维护者可使用 <code>/approve</code> 与 <code>/approve cancel</code>。有效授权跨新提交保持；白名单维护者本人提交的非 Draft PR 默认具备隐式授权。详见<a href="https://github.com/antgroup/vsag/blob/main/CONTRIBUTING.md#maintainer-approval-and-automatic-squash-merge">维护者授权与自动 Squash Merge</a>。</li>
+</ul>
+<p>已获授权的 PR 在当前提交同时满足以下条件后，由 <code>@vsag-bot</code> 自动 Squash Merge：</p>
+<ul>
+<li>双 Bot（<code>@vsag-bot</code> 与 <code>@vsag-lgtm</code>）均已通过审查；</li>
+<li>必需分支检查（<code>DCO</code>、<code>Mergify Merge Protections</code>、<code>PR CI Gate</code>）通过；</li>
+<li><code>@vsag-bot</code> Risk Check 阶段通过。</li>
+</ul>
+<p>保持 PR 为 <strong>Draft</strong> 或添加 <code>kind/hold</code> 标签可阻止自动合并。存在未撤回 <code>/ignore</code> 的 PR 会暂停并等待人工合并。推送新提交会重置审查、CI 和 Risk Check，但保留有效的 <code>/approve</code>。</p>
 <h3 id="交互式-pr-流转示意图"><a class="header" href="#交互式-pr-流转示意图">交互式 PR 流转示意图</a></h3>
-<p>点击下方场景，可查看合入 <code>main</code> 的 PR 在双 Bot 审查、行内 <code>/ignore</code>、维护者 <code>/approve</code>、<code>PR CI Gate</code>、Risk Check 与自动 Squash Merge 之间的完整流转：</p>
+<p>切换下方场景，查看合入 <code>main</code> 的 PR 在双 Bot 审查、行内 <code>/ignore</code>、维护者 <code>/approve</code>、<code>PR CI Gate</code>、Risk Check 与自动 Squash Merge 之间的流转：</p>
 <style>
-.vsag-wf {
-  --wf-bg: var(--bg, #ffffff);
-  --wf-card: var(--sidebar-bg, #f6f8fa);
-  --wf-fg: var(--fg, #1f2328);
-  --wf-muted: #57606a;
-  --wf-border: var(--table-border-color, #d0d7de);
-  --wf-primary: var(--links, #2563eb);
-  --wf-ok: #1a7f37;
-  --wf-warn: #bf8700;
-  margin: 1rem 0 1.5rem;
-  padding: 0.75rem 0.9rem;
-  border: 1px solid var(--wf-border);
-  border-radius: 10px;
-  background: var(--wf-bg);
-  color: var(--wf-fg);
-}
-html.coal .vsag-wf, html.navy .vsag-wf, html.ayu .vsag-wf {
-  --wf-muted: #9aa5b1;
-  --wf-ok: #3fb950;
-  --wf-warn: #d29922;
-}
-.vsag-wf-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  padding-bottom: 0.6rem;
-  border-bottom: 1px solid var(--wf-border);
-  font-size: 13px;
-}
-.vsag-wf-group {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem;
-}
-.vsag-wf-btn {
-  padding: 0.3rem 0.6rem;
-  border: 1px solid var(--wf-border);
-  border-radius: 6px;
-  background: var(--wf-card);
-  color: var(--wf-fg);
-  font: inherit;
-  font-size: 12px;
-  line-height: 1.3;
-  cursor: pointer;
-}
-.vsag-wf-btn[aria-pressed="true"] {
-  background: var(--wf-primary);
-  border-color: var(--wf-primary);
-  color: #ffffff;
-}
-.vsag-wf-canvas {
-  width: 100%;
-  overflow-x: auto;
-  padding: 0.5rem 0;
-}
-.vsag-wf-svg {
-  width: 100%;
-  min-width: 680px;
-  height: auto;
-  display: block;
-  user-select: none;
-}
-.vsag-wf-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  padding-top: 0.6rem;
-  border-top: 1px solid var(--wf-border);
-  font-size: 13px;
-  line-height: 1.5;
-}
-.vsag-wf-pill {
-  display: inline-block;
-  padding: 0.1rem 0.45rem;
-  margin-right: 0.35rem;
-  border: 1px solid var(--wf-border);
-  border-radius: 5px;
-  background: var(--wf-card);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-}
-.vsag-wf-dots {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-}
-.vsag-wf-dot {
-  width: 10px;
-  height: 10px;
-  padding: 0;
-  border-radius: 50%;
-  border: 1px solid var(--wf-border);
-  background: var(--wf-card);
-  cursor: pointer;
-}
-.vsag-wf-dot[aria-current="step"] {
-  background: var(--wf-primary);
-  border-color: var(--wf-primary);
-}
+.vsag-wf { --wf-bg: var(--bg, #ffffff); --wf-card: var(--sidebar-bg, #f6f8fa); --wf-fg: var(--fg, #1f2328); --wf-muted: #57606a; --wf-border: var(--table-border-color, #d0d7de); --wf-primary: var(--links, #2563eb); --wf-ok: #1a7f37; --wf-warn: #bf8700; margin: 1rem 0 1.5rem; padding: 0.75rem 0.9rem; border: 1px solid var(--wf-border); border-radius: 10px; background: var(--wf-bg); color: var(--wf-fg); }
+html.coal .vsag-wf, html.navy .vsag-wf, html.ayu .vsag-wf { --wf-muted: #9aa5b1; --wf-ok: #3fb950; --wf-warn: #d29922; }
+.vsag-wf-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; padding-bottom: 0.6rem; border-bottom: 1px solid var(--wf-border); font-size: 13px; }
+.vsag-wf-group { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.vsag-wf-btn { padding: 0.3rem 0.6rem; border: 1px solid var(--wf-border); border-radius: 6px; background: var(--wf-card); color: var(--wf-fg); font: inherit; font-size: 12px; line-height: 1.3; cursor: pointer; }
+.vsag-wf-btn[aria-pressed="true"] { background: var(--wf-primary); border-color: var(--wf-primary); color: #ffffff; }
+.vsag-wf-canvas { width: 100%; overflow-x: auto; padding: 0.5rem 0; }
+.vsag-wf-svg { width: 100%; min-width: 680px; height: auto; display: block; user-select: none; }
+.vsag-wf-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; padding-top: 0.6rem; border-top: 1px solid var(--wf-border); font-size: 13px; line-height: 1.5; }
+.vsag-wf-pill { display: inline-block; padding: 0.1rem 0.45rem; margin-right: 0.35rem; border: 1px solid var(--wf-border); border-radius: 5px; background: var(--wf-card); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.vsag-wf-dots { display: flex; align-items: center; gap: 0.35rem; }
+.vsag-wf-dot { width: 10px; height: 10px; padding: 0; border-radius: 50%; border: 1px solid var(--wf-border); background: var(--wf-card); cursor: pointer; }
+.vsag-wf-dot[aria-current="step"] { background: var(--wf-primary); border-color: var(--wf-primary); }
 @keyframes vsagWfDash {
   to { stroke-dashoffset: -24; }
 }
@@ -438,13 +574,8 @@ html.coal .vsag-wf, html.navy .vsag-wf, html.ayu .vsag-wf {
   0%, 100% { opacity: 0.95; }
   50% { opacity: 0.4; }
 }
-.vsag-wf-edge-active {
-  stroke-dasharray: 6 6;
-  animation: vsagWfDash 0.8s linear infinite;
-}
-.vsag-wf-node-run {
-  animation: vsagWfPulse 1.2s ease-in-out infinite;
-}
+.vsag-wf-edge-active { stroke-dasharray: 6 6; animation: vsagWfDash 0.8s linear infinite; }
+.vsag-wf-node-run { animation: vsagWfPulse 1.2s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) {
   .vsag-wf-edge-active, .vsag-wf-node-run { animation: none; }
 }
@@ -900,71 +1031,58 @@ html.coal .vsag-wf, html.navy .vsag-wf, html.ayu .vsag-wf {
 </script>
 <h2 id="我该如何贡献"><a class="header" href="#我该如何贡献">我该如何贡献</a></h2>
 <h3 id="贡献代码"><a class="header" href="#贡献代码">贡献代码</a></h3>
-<p>如果你有任何改进 VSAG 项目的地方，请创建你的 pull request！记得在你的 pull request 中引用相关 issue，如果有的话。</p>
+<p>欢迎直接发起 Pull Request 改进代码、文档或示例，并在描述中关联相关 Issue。</p>
 <h3 id="贡献流程"><a class="header" href="#贡献流程">贡献流程</a></h3>
-<blockquote>
-<p>我们使用 <a href="https://docs.github.com/en/get-started/using-github/github-flow">GitHub Flow</a> 来协作开发 VSAG 项目。了解 GitHub Flow 可以帮助你更快地参与到 VSAG 的社区开发中。</p>
-</blockquote>
+<p>VSAG 采用 <a href="https://docs.github.com/en/get-started/using-github/github-flow">GitHub Flow</a> 协作开发。</p>
 <ol>
-<li>在 GitHub 上 fork 一个 VSAG 仓库。</li>
-<li>使用 <code>git clone git@github.com:&lt;yourname&gt;/vsag.git</code> 命令将你的 fork 仓库下载到本地计算机。</li>
-<li>使用 <code>git checkout -b my-topic-branch</code> 创建分支。</li>
-<li>在本地进行修改，通过本地检查，创建提交并使用 <code>git push --set-upstream origin my-topic-branch</code> 推送到 GitHub。</li>
-<li>访问 GitHub 网站并创建 pull request。</li>
+<li>在 GitHub 上 fork VSAG 仓库。</li>
+<li>克隆你的 fork：<code>git clone git@github.com:&lt;yourname&gt;/vsag.git</code>。</li>
+<li>创建工作分支：<code>git checkout -b my-topic-branch</code>。</li>
+<li>修改代码、通过本地检查、提交并用 <code>git push --set-upstream origin my-topic-branch</code> 推送。</li>
+<li>在 GitHub 上创建 Pull Request。</li>
 </ol>
-<p>如果你已有本地仓库，请在开始之前对其进行更新，以最大程度减少产生合并冲突的可能性。</p>
+<p>如果本地已有克隆，动手前先同步上游 <code>main</code> 以减少合并冲突：</p>
 <pre><code class="language-bash">git remote add upstream git@github.com:antgroup/vsag.git
 git checkout main
 git pull upstream main
 git checkout -b my-topic-branch
 </code></pre>
 <h3 id="一些准则"><a class="header" href="#一些准则">一些准则</a></h3>
-<p>在创建 pull request 前，请确保你的修改通过了本地测试，并且符合 VSAG 编码风格。</p>
 <ul>
-<li>在提交新功能时，pull request 需要包含功能测试，以证明你的代码是正常工作的，还可以避免未来的修改意外地破坏了这个功能。</li>
-<li>在修复 bug 时，需要添加触发 bug 的测试用例，因为 bug 的存在通常表明测试覆盖不足。</li>
-<li>在 VSAG 中修改代码时，要保持 API 的兼容性。</li>
-<li>不要在 VSAG 的公开头文件（<code>include/</code> 目录）中引用内部头文件（<code>src/</code> 目录）。</li>
-<li>当你向 VSAG 项目贡献新功能时，维护成本（默认情况下）会转移给 VSAG 开发组。这意味着我们要考虑贡献的好处和维护的成本。</li>
+<li>新功能必须附带验证正确性并防止回归的测试。</li>
+<li>Bug 修复必须补充覆盖触发场景的回归测试。</li>
+<li>修改 <code>include/</code> 下的代码时保持公开 API 兼容。</li>
+<li>公开头文件（<code>include/</code>）不得包含内部头文件（<code>src/</code>）。</li>
+<li>新功能的长期维护成本默认由 VSAG 开发组承担，评审时会权衡收益与维护成本。</li>
 </ul>
 <h3 id="签署-dcodeveloper-certificate-of-origin"><a class="header" href="#签署-dcodeveloper-certificate-of-origin">签署 DCO（Developer Certificate of Origin）</a></h3>
-<p>对于本项目的所有贡献必须同意并附带 <a href="https://developercertificate.org/">Developer Certificate of Origin（后简称 DCO）</a> 的确认。对 DCO 的确认和同意<strong>必须</strong>包含在每一个 Commit Message 中，并采用 <code>Signed-off-by: {{Full Name}} &lt;{{email address}}&gt;</code>（不带 <code>{}</code>）的形式。如果贡献者不能或不愿意同意 DCO，其贡献将不会被接收。</p>
-<p>贡献者可以通过在 Commit Message 中添加如下 Signed-off-by 行来签署 DCO：</p>
+<p>所有提交都必须包含 <a href="https://developercertificate.org/">Developer Certificate of Origin (DCO)</a> 签名，格式为 <code>Signed-off-by: Full Name &lt;email address&gt;</code>；缺少 DCO 签名的提交无法合入。</p>
 <pre><code class="language-text">This is my commit message
 
 Signed-off-by: Random J Developer &lt;random@developer.example.org&gt;
 </code></pre>
-<p>Git 还有一个 <code>-s</code> 命令行选项，可以在提交时自动附加 Signed-off-by 行：</p>
+<p>使用 <code>git commit -s</code> 可自动附加该 trailer：</p>
 <pre><code class="language-bash">git commit -s -m "This is my commit message"
 </code></pre>
-<p>对于借助 AI Coding Agent（如 OpenCode、Claude Code、Codex 等）完成的贡献，<strong>仅由人类贡献者</strong>
-签署 DCO；AI Agent <strong>不得</strong>添加自己的 <code>Signed-off-by</code> trailer，因为只有人类才能合法地证明
-DCO。每一位人类贡献者仍按常规各自添加自己的 <code>Signed-off-by:</code> trailer。除签名外，请按
-<a href="https://docs.kernel.org/process/coding-assistants.html">Linux 内核 AI Coding Assistants 规范</a>
-使用 <code>Assisted-by:</code> trailer 标注 AI 协助，格式为 <code>Assisted-by: AgentName:ModelVersion</code>。
-在 trailer 顺序上，请将人类的 <code>Signed-off-by:</code> 放在前面，<code>Assisted-by:</code> 放在其后，例如：</p>
+<p>只有自然人可以签署 DCO。借助 AI 编程助手贡献时，AI Agent <strong>不得</strong>添加自己的 <code>Signed-off-by</code>；由每位人类贡献者添加自己的 <code>Signed-off-by:</code>，并按 <a href="https://docs.kernel.org/process/coding-assistants.html">Linux 内核 AI Coding Assistants 规范</a>紧跟一行 <code>Assisted-by: AgentName:ModelVersion</code>：</p>
 <pre><code class="language-text">Signed-off-by: Random J Developer &lt;random@developer.example.org&gt;
 Assisted-by: OpenCode:claude-opus-4.7
 </code></pre>
-<p>人类提交者需对 AI 生成的修改进行审阅、确保许可证合规，并对该贡献承担全部责任。</p>
+<p>人类提交者需审阅 AI 生成的修改、确保许可证合规，并对该贡献承担全部责任。</p>
 <h3 id="commit-信息与-pr-标签"><a class="header" href="#commit-信息与-pr-标签">Commit 信息与 PR 标签</a></h3>
 <ul>
-<li>Commit 信息请遵循 <a href="https://www.conventionalcommits.org/">Conventional Commits</a>，常用前缀包括 <code>feat:</code>、<code>fix:</code>、<code>docs:</code>、<code>chore:</code>、<code>refactor:</code>、<code>test:</code>、<code>ci:</code> 等；</li>
-<li>如果该 commit 无需触发 CI，请将 <code>[skip ci]</code> 放在 commit subject 的<strong>开头</strong>，例如 <code>[skip ci] docs: fix typo in README</code>；</li>
-<li>每一个 PR 都<strong>必须</strong>至少包含以下两类 label（由 Mergify 强制校验，否则无法合并）：
-<ul>
-<li><code>kind/*</code>：变更类型，可选值为 <code>kind/bug</code>、<code>kind/feature</code>、<code>kind/improvement</code>、<code>kind/documentation</code>；</li>
-<li><code>version/*</code>：目标版本，例如 <code>version/1.0</code>、<code>version/0.18</code>。</li>
-</ul>
-</li>
+<li>Commit 信息遵循 <a href="https://www.conventionalcommits.org/">Conventional Commits</a>，常用前缀包括 <code>feat:</code>、<code>fix:</code>、<code>docs:</code>、<code>chore:</code>、<code>refactor:</code>、<code>test:</code>、<code>ci:</code>。</li>
+<li>如需跳过 CI，将 <code>[skip ci]</code> 放在提交标题<strong>开头</strong>，例如 <code>[skip ci] docs: fix typo in README</code>。</li>
+<li>每个 PR <strong>必须</strong>包含 <code>kind/*</code>（<code>kind/bug</code>、<code>kind/feature</code>、<code>kind/improvement</code> 或 <code>kind/documentation</code>）和 <code>version/*</code>（如 <code>version/1.0</code>）两类标签，由 Mergify 强制校验。通常由 <code>@vsag-bot</code> 自动添加，请核对并修正。</li>
+<li><code>kind/bug</code> 和 <code>kind/feature</code> 类 PR 必须使用 <code>Fixes: #N</code> 等自动关闭关键字关联 Issue。</li>
 </ul>
 <h3 id="编码风格"><a class="header" href="#编码风格">编码风格</a></h3>
-<p>修改 C++ 代码前，请阅读 <a href="coding_style.html">C++ 编码指南</a>。其中说明了 VSAG 要求的
-clang-format 20 和 clang-tidy 20 规则、命名约定、诊断抑制方式以及本地检查命令。</p>
+<p>修改 C++ 代码前请阅读 <a href="coding_style.html">C++ 编码指南</a>，了解 clang-format 20 和 clang-tidy 20 规范、命名约定、诊断抑制方式与本地检查命令。</p>
 <h3 id="本地测试"><a class="header" href="#本地测试">本地测试</a></h3>
-<p>VSAG 项目使用 Makefile 提供了方便运行所有测试的命令，请执行并确认所有测试通过：</p>
+<p>提交前运行完整测试套件并确认全部通过：</p>
 <pre><code class="language-bash">make test
 </code></pre>
+<p>单模块测试与覆盖率流程见<a href="testing.html">运行测试</a>。</p>
 
                     </main>
 
@@ -974,7 +1092,7 @@ clang-format 20 和 clang-tidy 20 规则、命名约定、诊断抑制方式以�
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../advanced/search_reasoning.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../resources/filing_issues_with_agent.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -988,7 +1106,7 @@ clang-format 20 和 clang-tidy 20 规则、命名约定、诊断抑制方式以�
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../advanced/search_reasoning.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../resources/filing_issues_with_agent.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>
