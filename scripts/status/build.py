@@ -3,6 +3,7 @@
 import argparse
 from collections import defaultdict
 from datetime import timedelta
+import hashlib
 import json
 from math import ceil
 from pathlib import Path
@@ -224,6 +225,7 @@ def build(archive, out):
     details = out / "days"
     details.mkdir(exist_ok=True)
     history = {key: [] for key in METRICS}
+    versions = {}
     slot_dates = defaultdict(list)
     for run, slot in allocations(all_runs):
         slot_dates[day(slot.get("started") or run["created"])].append((run, slot))
@@ -244,9 +246,13 @@ def build(archive, out):
             points["main"]["label"] = "Branch CI history unavailable"
         if date < "2026-10-25" and not team_counts(prs):
             points["team"]["label"] = "Team CI timing unavailable"
-        write_json(
-            details / (date + ".json"), {k: v["detail"] for k, v in points.items()}
-        )
+        # Summary and day files may be cached independently on Pages and GitHub Raw.
+        evidence = {k: v["detail"] for k, v in points.items()}
+        version = hashlib.sha256(
+            json.dumps(evidence, sort_keys=True).encode()
+        ).hexdigest()[:16]
+        versions[date] = version
+        write_json(details / (date + ".json"), {"version": version, **evidence})
         for key, p in points.items():
             history[key].append([p["state"], p["label"]])
     window = [r for date in dates for r in by_day[date]]
@@ -325,6 +331,7 @@ def build(archive, out):
     index = {
         "checked": checked,
         "dates": dates,
+        "versions": versions,
         "history": history,
         "headers": headers,
         "nightly": [
@@ -332,7 +339,7 @@ def build(archive, out):
         ],
     }
     write_json(out / "summary.json", index)
-    for name in ("index.html", "style.css", "status.js"):
+    for name in ("index.html", "style.css", "status.js", "data.js"):
         copyfile(ROOT / "status" / name, out / name)
     copyfile(ROOT / "landing/favicon.svg", out / "favicon.svg")
 

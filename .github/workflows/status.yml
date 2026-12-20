@@ -1,0 +1,39 @@
+name: Refresh status
+on:
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    concurrency: status-data
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Refresh public VSAG measurements
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/status/open-archive.sh "$RUNNER_TEMP/archive"
+          python3 scripts/status/collect.py "$RUNNER_TEMP/archive/history"
+          make status STATUS_ARCHIVE="$RUNNER_TEMP/archive/history"
+
+      - name: Publish history, summary and daily evidence together
+        working-directory: ${{ runner.temp }}/archive
+        run: |
+          cp "$GITHUB_WORKSPACE/book/status/summary.json" .
+          rsync -a --delete "$GITHUB_WORKSPACE/book/status/days/" days/
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- history summary.json days
+          git commit -m 'Refresh VSAG status measurements'
+          git push origin HEAD:refs/heads/status-data

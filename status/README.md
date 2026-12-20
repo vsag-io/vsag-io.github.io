@@ -6,13 +6,24 @@ All calendar days and schedule windows use Asia/Shanghai.
 
 ## Collection and publishing
 
-The checked-in monthly JSON Lines files in `status/history/` bootstrap the site.
-The website workflow checks the public `antgroup/vsag` Actions API at minutes
-13 and 43 each hour. It stores refreshed monthly files on the website repository's
-`status-data` branch and publishes only the `status/` directory to Pages.
-Main-branch website builds use the same archive and deployment lock. Failed
-scans leave the previous published timestamp intact. After two hours the
-browser flags stale data and retains any known Main or Nightly failure.
+The **Refresh status** workflow checks the public `antgroup/vsag` Actions API at
+minutes 13 and 43 each hour. A manual run on `main` does the same. Each successful
+scan pushes one commit to `status-data` containing the monthly archive in
+`history/`, the latest `summary.json` and the rolling 90 days of evidence in
+`days/`. Failed scans leave the previous snapshot intact. These runs never write
+to `gh-pages`.
+
+The **Deploy** workflow publishes the website on pushes to `main`. It builds a
+fallback snapshot from the latest archived history. If the archive branch does
+not exist yet, both workflows bootstrap from the checked-in `status/history/`.
+
+On vsag.io and vsag-io.github.io the browser requests both the Pages snapshot
+and the public GitHub Raw files on `status-data` every five minutes. It displays
+the first usable summary and only replaces it with a newer one. This also covers
+the interval before the first scheduled refresh publishes JSON. Daily evidence
+loads on demand and must match the content version in the displayed summary.
+After two hours the browser flags stale data and retains any known Main or
+Nightly failure. Local previews use only the locally built files.
 
 To refresh a local copy with an authenticated GitHub CLI:
 
